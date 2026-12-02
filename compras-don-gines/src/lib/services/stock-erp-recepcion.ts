@@ -147,7 +147,12 @@ export async function cambiarInterruptorDeRecepciones(
  * La vista previa: dice qué pasaría y NO escribe nada
  * ========================================================================== */
 
-export type ClaseDeRenglon = 'MERCADERIA' | 'GASTO_SIN_IMPACTO' | 'BLOQUEADO' | 'EXCLUIDO';
+/**
+ * `CUBIERTO`: el renglón no ingresa por este comprobante porque esas unidades
+ * entran (o ya entraron) por el otro papel de la misma compra, vinculado en
+ * `stock_delivery_link`. Es lo que impide que remito y factura sumen dos veces.
+ */
+export type ClaseDeRenglon = 'MERCADERIA' | 'GASTO_SIN_IMPACTO' | 'BLOQUEADO' | 'EXCLUIDO' | 'CUBIERTO';
 
 export interface RenglonDeRecepcion {
   documentItemId: string;
@@ -157,7 +162,11 @@ export interface RenglonDeRecepcion {
   productId: string | null;
   clase: ClaseDeRenglon;
   motivo: string | null;
-  /** Lo que dice el papel. Texto exacto, nunca `number`. */
+  /**
+   * Lo que entra POR ESTE PAPEL, en su unidad: lo impreso menos lo cubierto
+   * por el otro papel vinculado. Texto exacto, nunca `number`. Es lo que queda
+   * en `StockLedger.invoicedQuantity`.
+   */
   cantidadFacturada: string;
   unidadFacturada: string;
   /** Lo que entra al libro, ya convertido. */
@@ -168,6 +177,10 @@ export interface RenglonDeRecepcion {
   pesoRealKg: string | null;
   saldoAnterior: string | null;
   saldoPrevisto: string | null;
+  /** Lo que entra por el otro papel vinculado (remito ↔ factura), en la unidad del papel. */
+  cantidadCubierta: string;
+  /** Qué papeles lo cubren, para mostrarlo. */
+  cubiertoPor: string | null;
 }
 
 export interface VistaPreviaDeRecepcion {
@@ -206,7 +219,7 @@ export interface VistaPreviaDeRecepcion {
  */
 export async function vistaPreviaDeRecepcion(
   user: AuthUser,
-  input: { documentId: string; receivedAt?: Date | null },
+  input: { documentId: string; receivedAt?: Date | null; otraEntrega?: boolean },
 ): Promise<VistaPreviaDeRecepcion> {
   await exigirPermiso(user, PERMISSIONS.STOCKERP_VER, {
     entity: 'StockReceipt',
@@ -242,6 +255,19 @@ export async function vistaPreviaDeRecepcion(
   });
 
   const impedimentos: string[] = [];
+  /*
+   * UNA NOTA DE CRÉDITO NO ES UNA RECEPCIÓN.
+   *
+   * Antes entraba en los pendientes como cualquier comprobante validado con
+   * mercadería, y recibirla escribía PURCHASE_IN: la mercadería que volvió al
+   * proveedor SUMABA existencias. Si hubo devolución física, se registra como
+   * salida (`stock-erp-devoluciones.ts`), vinculada a la factura original.
+   */
+  if (doc.docType === 'NOTA_CREDITO') {
+    impedimentos.push(
+      'Es una nota de crédito: no se recibe. Si volvió mercadería al proveedor, se registra como devolución (salida), vinculada a la factura original.',
+    );
+  }
   if (doc.status !== 'VALIDADO') {
     impedimentos.push(
       `El comprobante está en ${doc.status}. Sólo se recibe la mercadería de un comprobante validado.`,
@@ -254,6 +280,7 @@ export async function vistaPreviaDeRecepcion(
   }
 
   const renglones: RenglonDeRecepcion[] = [];
+  const cobertura = await coberturaDeVinculos(prisma, doc.items.map((i) => i.id), doc.docType);
   /* El saldo previsto se acumula por producto: dos renglones del mismo
      artículo tienen que verse encadenados, no cada uno desde el mismo saldo. */
   const saldoAcumulado = new Map<string, Decimal>();
@@ -274,6 +301,8 @@ export async function vistaPreviaDeRecepcion(
       pesoRealKg: it.totalWeightKg?.toString() ?? null,
       saldoAnterior: null as string | null,
       saldoPrevisto: null as string | null,
+      cantidadCubierta: '0',
+      cubiertoPor: null as string | null,
     };
 
     /* Los gastos salen primero y sin condiciones: no son mercadería. */
@@ -299,6 +328,27 @@ export async function vistaPreviaDeRecepcion(
       renglones.push({ ...base, clase: 'BLOQUEADO', motivo: 'El artículo está inactivo en el catálogo.' });
       continue;
     }
+    /*
+     * Lo vinculado con el otro papel de la misma compra no entra por éste.
+     * FACTURA: lo vinculado llega con el remito. REMITO: lo que ya había entrado
+     * por la factura cuando se vinculó (`coveredByInvoice`).
+     */
+    const cub = cobertura.get(it.id);
+    if (cub && cub.cantidad.greaterThan(0)) {
+      const recibible = it.quantity.minus(cub.cantidad);
+      base.cantidadCubierta = cub.cantidad.toString();
+      base.cubiertoPor = cub.por.join(', ');
+      if (recibible.lessThanOrEqualTo(0)) {
+        renglones.push({
+          ...base,
+          clase: 'CUBIERTO',
+          motivo: `${it.quantity.toString()} ${it.unit} ya ingresan por ${base.cubiertoPor}: no se suman dos veces.`,
+        });
+        continue;
+      }
+      base.cantidadFacturada = recibible.toString();
+    }
+
     const cfg = it.product.stockConfig;
     if (cfg?.status !== 'APROBADA' || !cfg.stockUnit) {
       renglones.push({
@@ -321,7 +371,7 @@ export async function vistaPreviaDeRecepcion(
        * que traducir.
        */
       unidadFacturada: it.unit,
-      cantidad: it.quantity.toString(),
+      cantidad: base.cantidadFacturada,
       proveedorId: doc.supplierId,
       codigoDelProveedor: it.supplierCode,
     });
@@ -358,6 +408,16 @@ export async function vistaPreviaDeRecepcion(
       saldoAnterior: anterior.toString(),
       saldoPrevisto: previsto.toString(),
     });
+  }
+
+  /*
+   * POSIBLE DOBLE INGRESO. Si el mismo artículo del mismo proveedor ya entró
+   * por el otro papel (remito ↔ factura) y ese papel tiene cantidad sin
+   * vincular, recibir esto sin vincularlos lo sumaría dos veces. Se frena hasta
+   * que alguien los vincule o declare, con motivo, que es otra entrega.
+   */
+  if (!input.otraEntrega && (doc.docType === 'FACTURA' || doc.docType === 'REMITO') && doc.supplierId) {
+    for (const aviso of await posiblesDoblesIngresos(prisma, doc, renglones)) impedimentos.push(aviso);
   }
 
   const bloqueados = renglones.filter((r) => r.clase === 'BLOQUEADO');
@@ -408,6 +468,96 @@ export async function vistaPreviaDeRecepcion(
 }
 
 /* ========================================================================== *
+ * Remito ↔ factura: lo que cubre el otro papel
+ * ========================================================================== */
+
+type Lector = Pick<Prisma.TransactionClient, 'stockDeliveryLink' | 'documentItem'>;
+
+/**
+ * Cuánto de cada renglón entra por el OTRO papel de la misma compra.
+ *
+ * - Renglón de FACTURA: todo lo vinculado a remitos (la mercadería llega con
+ *   el remito, que es el papel que la acompaña).
+ * - Renglón de REMITO: sólo lo que la factura ya había ingresado cuando se
+ *   vinculó (`coveredByInvoice`): la factura se recibió primero.
+ */
+export async function coberturaDeVinculos(
+  cliente: Lector,
+  itemIds: string[],
+  docType: string,
+): Promise<Map<string, { cantidad: Decimal; por: string[] }>> {
+  const salida = new Map<string, { cantidad: Decimal; por: string[] }>();
+  if (itemIds.length === 0 || (docType !== 'FACTURA' && docType !== 'REMITO')) return salida;
+  const esFactura = docType === 'FACTURA';
+  const vinculos = await cliente.stockDeliveryLink.findMany({
+    where: esFactura ? { invoiceItemId: { in: itemIds } } : { deliveryItemId: { in: itemIds } },
+    include: {
+      invoiceItem: { select: { document: { select: { fullNumber: true } } } },
+      deliveryItem: { select: { document: { select: { fullNumber: true } } } },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+  for (const v of vinculos) {
+    const item = esFactura ? v.invoiceItemId : v.deliveryItemId;
+    const cantidad = new Decimal((esFactura ? v.quantity : v.coveredByInvoice).toString());
+    if (cantidad.isZero()) continue;
+    const otro = esFactura
+      ? `el remito ${v.deliveryItem.document.fullNumber}`
+      : `la factura ${v.invoiceItem.document.fullNumber}`;
+    const previo = salida.get(item) ?? { cantidad: new Decimal(0), por: [] };
+    salida.set(item, { cantidad: previo.cantidad.plus(cantidad), por: [...previo.por, otro] });
+  }
+  return salida;
+}
+
+/**
+ * Renglones del otro papel (remito si esto es factura, y al revés) del mismo
+ * proveedor y artículo, YA RECIBIDOS en Stock ERP y con cantidad sin vincular.
+ * Recibir esto sin vincularlos ingresaría la misma mercadería dos veces.
+ */
+async function posiblesDoblesIngresos(
+  cliente: Pick<typeof prisma, 'documentItem'>,
+  doc: { id: string; docType: string; supplierId: string | null },
+  renglones: RenglonDeRecepcion[],
+): Promise<string[]> {
+  const otroTipo = doc.docType === 'FACTURA' ? 'REMITO' : 'FACTURA';
+  const productos = [...new Set(renglones.filter((r) => r.clase === 'MERCADERIA').map((r) => r.productId!))];
+  if (productos.length === 0 || !doc.supplierId) return [];
+  const candidatos = await cliente.documentItem.findMany({
+    where: {
+      productId: { in: productos },
+      documentId: { not: doc.id },
+      document: {
+        supplierId: doc.supplierId,
+        docType: otroTipo,
+        status: 'VALIDADO',
+        stockReceipt: { resolution: 'APLICADA' },
+      },
+    },
+    include: {
+      document: { select: { fullNumber: true } },
+      deliveryLinksAsInvoice: { select: { quantity: true } },
+      deliveryLinksAsDelivery: { select: { quantity: true } },
+    },
+  });
+  const avisos: string[] = [];
+  for (const c of candidatos) {
+    const vinculado = [...c.deliveryLinksAsInvoice, ...c.deliveryLinksAsDelivery].reduce(
+      (a, v) => a.plus(new Decimal(v.quantity.toString())),
+      new Decimal(0),
+    );
+    const libre = new Decimal(c.quantity.toString()).minus(vinculado);
+    if (libre.lessThanOrEqualTo(0)) continue;
+    avisos.push(
+      `El artículo «${c.description}» ya entró con ${otroTipo === 'REMITO' ? 'el remito' : 'la factura'} ` +
+        `${c.document.fullNumber} (${libre.toString()} ${c.unit} sin vincular). Vinculá los dos papeles para ` +
+        'no ingresarlo dos veces, o confirmá con motivo que es otra entrega.',
+    );
+  }
+  return avisos;
+}
+
+/* ========================================================================== *
  * Los pendientes, calculados
  * ========================================================================== */
 
@@ -431,6 +581,8 @@ export async function recepcionesPendientes(
   const docs = await prisma.document.findMany({
     where: {
       status: 'VALIDADO',
+      /* Las notas de crédito no se reciben: su devolución es una salida. */
+      docType: { in: ['FACTURA', 'REMITO'] },
       /* Sin decisión registrada: eso, y no una cola, es «pendiente». */
       stockReceipt: null,
       /* Con al menos un renglón que podría ser mercadería. */
@@ -492,6 +644,7 @@ export async function recepcionesSinMercaderia(
   const docs = await prisma.document.findMany({
     where: {
       status: 'VALIDADO',
+      docType: { in: ['FACTURA', 'REMITO'] },
       stockReceipt: null,
       /* Ni un renglón que no sea gasto, y al menos un renglón. */
       items: { none: { expenseKind: null }, some: {} },
@@ -709,6 +862,12 @@ export interface RecibirInput {
    * `INVENTORY_CORRECTION`, que es de una fase futura y todavía no existe.
    */
   excepcionHistorica?: boolean;
+  /**
+   * El mismo artículo ya entró por otro papel del proveedor sin vincular, y
+   * quien recibe afirma que ES OTRA ENTREGA. Exige motivo y queda como decisión
+   * forzada (`manualOverride`) y en la auditoría.
+   */
+  otraEntrega?: boolean;
 }
 
 /**
@@ -756,6 +915,18 @@ async function revalidarDentroDeLaTransaccion(
     if (fila?.realPurchaseReceiptsEnabled !== true) {
       throw new ConflictError(
         'El interruptor de recepciones reales se apagó mientras se confirmaba. No se escribió nada.',
+      );
+    }
+  }
+
+  /* Lo cubierto por vínculos, releído: alguien pudo vincular en el medio. */
+  const docTipo = await tx.document.findUnique({ where: { id: previa.documentId }, select: { docType: true } });
+  const cobertura = await coberturaDeVinculos(tx, previa.renglones.map((r) => r.documentItemId), docTipo?.docType ?? '');
+  for (const r of previa.renglones) {
+    const ahora = cobertura.get(r.documentItemId)?.cantidad ?? new Decimal(0);
+    if (!ahora.equals(new Decimal(r.cantidadCubierta))) {
+      throw new ConflictError(
+        `El renglón ${r.lineNumber} se vinculó con otro papel mientras se confirmaba. No se escribió nada: volvé a mirar la vista previa.`,
       );
     }
   }
@@ -898,9 +1069,15 @@ async function aplicar(
   receivedAt: Date,
 ): Promise<ResultadoDeRecepcion> {
   /* La vista previa se calcula FUERA de la transacción y se revalida adentro. */
+  if (input.otraEntrega && !input.motivo?.trim()) {
+    throw new ValidationError(
+      'Declarar que es otra entrega exige escribir por qué: si no lo es, la mercadería entraría dos veces.',
+    );
+  }
   const previa = await vistaPreviaDeRecepcion(user, {
     documentId: input.documentId,
     receivedAt,
+    otraEntrega: input.otraEntrega === true,
   });
 
   /*
@@ -1081,7 +1258,9 @@ async function aplicar(
             input.motivo?.trim() ||
             (resolucion === 'INCLUIDA_EN_APERTURA'
               ? 'La mercadería llegó en la fecha del corte o antes: ya está contada en la apertura.'
-              : 'El comprobante no tiene mercadería con impacto en existencias.'),
+              : previa.renglones.some((r) => r.clase === 'CUBIERTO')
+                ? `La mercadería de este comprobante entra por el papel vinculado (${[...new Set(previa.renglones.filter((r) => r.cubiertoPor).map((r) => r.cubiertoPor))].join(', ')}).`
+                : 'El comprobante no tiene mercadería con impacto en existencias.'),
           manualOverride: input.excepcionHistorica === true,
         },
       });
@@ -1235,6 +1414,7 @@ async function aplicar(
         operationId: operacion.id,
         decidedById: user.id,
         reason: input.motivo?.trim() || null,
+        manualOverride: input.otraEntrega === true,
       },
     });
     await recordAudit(

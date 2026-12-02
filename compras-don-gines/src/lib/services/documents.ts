@@ -466,7 +466,8 @@ export interface ConfirmDocumentInput {
 export interface ConfirmResult {
   documentId: string;
   report: ValidationReport;
-  paymentScheduleId: string;
+  /** Null en un remito: no genera pago programado. */
+  paymentScheduleId: string | null;
   dueDate: Date;
   forced: boolean;
 }
@@ -483,6 +484,20 @@ export interface ConfirmResult {
  * y la agenda de pago se escriben en una única transacción: o queda todo o no
  * queda nada.
  */
+/*
+ * Una FACTURA siempre agenda su pago; un REMITO no agenda ninguno. Las firmas lo
+ * dicen para que quien confirma una factura siga recibiendo el id de la agenda
+ * sin tener que comprobar un nulo que en su caso no puede pasar.
+ */
+export async function confirmDocument(
+  user: AuthUser,
+  input: ConfirmDocumentInput & { docType: 'REMITO' },
+): Promise<ConfirmResult & { paymentScheduleId: null }>;
+export async function confirmDocument(
+  user: AuthUser,
+  input: ConfirmDocumentInput & { docType?: 'FACTURA' },
+): Promise<ConfirmResult & { paymentScheduleId: string }>;
+export async function confirmDocument(user: AuthUser, input: ConfirmDocumentInput): Promise<ConfirmResult>;
 export async function confirmDocument(
   user: AuthUser,
   input: ConfirmDocumentInput,
@@ -1033,7 +1048,16 @@ export async function confirmDocument(
      */
     const provisoria = conditions.term ? esFechaProvisoria(conditions.term) : false;
 
-    const schedule = await tx.paymentSchedule.upsert({
+    /*
+     * UN REMITO NO SE PAGA. La deuda nace de la factura.
+     *
+     * Antes se agendaba el pago de cualquier comprobante, y un remito con
+     * importes más la factura de la misma mercadería dejaban la deuda duplicada:
+     * dos agendas y el doble en el saldo del proveedor. El remito documenta que
+     * llegó mercadería; lo que se debe lo dice la factura.
+     */
+    const esRemito = (input.docType ?? 'FACTURA') === 'REMITO';
+    const schedule = esRemito ? null : await tx.paymentSchedule.upsert({
       where: { documentId: document.id },
       update: {
         dueDate,
@@ -1068,9 +1092,15 @@ export async function confirmDocument(
      * signifique no guardar nada. Guardar y avisar después dejaría exactamente
      * el estado que esto viene a impedir.
      */
-    await verificarDerivados(tx, document.id, costed.length, toDecimal(report.computed.totalCost));
+    await verificarDerivados(
+      tx,
+      document.id,
+      costed.length,
+      toDecimal(report.computed.totalCost),
+      esRemito ? { agendasEsperadas: 0 } : {},
+    );
 
-    return { scheduleId: schedule.id };
+    return { scheduleId: schedule?.id ?? null };
   });
 
   /*

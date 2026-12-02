@@ -174,10 +174,10 @@ async function leerComprobante(
   });
 }
 
-function datosConfirmacion(overrides: Partial<ConfirmDocumentInput> = {}): Omit<
-  ConfirmDocumentInput,
-  'documentId'
-> {
+/* Siempre una FACTURA: un remito no agenda pago (ver `confirmDocument`). */
+function datosConfirmacion(
+  overrides: Partial<Omit<ConfirmDocumentInput, 'docType'>> = {},
+): Omit<ConfirmDocumentInput, 'documentId' | 'docType'> & { docType: 'FACTURA' } {
   return {
     supplierId: escenario.proveedorId,
     docType: 'FACTURA',

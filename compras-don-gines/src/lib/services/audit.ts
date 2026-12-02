@@ -150,6 +150,13 @@ export const AUDIT_ACTIONS = {
   STOCKERP_MERMA_PREPARADA: 'stockerp.merma_preparada',
   /** La merma se asentó: el saldo bajó con su causa registrada. */
   STOCKERP_MERMA_CONFIRMADA: 'stockerp.merma_confirmada',
+  /**
+   * Se vinculó un renglón de remito con uno de factura de la misma compra. Desde
+   * ese momento esas unidades entran al libro por uno solo de los dos papeles.
+   */
+  STOCKERP_VINCULO_REMITO_FACTURA: 'stockerp.vinculo_remito_factura',
+  /** Salió físicamente la mercadería de una nota de crédito por devolución. */
+  STOCKERP_DEVOLUCION_PROVEEDOR: 'stockerp.devolucion_proveedor',
   /** Se abrió una sesión de recuento correctivo. */
   STOCKERP_RECUENTO_INICIADO: 'stockerp.recuento_iniciado',
   /** Alguien cargó la cantidad física de un artículo. */

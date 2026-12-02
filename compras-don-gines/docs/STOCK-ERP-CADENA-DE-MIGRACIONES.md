@@ -155,3 +155,14 @@ Los valores de enum. PostgreSQL no quita un valor sin recrear el tipo, y recrear
 obliga a reescribir toda columna que lo use. Quedan declarados y sin usar, que es
 inofensivo. Los tres tipos que la fase 7 **creó** sí se borran, porque se crearon
 ahí.
+
+## Agregado: décima migración (rama `stock-erp-correcciones-recepcion`)
+
+`20261202100000_stock_erp_correcciones_recepcion` lleva la cadena a **diez** migraciones. Sigue siendo aditiva:
+
+- Crea dos tablas (`stock_delivery_link` y `stock_supplier_return`) y agrega un valor de enum.
+- Los disparadores son solo de inmutabilidad, sobre esas tablas nuevas.
+- Redefine la función de limpieza de pruebas.
+- **Ninguna columna ni disparador sobre tablas de Compras.**
+
+La prueba `stock-erp-cadena-de-migraciones.test.ts` la incluye en la lista esperada y la somete a los mismos controles. Ver `STOCK-ERP-CORRECCIONES-RECEPCION.md`.

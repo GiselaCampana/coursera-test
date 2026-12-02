@@ -54,13 +54,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       documentId: result.documentId,
       estado: result.report.state,
       forzado: result.forced,
-      tipo: 'FACTURA',
+      tipo: result.paymentScheduleId ? 'FACTURA' : 'REMITO',
       credito: null,
       renglonesConDevolucion: 0,
-      pago: {
-        id: result.paymentScheduleId,
-        vencimiento: toISODate(result.dueDate),
-      },
+      /* Un remito no genera pago programado: la deuda nace de la factura. */
+      pago: result.paymentScheduleId
+        ? { id: result.paymentScheduleId, vencimiento: toISODate(result.dueDate) }
+        : null,
     });
   });
 }

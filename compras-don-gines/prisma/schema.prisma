@@ -90,6 +90,8 @@ model User {
   interruptoresDeStock StockModuleSetting[]
   /* Stock ERP, fase 4 */
   recepcionesDecididas StockReceipt[]       @relation("RecepcionDecididaPor")
+  vinculosRemitoFactura  StockDeliveryLink[]   @relation("VinculoCreadoPor")
+  devolucionesAProveedor StockSupplierReturn[] @relation("DevolucionRegistradaPor")
   recepcionesHabilitadas StockModuleSetting[] @relation("RecepcionesRealesCambiadasPor")
   /* Stock ERP, fase 6 */
   trasladosPreparados  StockTransfer[]      @relation("TrasladoPreparadoPor")
@@ -166,6 +168,7 @@ model Branch {
 
   @@map("branches")
   stockReceipts StockReceipt[]
+  stockSupplierReturns StockSupplierReturn[]
 }
 
 // ---------------------------------------------------------------------------
@@ -637,6 +640,10 @@ model Document {
   @@map("documents")
   /// La decisión de recepción de Stock ERP, si ya se tomó.
   stockReceipt StockReceipt?
+  /// Si es una nota de crédito con devolución: su salida física (una sola).
+  supplierReturn            StockSupplierReturn?  @relation("DevolucionDeLaNota")
+  /// Si es la factura original: las salidas por devolución de sus notas de crédito.
+  supplierReturnsAsOriginal StockSupplierReturn[] @relation("DevolucionDeLaFactura")
 }
 
 model DocumentFile {
@@ -785,6 +792,10 @@ model DocumentItem {
   @@map("document_items")
   /// Los movimientos de Stock ERP que salieron de este renglón.
   stockLedger StockLedger[]
+  /// Como renglón de FACTURA: qué cantidades llegan con qué renglones de remito.
+  deliveryLinksAsInvoice  StockDeliveryLink[] @relation("VinculoFactura")
+  /// Como renglón de REMITO: a qué renglones de factura corresponde.
+  deliveryLinksAsDelivery StockDeliveryLink[] @relation("VinculoRemito")
 }
 
 /// Las clases de gasto que un comprobante puede traer además de mercadería.
@@ -1277,6 +1288,8 @@ enum StockOperationKind {
   TRASLADO
   AJUSTE
   REVERSION
+  /// Salida física de una nota de crédito por devolución al proveedor.
+  DEVOLUCION_PROVEEDOR
 }
 
 enum StockCountSessionStatus {
@@ -1719,6 +1732,7 @@ model StockOperation {
   ajusteDeRecuento  StockCountLine?  @relation("AjusteDeRecuento")
   ajusteReversado   StockCountLine?  @relation("AjusteReversado")
   receipt       StockReceipt?
+  supplierReturn StockSupplierReturn?
 
   @@index([kind, appliedAt])
   @@index([documentId])
@@ -2016,4 +2030,58 @@ model StockTransferLine {
 
   @@index([transferId])
   @@map("stock_transfer_line")
+}
+
+// ===========================================================================
+//  Stock ERP — correcciones de recepción (remito ↔ factura y devolución)
+// ===========================================================================
+
+/// **Qué cantidad de un renglón de factura llega con qué renglón de remito.**
+///
+/// Es lo que permite que cada unidad entre al libro UNA sola vez: lo vinculado
+/// entra por el remito (el papel que acompaña la mercadería) y la factura sólo
+/// recibe lo que no está vinculado. Admite entregas parciales (varios remitos por
+/// renglón de factura y al revés) y sucursales distintas: el stock queda en la
+/// sucursal del comprobante que se recibe.
+///
+/// `coveredByInvoice` es la parte que ya había entrado por la factura cuando se
+/// creó el vínculo (factura recibida antes que el remito): el remito no la vuelve
+/// a ingresar.
+model StockDeliveryLink {
+  id               String       @id @default(cuid())
+  invoiceItemId    String
+  invoiceItem      DocumentItem @relation("VinculoFactura", fields: [invoiceItemId], references: [id], onDelete: Restrict)
+  deliveryItemId   String
+  deliveryItem     DocumentItem @relation("VinculoRemito", fields: [deliveryItemId], references: [id], onDelete: Restrict)
+  quantity         Decimal      @db.Decimal(14, 4)
+  coveredByInvoice Decimal      @default(0) @db.Decimal(14, 4)
+  reason           String?
+  createdById      String?
+  createdBy        User?        @relation("VinculoCreadoPor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@unique([invoiceItemId, deliveryItemId], map: "stock_delivery_link_par_key")
+  @@index([deliveryItemId])
+  @@map("stock_delivery_link")
+}
+
+/// **La salida física de una nota de crédito por devolución.** Una por nota.
+model StockSupplierReturn {
+  id                 String         @id @default(cuid())
+  creditNoteId       String         @unique
+  creditNote         Document       @relation("DevolucionDeLaNota", fields: [creditNoteId], references: [id], onDelete: Restrict)
+  originalDocumentId String
+  originalDocument   Document       @relation("DevolucionDeLaFactura", fields: [originalDocumentId], references: [id], onDelete: Restrict)
+  branchId           String
+  branch             Branch         @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  operationId        String         @unique
+  operation          StockOperation @relation(fields: [operationId], references: [id], onDelete: Restrict)
+  /// Cuándo salió físicamente la mercadería. No es la fecha de la nota.
+  returnedAt         DateTime       @db.Timestamptz(3)
+  createdById        String?
+  createdBy          User?          @relation("DevolucionRegistradaPor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime       @default(now()) @db.Timestamptz(3)
+
+  @@index([originalDocumentId])
+  @@map("stock_supplier_return")
 }

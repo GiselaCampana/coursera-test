@@ -68,6 +68,8 @@ const ESPERADAS_DE_STOCK_ERP = [
   '20260926100000_stock_erp_fase_6_estados',
   '20260926100500_stock_erp_fase_6_traslados',
   '20260927100000_stock_erp_fase_7_correcciones',
+  /* Correcciones de recepción: vínculo remito ↔ factura y devolución al proveedor. */
+  '20261202100000_stock_erp_correcciones_recepcion',
 ];
 
 function migraciones(): string[] {
