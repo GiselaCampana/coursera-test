@@ -11,6 +11,14 @@ export default async function PaginaMas() {
 
   const secciones = [
     {
+      href: '/admin',
+      titulo: 'Admin',
+      texto: 'Las áreas de Don Ginés: Compras, Stock y Ventas.',
+      // Sin permiso propio: la pantalla muestra sólo las áreas a las que cada
+      // uno puede entrar, y cada área vuelve a exigir el suyo en el servidor.
+      visible: true,
+    },
+    {
       href: '/precios',
       titulo: 'Precios',
       texto: 'Costos, variaciones y precios de venta sugeridos.',

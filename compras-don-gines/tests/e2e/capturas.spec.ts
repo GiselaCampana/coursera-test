@@ -16,6 +16,18 @@ test.describe('capturas', () => {
     await ingresar(page, 'admin');
     await page.screenshot({ path: 'capturas/02-inicio.png', fullPage: true });
 
+    /*
+     * La entrada única. Lleva el perfil en el nombre porque estas dos pantallas
+     * se revisan en los dos tamaños —el celular del mostrador y la PC— y si el
+     * archivo no lo distingue, la segunda corrida tapa a la primera.
+     */
+    const perfil = test.info().project.name;
+    await page.goto('/admin');
+    await page.screenshot({ path: `capturas/02a-admin-${perfil}.png`, fullPage: true });
+
+    await page.goto('/admin/compras');
+    await page.screenshot({ path: `capturas/02b-admin-compras-${perfil}.png`, fullPage: true });
+
     await page.goto('/nueva-compra');
     await page.screenshot({ path: 'capturas/03-nueva-compra.png', fullPage: true });
 

@@ -9,6 +9,8 @@ import { ingresar, sinScrollHorizontal } from './ayudas';
  */
 const PANTALLAS = [
   { ruta: '/', nombre: 'Inicio' },
+  { ruta: '/admin', nombre: 'Admin' },
+  { ruta: '/admin/compras', nombre: 'Área de Compras' },
   { ruta: '/nueva-compra', nombre: 'Nueva compra' },
   { ruta: '/comprobantes', nombre: 'Comprobantes' },
   { ruta: '/pagos?grupo=proximos', nombre: 'Pagos' },

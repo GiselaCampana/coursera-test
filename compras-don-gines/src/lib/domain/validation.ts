@@ -195,6 +195,104 @@ function lineProductTolerance(item: { quantity: Decimal }): Decimal {
 }
 
 /**
+ * Lo que el redondeo puede justificar, y nada más.
+ *
+ * Antes estos controles usaban `roundingTolerance`, que admite el mayor entre
+ * un peso y **el 0,5 % del importe de referencia**. Sobre una factura de
+ * $474.800 eso son $1.822,91 de diferencia aceptada sin preguntar, y por ahí se
+ * coló un caso real: el OCR leyó $39.483,20 en un renglón donde el papel decía
+ * $39.463,20, el detalle sumó veinte pesos de más y el comprobante entró en
+ * verde. Veinte pesos es el 0,0055 % de esa factura; el control no tenía forma
+ * de verlo.
+ *
+ * El problema no es que el 0,5 % sea grande: es que un porcentaje del total no
+ * mide nada que ocurra de verdad. Lo que el redondeo produce, en cambio, se
+ * deriva de cómo se arma un renglón. Cada uno pasa por tres redondeos a dos
+ * decimales, y cada redondeo se aparta hasta medio centavo del valor exacto:
+ *
+ *   bruto     = redondear(cantidad × precio)
+ *   descuento = redondear(bruto × bonificación)
+ *   neto      = redondear(bruto − descuento)
+ *
+ * Son hasta un centavo y medio por renglón, así que N renglones acumulan hasta
+ * 0,015 × N. El neto impreso del pie es a su vez un número redondeado, que
+ * agrega medio centavo más. De ahí sale la cuenta: el número no está elegido
+ * para que pase ninguna factura en particular.
+ *
+ * Que la derivación es la correcta lo confirma el caso más exigente que hay en
+ * las pruebas. La factura de Errecalde tiene veintitrés renglones con
+ * bonificación por renglón y su detalle queda a **$0,33** del neto impreso,
+ * contra un tope derivado de $0,35. Entra, y entra por poco, que es exactamente
+ * como tiene que entrar algo que es redondeo y no otra cosa.
+ *
+ * Una diferencia mayor no es redondeo: es un dígito mal leído, un renglón que
+ * falta o un importe que nadie pudo establecer, y las tres cosas tienen que
+ * quedar a la vista. Para los centavos de un renglón suelto ya está
+ * `conciliarCentavos`, que los corrige con la cuenta del propio renglón y deja
+ * constancia; lo de acá es el resto, el que se reparte entre todos y no se le
+ * puede atribuir a ninguno.
+ *
+ * El piso de cinco centavos existe para que un comprobante de uno o dos
+ * renglones no quede trabado por una diferencia de medio centavo.
+ */
+/**
+ * ¿La diferencia contra el papel se explica por redondeo? Probándolo.
+ *
+ * El tope de `toleranciaDeRedondeo` dice cuánto redondeo **podría** haber, y
+ * eso solo no alcanza: una diferencia por debajo del tope es compatible con el
+ * redondeo, pero también con un renglón barato que se perdió o con un precio
+ * mal leído. Por magnitud no se distinguen. Medido sobre tres variantes de
+ * error de treinta centavos en un comprobante de veintitrés renglones, con tope
+ * de $0,35, dos pasaban en verde: el renglón perdido y el precio mal leído.
+ *
+ * Lo que sí distingue es **deshacer el redondeo**. Si la diferencia viene de
+ * redondear cada renglón, al sumar los renglones sin redondear —cantidad ×
+ * precio × (1 − bonificación), con toda la precisión— el resultado tiene que
+ * volver a caer sobre el neto impreso. Si viene de otra cosa, el hueco sigue
+ * ahí igual de grande, porque no lo causó el redondeo.
+ *
+ * Sobre la factura real de Errecalde la cuenta da exactamente eso:
+ *
+ *   neto impreso      3.830.467,37
+ *   suma redondeada   3.830.467,04   →  −0,33   (la diferencia que se ve)
+ *   suma exacta       3.830.467,3523 →  −0,0177 (lo que queda al deshacerla)
+ *
+ * Veinte veces más chica. En cambio, con un renglón de treinta centavos
+ * perdido, la suma exacta queda a los mismos treinta centavos: deshacer el
+ * redondeo no explica nada, porque el problema no era el redondeo.
+ *
+ * El margen que se exige es un décimo del tope. No es un número suelto: es el
+ * mismo tope, pedido con un orden de magnitud más de exigencia, que es la
+ * distancia que separa «esto es redondeo» de «esto es otra cosa». Errecalde
+ * entra con el doble de aire del que tenía contra el tope grande.
+ *
+ * Devuelve false cuando a algún renglón le falta el precio o la cantidad: ahí
+ * la suma exacta no se puede calcular, así que no hay justificación posible y
+ * la diferencia va a revisión. Una diferencia que no se puede explicar no es
+ * una diferencia aceptable.
+ */
+function elRedondeoExplicaLaDiferencia(
+  items: CostedItem[],
+  netoImpreso: Decimal,
+  tolerancia: Decimal,
+): boolean {
+  let exacta = new Decimal(0);
+  for (const item of items) {
+    if (item.quantity.lte(0) || item.unitNetPrice.lte(0)) return false;
+    exacta = exacta.plus(
+      item.quantity.times(item.unitNetPrice).times(new Decimal(1).minus(item.discountPct)),
+    );
+  }
+  return exacta.minus(netoImpreso).abs().lte(tolerancia.div(10));
+}
+
+function toleranciaDeRedondeo(renglones: number): Decimal {
+  const acumulada = new Decimal('0.015').times(Math.max(1, renglones)).plus('0.005');
+  const piso = new Decimal('0.05');
+  return acumulada.gt(piso) ? acumulada : piso;
+}
+
+/**
  * A partir de cuántas filas se considera que hay una tabla de verdad.
  *
  * Con menos que esto el conteo del lector es demasiado ruidoso para exigirle
@@ -266,7 +364,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
       continue;
     }
     const expectedNet = money(item.grossSubtotal.minus(item.discountAmount));
-    if (item.netAmount.minus(expectedNet).abs().gt(roundingTolerance(expectedNet))) {
+    if (item.netAmount.minus(expectedNet).abs().gt(toleranciaDeRedondeo(1))) {
       badArithmetic.push(
         `renglón ${item.lineNumber} (${item.description}): bruto menos descuento da ` +
           `${formatARS(expectedNet)} y el neto leído es ${formatARS(item.netAmount)}`,
@@ -335,7 +433,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
     const TOLERADAS_POR_EL_DETECTOR = 2;
     const elDetalleCierra =
       present(printed.netTotal) &&
-      sums.netAmount.minus(money(printed.netTotal)).abs().lte(roundingTolerance(money(printed.netTotal)));
+      sums.netAmount.minus(money(printed.netTotal)).abs().lte(toleranciaDeRedondeo(items.length));
 
     /*
      * O que el pie se confirme solo, y entonces el tope no hace falta.
@@ -370,7 +468,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         .plus(present(printed.perceptionsTotal) ? money(printed.perceptionsTotal) : ZERO)
         .minus(money(printed.total))
         .abs()
-        .lte(roundingTolerance(money(printed.total)));
+        .lte(toleranciaDeRedondeo(items.length));
 
     const esFalsoPositivoDelDetector =
       elDetalleCierra && (faltan <= TOLERADAS_POR_EL_DETECTOR || elPieSeConfirmaSolo);
@@ -391,6 +489,88 @@ export function validateDocument(input: ValidationInput): ValidationReport {
           : `En la imagen se ven ${filasVistas} filas de la tabla y se interpretaron ` +
             `${items.length}: ${faltan === 1 ? 'falta 1 artículo' : `faltan ${faltan} artículos`}. ` +
             'La lectura está incompleta y no sirve aunque los renglones leídos cierren entre sí.',
+    });
+  }
+
+  /*
+   * Un renglón cuyo importe nadie pudo establecer.
+   *
+   * Es distinto de `ART_IMPORTE_IMPRESO`, que avisa cuando el importe se
+   * calculó como cantidad × precio: ahí hay dos números leídos del papel y el
+   * tercero sale de ellos. Acá no hay ninguno. Sin importe impreso, sin precio
+   * y sin cantidad, `resolveItemAmounts` resuelve el bruto multiplicando dos
+   * ceros y el neto sale de ahí: el renglón entra a la compra valiendo nada, se
+   * le reparte IVA y percepciones sobre cero, y el artículo queda con costo
+   * cero. El daño no se ve en el comprobante sino en el costo promedio de ese
+   * artículo, y de ahí en el precio de venta de la semana siguiente.
+   *
+   * Que eso llegue a confirmarse dependía de un solo control: que la suma del
+   * detalle cerrara contra el neto impreso. Y ese control tiene tolerancia, así
+   * que **un renglón barato desaparecido pasaba en verde**. Con la tolerancia
+   * vieja —el 0,5 % del total— en una factura de medio millón se podía perder
+   * un renglón de mil ochocientos pesos sin que nada se encendiera.
+   *
+   * La tolerancia derivada achica muchísimo esa ventana pero no la cierra: un
+   * renglón de veinte centavos en un comprobante de veinte renglones seguiría
+   * entrando. Por eso este control no mira la suma, mira cada renglón. Un
+   * importe que no se pudo establecer es un dato que falta, y un dato que falta
+   * no se vuelve verdadero porque el total cierre.
+   *
+   * El cero que **sí** se conserva es el que el comprobante declara: una
+   * muestra sin cargo, un obsequio, un renglón bonificado al cien por ciento.
+   * Ahí el papel dice que no se cobra, y eso es un dato leído, no uno faltante.
+   */
+  const SIN_CARGO = /SIN\s*CARGO|BONIFICAD|OBSEQUIO|CORTES[IÍ]A|SIN\s*VALOR\s*COMERCIAL|MUESTRA/i;
+  const importePendiente = items.filter(
+    (i) => i.netAmount.lte(0) && !i.discountPct.gte(1) && !SIN_CARGO.test(i.description),
+  );
+  // Si **todo** el comprobante viene sin importes no se dice dos veces: de eso
+  // habla MERCADERIA_SIN_IMPORTE, que además explica qué clase de papel es.
+  if (importePendiente.length > 0 && sums.netAmount.gt(0)) {
+    checks.push({
+      code: 'ART_IMPORTE_PENDIENTE',
+      label: 'Renglones sin importe',
+      severity: 'ERROR',
+      expected: String(items.length),
+      actual: String(items.length - importePendiente.length),
+      message:
+        `No se pudo establecer el importe de ${importePendiente.length} renglón/es: ` +
+        `${importePendiente.map((i) => `renglón ${i.lineNumber} (${i.description})`).join(', ')}. ` +
+        'Hay que completarlo mirando el comprobante. Mientras falte, la compra no se puede ' +
+        'confirmar aunque el total cierre: ese artículo entraría a costo cero y arrastraría su ' +
+        'costo promedio. Si el comprobante dice que es sin cargo, escribilo en la descripción o ' +
+        'poné la bonificación en 100 %.',
+    });
+  }
+
+  /*
+   * Mercadería sin importe: eso no es una compra.
+   *
+   * Un remito o una orden de entrega puede traer artículos y cantidades con la
+   * columna de precio vacía y el total en cero —«Son $ CERO CON 0/100»—, porque
+   * la mercadería se mueve ahora y el dinero viene en la factura. Es un
+   * comprobante válido del negocio, y por eso hay que decir qué es en lugar de
+   * tratarlo como una lectura fallida.
+   *
+   * Lo que no puede es cargarse como compra, y el motivo es el mismo de arriba
+   * multiplicado por todos los renglones: entraría **toda** esa mercadería a
+   * costo cero.
+   *
+   * Es un modo de fallar que ningún otro control agarra, porque todos los demás
+   * comparan el detalle contra el pie: con los renglones en cero y el pie en
+   * cero, **todo cierra**. Cierra perfecto y está perfectamente mal.
+   */
+  if (items.length > 0 && sums.netAmount.lte(0)) {
+    checks.push({
+      code: 'MERCADERIA_SIN_IMPORTE',
+      label: 'Importe de la mercadería',
+      severity: 'ERROR',
+      actual: formatARS(sums.netAmount),
+      message:
+        `El comprobante trae ${items.length} renglón/es de mercadería y ninguno tiene importe: ` +
+        'el detalle suma cero. Es un remito o una orden de entrega, no una compra. Cargarlo así ' +
+        'haría entrar la mercadería a costo cero y bajaría el costo promedio de esos artículos; ' +
+        'la mercadería entra con el comprobante que trae los importes.',
     });
   }
 
@@ -442,23 +622,45 @@ export function validateDocument(input: ValidationInput): ValidationReport {
     });
   } else {
     const expected = money(printed.netTotal);
-    checks.push(
-      compare({
-        code: 'ART_NETO',
-        label: 'Neto de los artículos',
-        expected,
-        actual: sums.netAmount,
-        tolerance: roundingTolerance(expected),
-        format: formatARS,
-        okMessage: `La suma de los netos coincide con el neto impreso (${formatARS(expected)}).`,
-        failMessage: (d) =>
-          `La suma de los artículos da ${formatARS(sums.netAmount)} y el neto impreso es ` +
-          `${formatARS(expected)}: hay una diferencia de ${formatARS(d.abs())}. ` +
-          (d.isNegative()
-            ? 'Faltan importes o renglones en el detalle.'
-            : 'El detalle tiene importes de más.'),
-      }),
-    );
+    const diferencia = sums.netAmount.minus(expected);
+    const tolerancia = toleranciaDeRedondeo(items.length);
+
+    /*
+     * Tres respuestas posibles, no dos.
+     *
+     * Si el detalle da exactamente el neto impreso no hay nada que explicar.
+     * Si difiere, la diferencia se acepta **sólo** si además se puede demostrar
+     * que viene de redondear los renglones; para eso está
+     * `elRedondeoExplicaLaDiferencia`, que deshace el redondeo y mira si el
+     * hueco se cierra. Y si difiere sin esa demostración, va a revisión por más
+     * chica que sea: el tope dice cuánto redondeo podría haber, no que lo haya.
+     */
+    const coincide = diferencia.abs().lte('0.005');
+    const justificada =
+      !coincide &&
+      diferencia.abs().lte(tolerancia) &&
+      elRedondeoExplicaLaDiferencia(items, expected, tolerancia);
+
+    checks.push({
+      code: 'ART_NETO',
+      label: 'Neto de los artículos',
+      severity: coincide || justificada ? 'OK' : 'ERROR',
+      expected: formatARS(expected),
+      actual: formatARS(sums.netAmount),
+      difference: formatARS(diferencia),
+      message: coincide
+        ? `La suma de los netos coincide con el neto impreso (${formatARS(expected)}).`
+        : justificada
+          ? `La suma de los artículos da ${formatARS(sums.netAmount)} contra ${formatARS(expected)} ` +
+            `impresos: ${formatARS(diferencia.abs())} que se explican por el redondeo de cada ` +
+            'renglón, porque sumándolos sin redondear vuelve a dar el neto impreso.'
+          : `La suma de los artículos da ${formatARS(sums.netAmount)} y el neto impreso es ` +
+            `${formatARS(expected)}: hay una diferencia de ${formatARS(diferencia.abs())} que no ` +
+            'se explica por el redondeo de los renglones. ' +
+            (diferencia.isNegative()
+              ? 'Faltan importes o renglones en el detalle.'
+              : 'El detalle tiene importes de más.'),
+    });
   }
 
   // --- 4. Bruto y descuento ---------------------------------------------
@@ -470,7 +672,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         label: 'Subtotal bruto',
         expected,
         actual: sums.grossSubtotal,
-        tolerance: roundingTolerance(expected),
+        tolerance: toleranciaDeRedondeo(items.length),
         format: formatARS,
         okMessage: `El subtotal bruto de los artículos coincide con el impreso (${formatARS(expected)}).`,
         failMessage: (d) =>
@@ -492,7 +694,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         label: 'Descuento total',
         expected,
         actual: sums.discountAmount,
-        tolerance: roundingTolerance(expected),
+        tolerance: toleranciaDeRedondeo(items.length),
         format: formatARS,
         okMessage: `Los descuentos por renglón suman el descuento impreso (${formatARS(expected)}).`,
         failMessage: (d) =>
@@ -569,7 +771,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         actual,
         // El IVA impreso suele venir de redondear renglón por renglón, así que
         // difiere unos centavos del cálculo sobre el neto total.
-        tolerance: roundingTolerance(expected),
+        tolerance: toleranciaDeRedondeo(items.length),
         format: formatARS,
         okMessage: `El IVA impreso (${formatARS(actual)}) coincide con la tasa configurada del proveedor.`,
         failMessage: (d) =>
@@ -598,7 +800,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         label: 'Percepciones según la tasa del proveedor',
         expected,
         actual,
-        tolerance: roundingTolerance(expected),
+        tolerance: toleranciaDeRedondeo(items.length),
         format: formatARS,
         okMessage: `Las percepciones impresas (${formatARS(actual)}) coinciden con la tasa configurada.`,
         failMessage: (d) =>
@@ -636,7 +838,7 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         label: 'Total del comprobante',
         expected,
         actual,
-        tolerance: roundingTolerance(expected),
+        tolerance: toleranciaDeRedondeo(items.length),
         format: formatARS,
         okMessage: `Neto más IVA más percepciones da el total impreso (${formatARS(actual)}).`,
         failMessage: (d) =>
@@ -759,8 +961,8 @@ function detectLineTotalsMistakenForDocumentTotals(
   // ¿Coincide con algún renglón? Refuerza el diagnóstico.
   const matching = items.find(
     (i) =>
-      i.netAmount.minus(declaredNet).abs().lte(roundingTolerance(declaredNet)) ||
-      i.totalCost.minus(money(printed.total)).abs().lte(roundingTolerance(printed.total)),
+      i.netAmount.minus(declaredNet).abs().lte(toleranciaDeRedondeo(1)) ||
+      i.totalCost.minus(money(printed.total)).abs().lte(toleranciaDeRedondeo(1)),
   );
 
   return {

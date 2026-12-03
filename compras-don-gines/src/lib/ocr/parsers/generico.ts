@@ -20,6 +20,27 @@ import type {
  * Prefiere el texto de cada recorte, que viene ampliado y limpio, y cae al
  * texto de la página entera cuando el recorte no se pudo hacer.
  */
+/**
+ * ¿El comprobante declara que no hay plata?
+ *
+ * Un remito o una orden de entrega mueve mercadería y deja el dinero para la
+ * factura, y lo dice de dos maneras que el OCR lee bien aunque la tabla se le
+ * resista: el total en cero y la leyenda en letras. Sobre una orden de entrega
+ * real, la leyenda «Son $ CERO CON 0/100» salió entera incluso en una pasada
+ * donde las cantidades se rompieron y quedaron como «anios».
+ *
+ * Se piden las letras y no sólo el número, porque un «Total 0,00» suelto
+ * aparece en cualquier comprobante que no tenga descuento —«Total desc. 0,00»—
+ * y daría un falso positivo en media factura normal.
+ */
+function declaraImporteCero(texto: string): boolean {
+  const normalizado = texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  return /\bSON\s*\$?\s*CERO\b/.test(normalizado);
+}
+
 export const analizadorGenerico: AnalizadorComprobante = {
   codigo: 'generico',
   nombre: 'Formato general',
@@ -50,7 +71,22 @@ export const analizadorGenerico: AnalizadorComprobante = {
     const summary = parseSummaryFromText(textos.resumen || textos.completo);
 
     if (items.length === 0) {
-      observaciones.push('No se reconoció ningún artículo en el comprobante.');
+      /*
+       * Decir qué comprobante es, no sólo que no se entendió.
+       *
+       * «No se reconoció ningún artículo» es cierto y no sirve: manda a sacar
+       * la foto de nuevo, y la foto está bien. Lo que pasa es que el papel no
+       * trae importes, y eso tiene una salida distinta —esperar la factura—
+       * que sólo se puede tomar si alguien se entera.
+       */
+      observaciones.push(
+        declaraImporteCero(`${textos.completo}\n${textos.resumen ?? ''}`)
+          ? 'El comprobante declara un total de cero: es un remito o una orden de entrega, que ' +
+            'mueve mercadería y deja el dinero para la factura. No se puede cargar como compra ' +
+            'porque cada artículo entraría a costo cero; la mercadería entra con el comprobante ' +
+            'que trae los importes.'
+          : 'No se reconoció ningún artículo en el comprobante.',
+      );
     }
     if (summary.total === null && summary.netTotal === null) {
       observaciones.push('No se reconocieron los totales del pie del comprobante.');

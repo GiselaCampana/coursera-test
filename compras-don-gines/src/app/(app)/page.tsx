@@ -23,6 +23,14 @@ export default async function PaginaInicio() {
           : `Sucursal ${user.branchName ?? 'sin asignar'}.`}
       </p>
 
+      {/* El atajo a las áreas. Desde el teléfono, entrar a Compras son dos
+          toques desde acá; por el menú "Más" serían tres. */}
+      <p className="mb">
+        <Link href="/admin" className="boton boton-secundario">
+          Admin: Compras, Stock y Ventas
+        </Link>
+      </p>
+
       <div className="indicadores">
         <Link href="/comprobantes?estado=REQUIERE_REVISION" className="indicador atencion">
           <div className="indicador-etiqueta">A revisar</div>

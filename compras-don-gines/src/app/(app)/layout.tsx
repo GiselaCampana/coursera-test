@@ -33,6 +33,10 @@ export default async function LayoutAplicacion({ children }: { children: React.R
   if (hasPermission(user, PERMISSIONS.PAGOS_VER)) {
     items.push({ href: '/pagos', etiqueta: 'Pagos', icono: 'pagos' });
   }
+  // Admin es la entrada a las áreas (Compras, Stock, Ventas). Va en "Más" y no
+  // en la barra porque la barra del teléfono tope en cinco destinos y los cuatro
+  // que ya están son los de uso diario; el atajo corto vive en el inicio.
+  items.push({ href: '/admin', etiqueta: 'Admin', icono: 'configuracion', soloEnMas: true });
   if (hasPermission(user, PERMISSIONS.PRECIOS_VER)) {
     items.push({ href: '/precios', etiqueta: 'Precios', icono: 'precios', soloEnMas: true });
   }

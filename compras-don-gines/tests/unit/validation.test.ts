@@ -96,13 +96,26 @@ describe('caso negativo obligatorio: neto de artículos incompleto', () => {
   });
 
   it('no se conforma con que los impuestos den bien en porcentaje', () => {
-    // Sobre 1.670.389: IVA 21 % = 350.781,69 y IIBB 1,5 % = 25.055,84.
+    /*
+     * El pie entero se construye consistente con la base equivocada, al
+     * centavo: neto 1.670.388,86 —la suma exacta de los nueve renglones mal
+     * leídos—, IVA 21 % = 350.781,66, IIBB 1,5 % = 25.055,83.
+     *
+     * Antes decía 1.670.389,00, un número redondo que no era el redondeo de
+     * ningún renglón; pasaba porque la tolerancia de entonces era del 0,5 %
+     * del total y se tragaba los 14 centavos de diferencia. Hoy ART_NETO
+     * exige que el neto impreso sea el redondeo de la suma, así que ese
+     * fixture quedaría en rojo por el pie y no por lo que este caso quiere
+     * demostrar. Con el pie cerrado al centavo el escenario es más duro: no
+     * queda ningún control de totales en rojo, y lo único que delata la
+     * factura es el subtotal bruto impreso.
+     */
     const consistentButWrong: PrintedSummary = {
       ...LOS_CALVOS_PRINTED,
-      netTotal: '1670389.00',
-      ivaTotal: '350781.69',
-      perceptionsTotal: '25055.84',
-      total: '2046226.53',
+      netTotal: '1670388.86',
+      ivaTotal: '350781.66',
+      perceptionsTotal: '25055.83',
+      total: '2046226.35',
     };
     const r = run(shortItems, consistentButWrong);
     // Los controles de tasa cierran sobre la base equivocada…
