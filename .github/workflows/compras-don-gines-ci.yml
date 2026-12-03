@@ -23,7 +23,24 @@ concurrency:
 
 jobs:
   validar:
-    runs-on: ubuntu-latest
+    # Fijo, no `ubuntu-latest`.
+    #
+    # `ubuntu-latest` es una etiqueta que GitHub mueve cuando se le da la gana, y
+    # cuando la movió a Ubuntu 26.04 este CI dejó de correr: la versión de
+    # Playwright que fija el proyecto no soporta ese sistema, así que
+    # `playwright install` muere ANTES del lint, del typecheck, de las
+    # migraciones y de las pruebas. Nada del proyecto llega a ejecutarse.
+    #
+    # Comprobado, y no deducido: con `ubuntu-latest`, el commit 790d045 —que
+    # pasó en verde el 28 de septiembre y que nadie tocó— falla hoy en el mismo
+    # paso que la rama candidata. No es el código: es la imagen del runner.
+    #
+    # Fijar la versión convierte «el CI se rompió solo» en «alguien decide
+    # cuándo subimos de sistema», que es lo que corresponde para la verificación
+    # que gobierna producción. Subir Playwright es la otra salida y es más
+    # grande: toca una dependencia y puede mover el comportamiento de las
+    # pruebas end to end, así que va aparte.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     services:
