@@ -106,6 +106,7 @@ se envía nada y la aplicación se comporta como antes de que esto existiera.
 | `CONTABILIDAD_ESPERA_BASE_MS` | 30 s |
 | `CONTABILIDAD_ESPERA_MAX_MS` | 15 min |
 | `CONTABILIDAD_TIEMPO_MAX_MS` | 90 s. El receptor está en un plan que lo duerme y tarda cerca de un minuto en despertar |
+| `CONTABILIDAD_CUIT_COMPRADOR` | opcional. El CUIT con el que Don Ginés compra, para que Contabilidad lo contraste con su propia regla. Sin definir, el evento viaja sin él y **igual se procesa** |
 
 Los secretos **no van al repositorio ni por chat**: los pone Gisela en el panel.
 
@@ -125,7 +126,7 @@ llama, los eventos esperan y Compras opera igual.
 
 | Evento | Estado |
 | --- | --- |
-| `FACTURA_PROVEEDOR` | **hecho**, con el sobre validado contra el esquema |
+| `FACTURA_PROVEEDOR` | **hecho y probado de punta a punta** contra Contabilidad corriendo |
 | `REMITO` | el mapeador ya emite `tipo: 'REMITO'` para un remito; sin probar |
 | `PAGO_PROVEEDOR` | falta |
 | `NOTA_CREDITO_PROVEEDOR` / `NOTA_DEBITO_PROVEEDOR` | falta |
@@ -177,11 +178,70 @@ Verificado rompiéndolo: detecta campo exigido ausente, tipo equivocado, valor
 fuera de un enum, metadato ausente, fecha con otro formato y tipo de evento
 fuera del catálogo; y acepta sin problemas el sobre del vector de ellos.
 
-## Lo que todavía no se hizo, y por qué
+## Prueba de punta a punta REAL, con las dos aplicaciones corriendo
 
-**La prueba conjunta con la aplicación de Contabilidad corriendo.** Falta
-levantar su servicio en este contenedor y cargar una factura de punta a punta.
-Es el próximo paso.
+Hecha el 06/12/2026. Compras `9b591ef` → Contabilidad `6b37257`, dos procesos,
+HTTP real, secretos efímeros generados en el momento, base propia de cada una.
+Factura sintética de $121.000 **guardada por el operador sin programar el pago**
+(`dueDate` y `plannedPaymentMethod` nulos, estado `PENDIENTE_DE_PROGRAMACION`).
+
+| Caso | Compras | Contabilidad | Asiento |
+| --- | --- | --- | --- |
+| A — `buyerCuit` **nulo** | ENVIADO · PROCESADO | PROCESADO | `AS-000001` **BORRADOR**, sin observaciones |
+| B1 — CUIT que coincide | ENVIADO · PROCESADO | PROCESADO | `AS-000002` **BORRADOR**, sin observaciones |
+| B2 — CUIT que **no** coincide | ENVIADO · PROCESADO | PROCESADO | `AS-000003` **PENDIENTE_REVISION**, con la observación |
+| C — sucursal sin entidad | ENVIADO · **EN_REVISION** | EN_REVISION | **ninguno** |
+| Reenvío de la misma clave | ENVIADO · **DUPLICADO** | 1 registro | **1 solo asiento** |
+
+Total: 5 eventos recibidos, 4 procesados, 1 en revisión, **4 asientos**. El
+evento reenviado tiene exactamente 1 registro y 1 asiento.
+
+El asiento del caso A, tal como lo ve Administración:
+
+```
+AS-000001 · BORRADOR · 2026-12-01 · Compra: factura A 0099-00000001
+  1.1.4.02  MERCADERIA_EN_TRANSITO  debe 100000.00   «facturado sin recibir»
+  1.1.3.02  IVA_CREDITO_FISCAL      debe  21000.00
+  2.1.1.01  PROVEEDORES            haber 121000.00
+  totales: 121000.00 = 121000.00
+```
+
+«Mercadería en tránsito» y no inventario porque **no llegó ninguna recepción**:
+Stock ERP está apagado. Su motor lo modela bien solo.
+
+### El hallazgo que cambia la pregunta del CUIT
+
+**Contabilidad no necesita que Compras le mande el CUIT del comprador.**
+Resuelve la entidad con sus propias reglas, por **sucursal y fecha**
+(`AsignacionSucursal`), y el CUIT que informa el origen lo usa de **contraste**:
+si no coincide con su regla, deja el asiento en `PENDIENTE_REVISION` con la
+observación textual, en vez de rechazarlo.
+
+Entonces lo que importa que Compras mande bien es la **sucursal**, no el CUIT. La
+respuesta a «¿los tres locales facturan con el mismo CUIT?» sigue haciendo
+falta, pero va en la tabla de Contabilidad, **no en un campo nuevo de Compras**.
+En el sembrado sintético de ellos: devoto y pueyrredón → entidad A, san martín →
+entidad B.
+
+Informarlo igual cuando se sepa vale la pena, y para eso está
+`CONTABILIDAD_CUIT_COMPRADOR`: es lo que hace que una sucursal mal asignada del
+otro lado se note (caso B2) en vez de pasar inadvertida.
+
+### Desajustes a resolver
+
+1. **Compras marca `ENVIADO` aunque Contabilidad lo deje `EN_REVISION`** (caso
+   C). Es correcto según el contrato —el origen entregó, el receptor decide— y
+   es lo que hace el publicador de referencia. Pero quien mire sólo el estado en
+   Compras va a creer que está todo bien. La `respuesta` guarda `EN_REVISION`,
+   así que **hay que mostrarla donde se mire la bandeja**, no sólo el estado.
+2. **No hay pantalla de la bandeja en Compras.** Hoy se ve por base o por el
+   endpoint de envío. Administración necesita una lista con estado, respuesta,
+   último error y el botón de reenviar.
+3. **`origenSistema` y `origenTipo` llegan vacíos** en el detalle que devuelve
+   `GET /api/asientos/:id` de Contabilidad, aunque en su tabla están cargados.
+   Parece cosa de su serializador, no del contrato ni del mapeo. Avisado.
+
+## Lo que todavía no se hizo, y por qué
 
 **Coordinar directamente con esa sesión no se puede desde acá**: el transporte
 rechaza la entrega («this cloud session's credential is accepted only for its

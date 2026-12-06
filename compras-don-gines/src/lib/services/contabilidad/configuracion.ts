@@ -79,6 +79,29 @@ export function destinoDeContabilidad(sistema: 'COMPRAS' | 'STOCK'): DestinoCont
   return { url, secreto, ambiente, sintetico: true };
 }
 
+/**
+ * El CUIT con el que Don Ginés compra, si se sabe.
+ *
+ * Nulo mientras no esté resuelto, y entonces el evento viaja sin él. **No es un
+ * campo que haga falta para que el circuito funcione**: Contabilidad resuelve la
+ * entidad con sus propias reglas, por sucursal y fecha, y el CUIT que informa el
+ * origen le sirve de contraste —si no coincide con lo que dice su regla, lo deja
+ * anotado como observación en el asiento—.
+ *
+ * Por eso vale la pena informarlo cuando se sepa: es lo que hace que una
+ * sucursal mal asignada del otro lado se note, en vez de quedar un asiento
+ * atribuido a una entidad que nadie eligió.
+ *
+ * Es **uno solo para toda la aplicación** a propósito. Si los tres locales
+ * facturaran bajo CUIT distintos, esto tiene que pasar a ser un dato por
+ * sucursal, y hasta saberlo un único valor configurado es más honesto que tres
+ * columnas vacías.
+ */
+export function cuitDelComprador(): string | null {
+  const v = process.env.CONTABILIDAD_CUIT_COMPRADOR?.trim();
+  return v ? v : null;
+}
+
 /** ¿Hay que encolar? Se consulta dentro de la transacción del hecho. */
 export function sePublicaAContabilidad(): boolean {
   return Boolean(process.env.CONTABILIDAD_EVENTOS_URL?.trim());

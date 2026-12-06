@@ -1,7 +1,7 @@
 import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { ahora } from '@/lib/datetime';
-import { destinoDeContabilidad } from './configuracion';
+import { cuitDelComprador, destinoDeContabilidad } from './configuracion';
 import { encolar } from './bandeja';
 import { sobreDeFactura, type FacturaParaContabilidad } from './mapeadores';
 
@@ -15,12 +15,11 @@ export { sePublicaAContabilidad } from './configuracion';
  * acaba de escribir: los renglones, las líneas de impuesto y la agenda son los
  * definitivos, no los que había antes de confirmar.
  *
- * El CUIT del comprador va **nulo**, y eso es a propósito. Compras guarda el
- * CUIT del proveedor y ningún dato fiscal propio: `Branch` tiene código,
- * nombre, dirección y teléfono. Falta saber si los tres locales facturan bajo
- * el mismo CUIT o cada uno con el suyo, y de eso depende el crédito fiscal.
- * Mandarlo nulo deja el faltante a la vista; completarlo por parecido lo
- * esconde en un asiento.
+ * El CUIT del comprador sale de la configuración, y va **nulo** mientras no
+ * esté resuelto. Probado contra Contabilidad: el nulo NO frena nada —esa
+ * aplicación resuelve la entidad por sucursal y fecha con sus propias reglas, y
+ * el CUIT del origen le sirve de contraste—. Informarlo cuando se sepa es lo
+ * que hace que una sucursal mal asignada del otro lado se note.
  */
 export async function encolarFacturaParaContabilidad(
   tx: Prisma.TransactionClient,
@@ -47,7 +46,7 @@ export async function encolarFacturaParaContabilidad(
     ambiente: destino.ambiente,
     sintetico: destino.sintetico,
     emitidoEn: ahora(),
-    buyerCuit: null,
+    buyerCuit: cuitDelComprador(),
   });
 
   return encolar(tx, 'CONTABILIDAD', sobre, { documentId });
