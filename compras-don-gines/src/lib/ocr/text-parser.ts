@@ -283,8 +283,30 @@ function sumTaxLines(lines: OcrTaxLine[] | undefined): string | null {
 }
 
 /** Líneas que nunca son un artículo: encabezados de columna y renglones del pie. */
+/**
+ * Líneas que son encabezado de la tabla o parte del pie, no renglones.
+ *
+ * Comparaba por prefijo, y así se comía los renglones cuyo código de proveedor
+ * empieza igual que una de estas palabras. «ART» es justamente el prefijo más
+ * natural para un código de artículo —en este negocio hay proveedores que
+ * facturan `ART-00228`— así que el renglón
+ * `ART-001  QUESO SARDO  12,500  8.450,00  105.625,00` desaparecía entero, con
+ * el mismo texto que `XYZ-001` leía perfecto.
+ *
+ * Lo que distingue un código de una palabra del encabezado no es que la palabra
+ * esté sola: varias de estas son troncos a propósito (`percepci` cubre
+ * «percepción» y «percepciones», `bonific` cubre «bonificación»). Lo que las
+ * distingue es lo que sigue: un código sigue con dígitos, con o sin separador.
+ * De ahí el `(?![-_/.]?\d)`: «ART-001» y «ART001» pasan, «ART  DESCRIPCIÓN» y
+ * «PERCEPCIÓN IIBB» siguen descartadas.
+ *
+ * Desaparecía **en silencio**, que es lo peor: no quedaba un renglón marcado
+ * para revisión ni una advertencia; el comprobante se cargaba con menos
+ * renglones de los que tiene y lo que lo delataba era que el neto no cerraba,
+ * varios pasos después y sin decir por qué.
+ */
 const NOT_AN_ITEM =
-  /^(cod|c[oó]d|c[oó]digo|art|descripci[oó]n|detalle|cantidad|precio|importe|sub\s?-?\s?total|total|i\.?\s?v\.?\s?a|percepci|neto|gravado|descuento|bonific|peso|bultos|cantidad\s+de\s+rengl)/i;
+  /^(cod|c[oó]d|c[oó]digo|art|descripci[oó]n|detalle|cantidad|precio|importe|sub\s?-?\s?total|total|i\.?\s?v\.?\s?a|percepci|neto|gravado|descuento|bonific|peso|bultos|cantidad\s+de\s+rengl)(?![-_/.]?\d)/i;
 
 /**
  * Reconstruye los renglones de la tabla.
