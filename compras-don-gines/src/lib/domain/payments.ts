@@ -2,7 +2,13 @@ import { Decimal, money, toDecimal, type MoneyInput } from '@/lib/money';
 import { addDays, ahora, arToday, toDateOnly } from '@/lib/datetime';
 
 export type TermType = 'SAME_DAY' | 'DAYS' | 'MANUAL' | 'NEXT_INVOICE';
-export type PaymentStatus = 'AGENDADO' | 'VENCE_HOY' | 'VENCIDO' | 'PAGADO' | 'CANCELADO';
+export type PaymentStatus =
+  | 'PENDIENTE_DE_PROGRAMACION'
+  | 'AGENDADO'
+  | 'VENCE_HOY'
+  | 'VENCIDO'
+  | 'PAGADO'
+  | 'CANCELADO';
 
 export interface PaymentTerm {
   termType: TermType;
@@ -70,7 +76,14 @@ export function esFechaProvisoria(term: PaymentTerm): boolean {
 }
 
 export interface ScheduleState {
-  dueDate: Date;
+  /**
+   * La fecha en que decidimos pagar, o `null` si nadie la decidió todavía.
+   *
+   * Admite nulo a propósito. Antes era obligatoria y el único modo de guardar
+   * una factura era inventar una fecha, que es exactamente lo que no hay que
+   * hacer: una fecha inventada no se distingue después de una acordada.
+   */
+  dueDate: Date | null;
   plannedAmount: MoneyInput;
   paidAmount: MoneyInput;
   cancelled?: boolean;
@@ -92,6 +105,19 @@ export function computePaymentStatus(
   // el comprobante sigue vivo en la agenda.
   if (planned.gt(0) && paid.gte(planned)) return 'PAGADO';
 
+  /*
+   * Sin fecha decidida no hay nada que comparar contra hoy.
+   *
+   * Y sobre todo: no está vencida. Un pago que nadie programó no puede estar
+   * atrasado —no se incumplió ninguna fecha, porque no hay ninguna—, así que
+   * tratarlo como VENCIDO llenaría la pantalla de vencidos falsos y taparía los
+   * que de verdad lo están. Va al estado que dice lo que pasa: falta decidir.
+   *
+   * Se evalúa después de PAGADO porque una factura sin programar que igual se
+   * abonó está pagada, y eso es lo cierto de ella.
+   */
+  if (!state.dueDate) return 'PENDIENTE_DE_PROGRAMACION';
+
   const today = arToday(now);
   const due = toDateOnly(state.dueDate);
   const diff = due.getTime() - today.getTime();
@@ -110,6 +136,7 @@ export function remainingAmount(state: {
 }
 
 export const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
+  PENDIENTE_DE_PROGRAMACION: 'Pendiente de programación',
   AGENDADO: 'Agendado',
   VENCE_HOY: 'Vence hoy',
   VENCIDO: 'Vencido',

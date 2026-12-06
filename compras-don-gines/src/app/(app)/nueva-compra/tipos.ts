@@ -156,10 +156,12 @@ export interface ComprobanteRevision {
   }[];
   pago: {
     id: string;
-    vencimiento: string;
+    /** La fecha que se decidió para pagar. Nula si todavía no se decidió. */
+    fechaDePago: string | null;
     importe: string;
     pagado: string;
-    formaDePago: string;
+    /** Con qué se decidió pagar. Nula si todavía no se decidió. */
+    formaDePago: string | null;
     estado: string;
   } | null;
 }

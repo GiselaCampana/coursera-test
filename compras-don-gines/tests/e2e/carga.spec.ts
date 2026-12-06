@@ -139,12 +139,24 @@ test.describe('nueva compra desde el teléfono', () => {
     await expect(page.getByRole('button', { name: 'Volver a leer esta imagen' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Reemplazar la imagen' })).toBeVisible();
 
-    // En el paso del pago, el botón de guardar queda deshabilitado.
+    /*
+     * En el último paso, el botón de guardar queda deshabilitado.
+     *
+     * Y el paso se llama «Guardar la factura», no «Guardar y agendar el pago»:
+     * este usuario es un operador de sucursal y no decide cuándo se paga. Los
+     * tres campos de pago no están, y no es que estén vacíos: no existen.
+     * Mientras estaban, el operador tenía que poner una fecha para poder
+     * terminar, así que aceptaba la que viniera sugerida.
+     */
     await page.getByRole('button', { name: 'Continuar al pago' }).click();
-    await expect(page.getByRole('heading', { name: 'Guardar y agendar el pago' })).toBeVisible();
-    await expect(
-      page.getByRole('button', { name: 'Guardar y agendar el pago' }),
-    ).toBeDisabled();
+    await expect(page.getByRole('heading', { name: 'Guardar la factura' })).toBeVisible();
+    await expect(page.locator('#vencimiento')).toHaveCount(0);
+    await expect(page.locator('#formaDePago')).toHaveCount(0);
+    await expect(page.locator('#observaciones')).toHaveCount(0);
+    // Lo que sí ve es el resumen de lo que está por guardar.
+    await expect(page.getByRole('heading', { name: 'Qué va a pasar' })).toBeVisible();
+    await expect(page.getByText(/lo define Administración/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Guardar la factura' })).toBeDisabled();
 
     // El operador no puede forzarlo.
     await expect(page.getByText('Sólo un administrador puede guardar')).toBeVisible();

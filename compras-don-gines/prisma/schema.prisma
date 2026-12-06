@@ -522,6 +522,15 @@ model Document {
   appliedPaymentMethod String?
   appliedIvaRate       Decimal?  @db.Decimal(9, 6)
   appliedIibbRate      Decimal?  @db.Decimal(9, 6)
+  /// El vencimiento del comprobante: emisión + el plazo del proveedor.
+  ///
+  /// Es un dato de la factura, no una decisión nuestra. Cuándo elegimos pagarla
+  /// es otra cosa y vive en `PaymentSchedule.dueDate`. Acá se guardaba la fecha
+  /// elegida al confirmar, que pisaba el vencimiento real y dejaba sin forma de
+  /// contestar "¿esta factura está vencida?" cuando se la había pospuesto.
+  ///
+  /// Nulo cuando el proveedor no tiene plazo configurado: entonces el
+  /// comprobante no vence en ninguna fecha que el sistema pueda afirmar.
   appliedDueDate       DateTime?
 
   /// Clave de deduplicación. Vale "ACTIVE" sólo mientras el comprobante está
@@ -754,6 +763,13 @@ model SupplierExpenseCode {
 // ---------------------------------------------------------------------------
 
 enum PaymentStatus {
+  /// La factura está guardada y todavía nadie decidió cuándo se paga.
+  ///
+  /// No es "agendado sin fecha": es la ausencia de la decisión. La factura ya
+  /// es deuda y aparece en Pagos, pero esperando que Administración le ponga
+  /// fecha y forma. Distinguirlo de AGENDADO es lo que permite que esa cola
+  /// exista y que nadie confunda una decisión tomada con un relleno.
+  PENDIENTE_DE_PROGRAMACION
   AGENDADO
   VENCE_HOY
   VENCIDO
@@ -765,8 +781,16 @@ model PaymentSchedule {
   id                   String        @id @default(cuid())
   documentId           String        @unique
   document             Document      @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  /// Fecha prevista. Nunca se pisa con la fecha efectiva.
-  dueDate              DateTime
+  /// La fecha en que DECIDIMOS pagar. Nunca se pisa con la fecha efectiva.
+  ///
+  /// No es el vencimiento que trae el comprobante: ése sale del plazo del
+  /// proveedor y vive en `Document.appliedDueDate`. Son dos cosas distintas y
+  /// se confundían en este campo, así que una factura a 30 días que se decidía
+  /// pagar antes perdía el dato de cuándo vencía de verdad.
+  ///
+  /// Nulo mientras nadie la programó: el proveedor no tiene condición
+  /// configurada, o la guardó alguien sin permiso para programar pagos.
+  dueDate              DateTime?
   /// ¿La fecha prevista es todavía una estimación?
   ///
   /// Sólo pasa con las condiciones "factura contra factura": el pago se hace
@@ -776,7 +800,8 @@ model PaymentSchedule {
   /// conviva con las fechas firmes sin distinguirse.
   dueDateProvisional   Boolean       @default(false)
   plannedAmount        Decimal       @db.Decimal(18, 4)
-  plannedPaymentMethod String
+  /// Con qué se decidió pagar. Nulo mientras no se decidió: no hay una por omisión.
+  plannedPaymentMethod String?
   /// Acumulado de pagos confirmados. Permite pagos parciales a futuro.
   paidAmount           Decimal       @default(0) @db.Decimal(18, 4)
   status               PaymentStatus @default(AGENDADO)

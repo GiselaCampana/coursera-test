@@ -88,7 +88,7 @@ describe('el vencimiento se mide contra esa emisión, y se relee igual', () => {
     const agendado = await prisma.paymentSchedule.findFirstOrThrow({
       where: { documentId: completa },
     });
-    expect(toISODate(toDateOnly(agendado.dueDate))).toBe(EMISION);
+    expect(toISODate(toDateOnly(agendado.dueDate!))).toBe(EMISION);
     // Y escrito como lo lee una persona, sin corrimiento.
     const [anio, mes, dia] = EMISION.split('-');
     expect(formatDateAr(agendado.dueDate)).toBe(`${dia}/${mes}/${anio}`);
@@ -104,7 +104,7 @@ describe('el vencimiento se mide contra esa emisión, y se relee igual', () => {
       where: { documentId: completa },
     });
     const esperado = toISODate(addDays(toDateOnly(new Date(`${EMISION}T12:00:00Z`)), 30));
-    expect(toISODate(toDateOnly(agendado.dueDate))).toBe(esperado);
+    expect(toISODate(toDateOnly(agendado.dueDate!))).toBe(esperado);
   });
 
   it('el día anterior a la emisión se rechaza, y no escribe nada', async () => {
@@ -130,6 +130,6 @@ describe('el vencimiento se mide contra esa emisión, y se relee igual', () => {
     const agendado = await prisma.paymentSchedule.findFirstOrThrow({
       where: { documentId: completa },
     });
-    expect(toISODate(toDateOnly(agendado.dueDate))).toBe(EMISION);
+    expect(toISODate(toDateOnly(agendado.dueDate!))).toBe(EMISION);
   });
 });

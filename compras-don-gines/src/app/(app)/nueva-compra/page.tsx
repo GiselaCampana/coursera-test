@@ -79,6 +79,18 @@ export default async function PaginaNuevaCompra({
       }))}
       hoy={arTodayISO()}
       puedeForzar={hasPermission(user, PERMISSIONS.COMPROBANTES_ANULAR)}
+      /*
+       * Quién decide cuándo y cómo se paga.
+       *
+       * Es el mismo permiso que hace falta para mover una fecha ya agendada.
+       * Tenerlo partido —cualquiera podía fijarla al cargar, sólo
+       * Administración podía cambiarla después— era la misma decisión con dos
+       * reglas distintas, y la más débil ganaba porque era la primera.
+       *
+       * La pantalla lo usa para no mostrar campos que el servidor va a
+       * rechazar. El freno de verdad está en `confirmDocument`.
+       */
+      puedeProgramarPagos={hasPermission(user, PERMISSIONS.PAGOS_REPROGRAMAR)}
       maximoIntentos={env.ocrMaxAttempts}
       comprobanteId={comprobante?.trim() || null}
     />

@@ -140,6 +140,13 @@ const ESTADO_COMPROBANTE: Record<string, { texto: string; clase: string }> = {
 };
 
 const ESTADO_PAGO: Record<string, { texto: string; clase: string }> = {
+  /*
+   * Neutro, no de aviso ni de error.
+   *
+   * Falta una decisión, no se incumplió nada: pintarlo de rojo lo mezclaría con
+   * los vencidos y haría que lo urgente deje de distinguirse.
+   */
+  PENDIENTE_DE_PROGRAMACION: { texto: 'A programar', clase: 'estado-neutro' },
   AGENDADO: { texto: 'Agendado', clase: 'estado-info' },
   VENCE_HOY: { texto: 'Vence hoy', clase: 'estado-aviso' },
   VENCIDO: { texto: 'Vencido', clase: 'estado-error' },

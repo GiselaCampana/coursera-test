@@ -177,7 +177,17 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       pago: document.paymentSchedule
         ? {
             id: document.paymentSchedule.id,
-            vencimiento: toISODate(document.paymentSchedule.dueDate),
+            /*
+             * La fecha de pago decidida, que puede no estar decidida.
+             *
+             * Se llama `fechaDePago` y no `vencimiento` porque el vencimiento
+             * del comprobante es otra cosa y viaja en `condiciones.vencimiento`.
+             * Mientras los dos se llamaban igual, la pantalla mostraba uno
+             * creyendo que mostraba el otro.
+             */
+            fechaDePago: document.paymentSchedule.dueDate
+              ? toISODate(document.paymentSchedule.dueDate)
+              : null,
             importe: document.paymentSchedule.plannedAmount.toString(),
             pagado: document.paymentSchedule.paidAmount.toString(),
             formaDePago: document.paymentSchedule.plannedPaymentMethod,

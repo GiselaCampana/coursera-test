@@ -233,26 +233,41 @@ export async function repararDerivados(
     // --- 4. La agenda de pago, si falta ----------------------------------
     if (!document.paymentSchedule) {
       const total = money(document.total?.toString() ?? '0');
-      const vencimiento =
+      /*
+       * Reparar es poner la factura en la agenda, no decidir cuándo se paga.
+       *
+       * Acá había dos rellenos: si no se podía calcular una fecha se ponía la
+       * de emisión, y si no había forma de pago se ponía «Transferencia». Una
+       * reparación es una operación técnica —falta la fila que hace que la
+       * factura aparezca en Pagos— y no puede salir de ella una decisión
+       * comercial que nadie tomó, y menos una que después se vería igual que
+       * una acordada.
+       *
+       * Lo que se puede afirmar se afirma: el vencimiento del comprobante, si
+       * el plazo del proveedor lo da. Lo que no, queda pendiente de
+       * programación, que es lo que de verdad falta.
+       */
+      const fechaDePago =
         document.appliedDueDate ??
         (conditions.term
           ? computeDueDate(document.issueDate!, conditions.term, {
               proximaFactura: conditions.proximaFactura,
             })
-          : null) ??
-        toDateOnly(document.issueDate!);
+          : null);
+      const formaDePago = document.appliedPaymentMethod ?? conditions.term?.paymentMethod ?? null;
+      const programada = fechaDePago !== null && formaDePago !== null;
 
       await tx.paymentSchedule.create({
         data: {
           documentId,
-          dueDate: vencimiento,
-          dueDateProvisional: conditions.term ? esFechaProvisoria(conditions.term) : false,
+          dueDate: programada ? fechaDePago : null,
+          dueDateProvisional:
+            programada && conditions.term ? esFechaProvisoria(conditions.term) : false,
           plannedAmount: total.toString(),
-          plannedPaymentMethod:
-            document.appliedPaymentMethod ?? conditions.term?.paymentMethod ?? 'TRANSFERENCIA',
+          plannedPaymentMethod: programada ? formaDePago : null,
           paidAmount: '0',
           status: computePaymentStatus({
-            dueDate: vencimiento,
+            dueDate: programada ? fechaDePago : null,
             plannedAmount: total,
             paidAmount: 0,
           }),
@@ -260,7 +275,10 @@ export async function repararDerivados(
       });
       resultado.agendaCreada = true;
       resultado.hallazgos.push(
-        'Faltaba la agenda de pago: sin ella la factura no aparecía en Pagos.',
+        programada
+          ? 'Faltaba la agenda de pago: sin ella la factura no aparecía en Pagos.'
+          : 'Faltaba la agenda de pago, y no hay con qué reconstruir cuándo se paga: queda ' +
+            'pendiente de programación para que Administración le ponga fecha y forma.',
       );
     }
   });

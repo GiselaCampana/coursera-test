@@ -41,7 +41,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         credito: result.credito as string | null,
         renglonesConDevolucion: result.renglonesConDevolucion,
         // Una nota de crédito no genera agenda: no se paga, se descuenta.
-        pago: null as { id: string; vencimiento: string } | null,
+        pago: null as { id: string; fechaDePago: string | null } | null,
       });
     }
 
@@ -59,7 +59,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       renglonesConDevolucion: 0,
       pago: {
         id: result.paymentScheduleId,
-        vencimiento: toISODate(result.dueDate),
+        // Nula cuando la factura quedó guardada y pendiente de programación.
+        fechaDePago: result.dueDate ? toISODate(result.dueDate) : null,
       },
     });
   });

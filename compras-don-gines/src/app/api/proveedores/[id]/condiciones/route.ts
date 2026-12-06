@@ -19,9 +19,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
     const { dueDate, term, conditions } = await suggestDueDate(id, fecha);
     return NextResponse.json({
-      vencimiento: toISODate(dueDate),
+      /*
+       * Nulo cuando no hay nada que sugerir, y la pantalla deja el campo vacío.
+       *
+       * Acá se devolvía la fecha de emisión y «Transferencia» para cualquier
+       * proveedor sin condición configurada. La pantalla los presentaba como
+       * una sugerencia del sistema, y lo que el operador veía era una fecha y
+       * una forma de pago ya elegidas por alguien. No las había elegido nadie.
+       */
+      vencimiento: dueDate ? toISODate(dueDate) : null,
       plazo: term ? describeTerm(term) : 'Sin condición configurada',
-      formaDePago: term?.paymentMethod ?? 'TRANSFERENCIA',
+      formaDePago: term?.paymentMethod ?? null,
       ivaTasa: conditions.tax?.ivaRate ?? null,
       iibbTasa: conditions.tax?.iibbRate ?? null,
     });

@@ -8,6 +8,7 @@ import { normalizeText } from '@/lib/domain/matching';
 import { Decimal } from '@/lib/money';
 import { addDays, toISODate } from '@/lib/datetime';
 import { AUDIT_ACTIONS } from '@/lib/services/audit';
+import { listPayments } from '@/lib/services/payments';
 import { EZRA_ARTICULOS_IMPRESOS, EZRA_PIE } from '../fixtures/ezra';
 import {
   CATALOGO_DE_EZRA,
@@ -755,7 +756,7 @@ describe('cuándo y cómo se paga', () => {
     expect(await loEscrito()).toEqual(antes);
   });
 
-  it('el servicio de confirmación también se niega, no sólo la vista previa', async () => {
+  it('el servicio de confirmación tampoco inventa: guarda sin programar el pago', async () => {
     /*
      * La segunda línea de defensa, y hace falta probarla aparte.
      *
@@ -764,18 +765,46 @@ describe('cuándo y cómo se paga', () => {
      * que escribe. Y ese servicio es alcanzable por su cuenta: es el que usa
      * el asistente de carga.
      *
-     * Verificado rompiéndolo: devolviéndole los valores por omisión —el
-     * vencimiento en la fecha de emisión y «Transferencia»— esta prueba falla
-     * y ninguna otra se entera.
+     * Antes esto se negaba a escribir. Negarse protegía lo importante —no
+     * inventar una fecha— pero dejaba la factura en un callejón: un proveedor
+     * sin condición configurada no se podía aplicar hasta que alguien
+     * configurara una, y el apuro por salir de ahí es exactamente lo que hace
+     * que se ponga cualquier fecha. Ahora la compra se registra, que es cierta,
+     * y lo que falta queda declarado como faltante.
+     *
+     * Lo que esta prueba sigue custodiando es lo mismo: ni la fecha de pago, ni
+     * la forma, ni el vencimiento del comprobante salen de la nada. Verificado
+     * rompiéndolo: devolviéndole los valores por omisión —el vencimiento en la
+     * fecha de emisión y «Transferencia»— esta prueba falla.
      */
     const { completa } = await ezra();
-    const antes = await loEscrito();
 
-    await expect(acceptReadDocument(escenario.admin, completa)).rejects.toThrow(
-      /condición de pago/i,
-    );
+    await acceptReadDocument(escenario.admin, completa);
 
-    expect(await loEscrito()).toEqual(antes);
+    const documento = await prisma.document.findUniqueOrThrow({ where: { id: completa } });
+    const pago = await prisma.paymentSchedule.findUniqueOrThrow({
+      where: { documentId: completa },
+    });
+
+    // La compra quedó registrada: es lo que de verdad pasó.
+    expect(documento.status).toBe('VALIDADO');
+
+    // Y nada de lo que nadie decidió quedó decidido.
+    expect(pago.dueDate).toBeNull();
+    expect(pago.plannedPaymentMethod).toBeNull();
+    expect(pago.status).toBe('PENDIENTE_DE_PROGRAMACION');
+    expect(documento.appliedDueDate).toBeNull();
+    expect(documento.appliedPaymentMethod).toBeNull();
+
+    /*
+     * Y figura en Pagos, en la cola de lo que hay que programar.
+     *
+     * Es la mitad que faltaba: una deuda que existe y no aparece en la agenda
+     * es una deuda que se paga tarde, así que guardar sin programar sólo es
+     * aceptable si deja un pendiente visible.
+     */
+    const agenda = await listPayments(escenario.admin);
+    expect(agenda.pendientesDeProgramacion.map((s) => s.documentId)).toContain(completa);
   });
 
   it('nunca elige «Transferencia» por su cuenta', async () => {
@@ -806,7 +835,7 @@ describe('cuándo y cómo se paga', () => {
     });
 
     const pago = await prisma.paymentSchedule.findFirst({ where: { documentId: completa } });
-    expect(toISODate(pago!.dueDate)).toBe(toISODate(documento.issueDate!));
+    expect(toISODate(pago!.dueDate!)).toBe(toISODate(documento.issueDate!));
   });
 
   it('a 30 días vence a 30 días de la emisión', async () => {
@@ -819,7 +848,7 @@ describe('cuándo y cómo se paga', () => {
     });
 
     const pago = await prisma.paymentSchedule.findFirst({ where: { documentId: completa } });
-    expect(toISODate(pago!.dueDate)).toBe(toISODate(addDays(documento.issueDate!, 30)));
+    expect(toISODate(pago!.dueDate!)).toBe(toISODate(addDays(documento.issueDate!, 30)));
     expect(await prisma.document.findUnique({ where: { id: completa } })).toMatchObject({
       appliedTermType: 'DAYS',
       appliedTermDays: 30,
@@ -835,7 +864,7 @@ describe('cuándo y cómo se paga', () => {
     });
 
     const pago = await prisma.paymentSchedule.findFirst({ where: { documentId: completa } });
-    expect(toISODate(pago!.dueDate)).toBe('2026-12-01');
+    expect(toISODate(pago!.dueDate!)).toBe('2026-12-01');
     // Queda dicho que la puso una persona, y quién.
     expect(pago?.notes).toContain('a mano');
     expect(pago?.notes).toContain(escenario.admin.name);
@@ -880,7 +909,7 @@ describe('cuándo y cómo se paga', () => {
     });
 
     const pago = await prisma.paymentSchedule.findFirst({ where: { documentId: completa } });
-    expect(toISODate(pago!.dueDate)).toBe('2025-03-31');
+    expect(toISODate(pago!.dueDate!)).toBe('2025-03-31');
     expect(pago?.status).toBe('VENCIDO');
   });
 
@@ -930,7 +959,7 @@ describe('cuándo y cómo se paga', () => {
 
     const documento = await prisma.document.findUniqueOrThrow({ where: { id: completa } });
     const pago = await prisma.paymentSchedule.findFirst({ where: { documentId: completa } });
-    expect(toISODate(pago!.dueDate)).toBe(toISODate(addDays(documento.issueDate!, 21)));
+    expect(toISODate(pago!.dueDate!)).toBe(toISODate(addDays(documento.issueDate!, 21)));
     expect(pago?.plannedPaymentMethod).toBe('ECHEQ');
   });
 

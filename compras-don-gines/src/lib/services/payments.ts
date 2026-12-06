@@ -8,6 +8,7 @@ import { ahora, arToday, parseArDate, toISODate } from '@/lib/datetime';
 import {
   computePaymentStatus,
   describeTerm,
+  PAYMENT_METHODS,
   remainingAmount,
   type PaymentStatus,
   type TermType,
@@ -52,8 +53,19 @@ async function importesAPagar(
  */
 export async function refreshPaymentStatuses(now: Date = ahora()): Promise<number> {
   const today = arToday(now);
+  /*
+   * Entran también los pendientes de programación.
+   *
+   * Uno al que Administración le acaba de poner fecha ya tiene estado puesto
+   * por esa operación, pero si quedara alguno con fecha y el estado viejo —una
+   * corrección a mano en la base, una migración— acá se endereza. Y los que
+   * siguen sin fecha vuelven a dar PENDIENTE_DE_PROGRAMACION, así que no se
+   * mueven: el paso del tiempo no vence un pago que nadie programó.
+   */
   const open = await prisma.paymentSchedule.findMany({
-    where: { status: { in: ['AGENDADO', 'VENCE_HOY', 'VENCIDO'] } },
+    where: {
+      status: { in: ['PENDIENTE_DE_PROGRAMACION', 'AGENDADO', 'VENCE_HOY', 'VENCIDO'] },
+    },
     select: {
       id: true,
       documentId: true,
@@ -189,7 +201,8 @@ export async function confirmPayment(user: AuthUser, input: ConfirmPaymentInput)
       importe: amount.toString(),
       notaDeCreditoAplicada: neto.credito.gt(0) ? neto.credito.toFixed(2) : null,
       fechaEfectiva: effectiveDate.toISOString().slice(0, 10),
-      fechaPrevista: schedule.dueDate.toISOString().slice(0, 10),
+      // Puede no haber habido fecha prevista: se pagó sin programar.
+      fechaPrevista: schedule.dueDate ? schedule.dueDate.toISOString().slice(0, 10) : null,
       formaDePago: input.paymentMethod.trim(),
       referencia: input.reference?.trim() || null,
     },
@@ -198,11 +211,24 @@ export async function confirmPayment(user: AuthUser, input: ConfirmPaymentInput)
   return updated;
 }
 
+/**
+ * Decide —o cambia— cuándo y cómo se paga un comprobante.
+ *
+ * Es la misma operación en los dos casos y por eso no son dos funciones: poner
+ * la primera fecha de una factura pendiente de programación y mover la de una
+ * ya agendada son el mismo acto, lo hace la misma persona y queda el mismo
+ * evento. Lo único que cambia es que en el primero no hay fecha anterior.
+ *
+ * `paymentMethod` es obligatorio cuando el comprobante todavía no tiene una:
+ * no se puede dejar una factura con fecha y sin forma de pago, porque después
+ * nadie sabe si falta el dato o si alguien lo decidió así.
+ */
 export async function reschedulePayment(
   user: AuthUser,
   scheduleId: string,
   newDueDateISO: string,
   reason?: string,
+  paymentMethod?: string | null,
 ) {
   if (!hasPermission(user, PERMISSIONS.PAGOS_REPROGRAMAR)) {
     throw new ForbiddenError('Tu usuario no puede reprogramar pagos.');
@@ -214,11 +240,33 @@ export async function reschedulePayment(
   const dueDate = parseArDate(newDueDateISO);
   if (!dueDate) throw new ValidationError('La nueva fecha de pago no es válida.');
 
+  /*
+   * La forma de pago: la que llega, o la que ya tenía. Nunca una por omisión.
+   *
+   * Si el comprobante venía sin forma —se guardó sin programar— hay que
+   * elegirla acá. Rellenarla con "Transferencia" sería volver a poner el dato
+   * inventado que esto vino a sacar, y encima en el momento en que alguien está
+   * tomando la decisión de verdad.
+   */
+  const formaElegida = paymentMethod?.trim() || null;
+  if (formaElegida && !(PAYMENT_METHODS as readonly string[]).includes(formaElegida)) {
+    throw new ValidationError(`«${formaElegida}» no es una forma de pago del sistema.`);
+  }
+  const formaFinal = formaElegida ?? schedule.plannedPaymentMethod;
+  if (!formaFinal) {
+    throw new ValidationError(
+      'Este comprobante todavía no tiene forma de pago. Elegila junto con la fecha: no hay ' +
+        'ninguna por omisión.',
+    );
+  }
+
   const status = computePaymentStatus({
     dueDate,
     plannedAmount: schedule.plannedAmount.toString(),
     paidAmount: schedule.paidAmount.toString(),
   });
+
+  const programaPorPrimeraVez = !schedule.dueDate;
 
   const updated = await prisma.$transaction(async (tx) => {
     await tx.paymentEvent.create({
@@ -226,11 +274,27 @@ export async function reschedulePayment(
         scheduleId,
         kind: 'REPROGRAMACION',
         effectiveDate: dueDate,
+        paymentMethod: formaFinal,
         notes: reason?.trim() || null,
         userId: user.id,
       },
     });
-    return tx.paymentSchedule.update({ where: { id: scheduleId }, data: { dueDate, status } });
+    return tx.paymentSchedule.update({
+      where: { id: scheduleId },
+      data: {
+        dueDate,
+        plannedPaymentMethod: formaFinal,
+        status,
+        /*
+         * Una fecha decidida por una persona ya no es provisoria.
+         *
+         * La marca existe para las de "factura contra factura", que son una
+         * estimación de cuándo pasa el camión. En cuanto alguien pone una fecha
+         * a mano, deja de ser una estimación del sistema.
+         */
+        dueDateProvisional: false,
+      },
+    });
   });
 
   await recordAudit({
@@ -239,8 +303,24 @@ export async function reschedulePayment(
     entity: 'PaymentSchedule',
     entityId: scheduleId,
     reason: reason?.trim() || null,
-    before: { vencimiento: schedule.dueDate.toISOString().slice(0, 10) },
-    after: { vencimiento: dueDate.toISOString().slice(0, 10) },
+    before: {
+      /*
+       * Programar por primera vez deja constancia de que no había nada antes.
+       *
+       * No es lo mismo que reprogramar: ninguna fecha se cambió, se decidió una
+       * que faltaba. Un `before` con la fecha en nulo y el motivo dicho es lo
+       * que permite distinguirlo después sin tener que deducirlo.
+       */
+      fechaDePago: schedule.dueDate ? schedule.dueDate.toISOString().slice(0, 10) : null,
+      formaDePago: schedule.plannedPaymentMethod,
+      estado: schedule.status,
+    },
+    after: {
+      fechaDePago: dueDate.toISOString().slice(0, 10),
+      formaDePago: formaFinal,
+      estado: status,
+      primeraProgramacion: programaPorPrimeraVez ? 'sí' : 'no',
+    },
   });
   return updated;
 }
@@ -289,7 +369,11 @@ export async function listPayments(user: AuthUser) {
       document: { include: { supplier: true, branch: true } },
       events: { orderBy: { createdAt: 'desc' }, include: { user: { select: { name: true } } } },
     },
-    orderBy: [{ dueDate: 'asc' }],
+    /*
+     * Sin fecha primero. Postgres pone los nulos al final con ASC, y lo que
+     * falta decidir es justamente lo que hay que ver antes.
+     */
+    orderBy: [{ dueDate: { sort: 'asc', nulls: 'first' } }],
   });
 
   /*
@@ -310,6 +394,17 @@ export async function listPayments(user: AuthUser) {
   });
 
   return {
+    /*
+     * Primero lo que espera una decisión, no lo que espera una fecha.
+     *
+     * Son facturas que ya son deuda y de las que todavía no se sabe cuándo se
+     * pagan. Si quedaran mezcladas al final de la lista, la cola de trabajo de
+     * Administración sería invisible y el sistema habría cambiado una fecha
+     * inventada por un olvido.
+     */
+    pendientesDeProgramacion: conCredito.filter(
+      (s) => s.status === 'PENDIENTE_DE_PROGRAMACION',
+    ),
     venceHoy: conCredito.filter((s) => s.status === 'VENCE_HOY'),
     vencidos: conCredito.filter((s) => s.status === 'VENCIDO'),
     proximos: conCredito.filter((s) => s.status === 'AGENDADO'),
@@ -421,7 +516,8 @@ export interface PagoDelCalendario {
   creditoAplicado: string;
   paidAmount: string;
   status: PaymentStatus;
-  paymentMethod: string;
+  /** Con qué se decidió pagar, o `null` si todavía no se decidió. */
+  paymentMethod: string | null;
   condicion: string;
   /** ¿La fecha es todavía una estimación? Sólo con "factura contra factura". */
   provisoria: boolean;
@@ -519,6 +615,15 @@ export async function getPaymentCalendar(
   let vencido = ZERO_PAGOS;
 
   for (const s of schedules) {
+    /*
+     * El calendario es por día, así que sólo entra lo que tiene día.
+     *
+     * La consulta ya los dejó afuera: comparar una fecha nula contra un rango
+     * nunca da verdadero, así que un pago pendiente de programación no cae en
+     * ningún mes. Lo que no tiene fecha no se puede poner en una cuadrícula de
+     * fechas; se ve en la lista de Pagos, que es donde se lo programa.
+     */
+    if (!s.dueDate) continue;
     const fecha = toISODate(s.dueDate);
     const neto = netos.get(s.id)!;
     const saldo = remainingAmount({
@@ -656,7 +761,8 @@ export async function getProximosPagos(
      * tiene sentido es hacer trece consultas cada vez que alguien abre la
      * pantalla de inicio para ver qué paga esta semana.
      */
-    const desde = new Date(masViejoImpago.dueDate);
+    // Con fecha: la consulta filtró por `dueDate < hoy`, que excluye los nulos.
+    const desde = new Date(masViejoImpago.dueDate!);
     for (let i = 0; i < 12; i++) {
       const mes = mesDe(desde);
       if (mes >= mesDe(hoy)) break;

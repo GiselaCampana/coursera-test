@@ -68,7 +68,11 @@ export function Proximos({
                     <Link href={`/comprobantes/${pago.documentId}`}>{pago.documentNumber}</Link>
                     <span>{pago.branchName}</span>
                     <span>{pago.condicion}</span>
-                    <span>{PAYMENT_METHOD_LABEL[pago.paymentMethod] ?? pago.paymentMethod}</span>
+                    <span>
+                      {pago.paymentMethod
+                        ? (PAYMENT_METHOD_LABEL[pago.paymentMethod] ?? pago.paymentMethod)
+                        : 'Forma de pago sin definir'}
+                    </span>
                     {/* El estado va escrito, no sólo pintado. */}
                     <span>{PAYMENT_STATUS_LABEL[pago.status]}</span>
                     {pago.provisoria ? <span>Fecha provisoria</span> : null}

@@ -22,6 +22,15 @@ export const metadata: Metadata = { title: 'Pagos' };
 export const dynamic = 'force-dynamic';
 
 const GRUPOS = [
+  /*
+   * Primero lo que espera una decisión.
+   *
+   * Son facturas guardadas sin fecha de pago. No vencen ni se atrasan —nadie
+   * acordó nada todavía— y por eso no caben en ninguna de las otras pestañas;
+   * si quedaran repartidas entre ellas, la cola de Administración sería
+   * invisible y el sistema habría cambiado una fecha inventada por un olvido.
+   */
+  { clave: 'pendientesDeProgramacion', titulo: 'A programar' },
   { clave: 'venceHoy', titulo: 'Vence hoy' },
   { clave: 'vencidos', titulo: 'Vencidos' },
   { clave: 'proximos', titulo: 'Próximos' },
@@ -179,6 +188,7 @@ export default async function PaginaPagos({
   const agenda = await listPayments(user);
 
   const activo = (GRUPOS.find((g) => g.clave === grupo)?.clave ?? 'venceHoy') as
+    | 'pendientesDeProgramacion'
     | 'venceHoy'
     | 'vencidos'
     | 'proximos'
@@ -227,18 +237,22 @@ export default async function PaginaPagos({
         <div className="card">
           <div className="vacio">
             <div className="vacio-titulo">
-              {activo === 'venceHoy'
-                ? 'Hoy no vence ningún pago'
-                : activo === 'vencidos'
-                  ? 'No hay pagos vencidos'
-                  : activo === 'proximos'
-                    ? 'No hay pagos agendados'
-                    : 'Todavía no hay pagos confirmados'}
+              {activo === 'pendientesDeProgramacion'
+                ? 'No hay facturas esperando que se programe el pago'
+                : activo === 'venceHoy'
+                  ? 'Hoy no vence ningún pago'
+                  : activo === 'vencidos'
+                    ? 'No hay pagos vencidos'
+                    : activo === 'proximos'
+                      ? 'No hay pagos agendados'
+                      : 'Todavía no hay pagos confirmados'}
             </div>
             <p className="mb0">
-              {activo === 'vencidos'
-                ? 'Al día con los proveedores.'
-                : 'Los comprobantes que confirmes van a aparecer acá.'}
+              {activo === 'pendientesDeProgramacion'
+                ? 'Las facturas que se guarden sin fecha de pago —por ejemplo las que carga una sucursal— van a aparecer acá para que les pongas fecha y forma de pago.'
+                : activo === 'vencidos'
+                  ? 'Al día con los proveedores.'
+                  : 'Los comprobantes que confirmes van a aparecer acá.'}
             </p>
           </div>
         </div>
@@ -254,6 +268,12 @@ export default async function PaginaPagos({
                   <dd>{formatARS(totalPendiente)}</dd>
                 </div>
               </dl>
+              {activo === 'pendientesDeProgramacion' ? (
+                <p className="chico medio mb0">
+                  Esta plata ya es deuda y todavía no tiene fecha. No figura en el calendario
+                  hasta que se la programe, así que conviene no dejarla acá.
+                </p>
+              ) : null}
             </div>
           ) : null}
 
@@ -273,7 +293,22 @@ export default async function PaginaPagos({
                     <Link href={`/comprobantes/${schedule.documentId}`}>
                       {schedule.document.fullNumber || 'sin número'}
                     </Link>
-                    <span>Vence {formatDateAr(schedule.dueDate)}</span>
+                    {/*
+                      * Sin fecha no se dice «Vence —»: se dice que falta decidirla.
+                      *
+                      * Un guion donde va una fecha se lee como un dato que no se
+                      * pudo cargar. Acá no falta el dato: falta la decisión, y
+                      * ésta es la pantalla donde se toma.
+                      */}
+                    <span>
+                      {schedule.dueDate
+                        ? `Se paga el ${formatDateAr(schedule.dueDate)}`
+                        : 'Sin fecha de pago decidida'}
+                    </span>
+                    {/* El vencimiento del comprobante, que es otro dato. */}
+                    {schedule.document.appliedDueDate ? (
+                      <span>Vence {formatDateAr(schedule.document.appliedDueDate)}</span>
+                    ) : null}
                     <span>{schedule.document.branch.name}</span>
                   </div>
                   {toDecimal(schedule.creditoAplicado).gt(0) ? (
@@ -305,7 +340,8 @@ export default async function PaginaPagos({
                         .toFixed(2)}
                       formaDePago={schedule.plannedPaymentMethod}
                       hoy={hoy}
-                      vence={toISODate(schedule.dueDate)}
+                      // Ausente cuando nadie programó: la ficha ofrece programarlo.
+                      vence={schedule.dueDate ? toISODate(schedule.dueDate) : undefined}
                       puedeReprogramar={puedeReprogramar}
                       provisoria={schedule.dueDateProvisional}
                     />

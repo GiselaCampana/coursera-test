@@ -14,11 +14,11 @@ function BotonConfirmar() {
   );
 }
 
-function BotonReprogramar() {
+function BotonReprogramar({ programar }: { programar: boolean }) {
   const { pending } = useFormStatus();
   return (
     <button type="submit" className="boton" disabled={pending}>
-      {pending ? 'Cambiando…' : 'Cambiar la fecha'}
+      {pending ? 'Guardando…' : programar ? 'Programar el pago' : 'Cambiar la fecha'}
     </button>
   );
 }
@@ -48,9 +48,16 @@ export function FichaPago({
 }: {
   scheduleId: string;
   importePendiente: string;
-  formaDePago: string;
+  /**
+   * La forma de pago decidida, o `null` si todavía no se decidió.
+   *
+   * Nula es el caso de la factura que se guardó sin programar: entonces el
+   * formulario la pide en vez de preseleccionar una, porque preseleccionar es
+   * decidir por quien está mirando.
+   */
+  formaDePago: string | null;
   hoy: string;
-  /** El vencimiento actual, en ISO, para poder corregirlo. */
+  /** La fecha de pago decidida, en ISO. Ausente si nadie la decidió todavía. */
   vence?: string;
   /** Permiso para mover la fecha prevista. */
   puedeReprogramar?: boolean;
@@ -64,6 +71,14 @@ export function FichaPago({
   provisoria?: boolean;
 }) {
   const [abierto, setAbierto] = useState<'no' | 'pagar' | 'fecha'>('no');
+  /*
+   * Programar por primera vez, o cambiar lo que ya estaba decidido.
+   *
+   * Es el mismo formulario porque es el mismo acto. Lo que cambia es que en el
+   * primer caso no hay nada que conservar, así que la forma de pago hay que
+   * pedirla y no se puede preseleccionar ninguna.
+   */
+  const hayQueProgramar = !vence || !formaDePago;
   const [estado, accion] = useActionState<ResultadoPago, FormData>(confirmarPago, {});
   const [estadoFecha, accionFecha] = useActionState<ResultadoPago, FormData>(reprogramarPago, {});
 
@@ -79,13 +94,19 @@ export function FichaPago({
         >
           Confirmar el pago
         </button>
-        {puedeReprogramar && vence ? (
+        {/*
+          * El botón aparece también cuando no hay fecha, y entonces es el que
+          * importa: es la única forma de que una factura pendiente de
+          * programación salga de esa cola. Mientras el botón dependía de que ya
+          * hubiera una fecha, programar la primera era imposible desde acá.
+          */}
+        {puedeReprogramar ? (
           <button
             type="button"
-            className="boton boton-secundario boton-chico"
+            className={`boton boton-chico ${vence ? 'boton-secundario' : ''}`}
             onClick={() => setAbierto('fecha')}
           >
-            Cambiar la fecha…
+            {vence ? 'Cambiar la fecha…' : 'Programar el pago…'}
           </button>
         ) : null}
         {estadoFecha.ok && estadoFecha.scheduleId === scheduleId ? (
@@ -112,13 +133,16 @@ export function FichaPago({
           {provisoria
             ? 'Esta fecha es una estimación: la condición es factura contra factura y el vencimiento real lo fija la próxima entrega. '
             : ''}
-          Se mueve sólo el vencimiento previsto. El comprobante, sus importes y la compra no se
-          tocan, y el cambio queda en el historial del pago.
+          {hayQueProgramar
+            ? 'Esta factura está guardada y todavía no tiene fecha de pago. Elegí cuándo y con qué se paga: no se registra ningún pago, se decide la fecha.'
+            : 'Se mueve sólo la fecha de pago prevista. El comprobante, sus importes y la compra no se tocan, y el cambio queda en el historial del pago.'}
         </p>
 
         <div className="fila fila-2">
           <div className="campo">
-            <label htmlFor={`vence-${scheduleId}`}>Nueva fecha de vencimiento</label>
+            <label htmlFor={`vence-${scheduleId}`}>
+              {hayQueProgramar ? 'Fecha de pago' : 'Nueva fecha de pago'}
+            </label>
             <input
               id={`vence-${scheduleId}`}
               name="nuevaFecha"
@@ -127,16 +151,54 @@ export function FichaPago({
               required
             />
           </div>
+          {/*
+            * La forma de pago se pide sólo cuando falta.
+            *
+            * Si el comprobante ya tiene una, este formulario no la toca: mover
+            * una fecha no es cambiar con qué se paga, y mostrar el selector con
+            * algo preseleccionado invitaría a cambiarla sin querer.
+            */}
+          {hayQueProgramar ? (
+            <div className="campo">
+              <label htmlFor={`forma-prevista-${scheduleId}`}>Forma de pago</label>
+              <select
+                id={`forma-prevista-${scheduleId}`}
+                name="formaDePagoPrevista"
+                defaultValue=""
+                required
+              >
+                <option value="">Elegila…</option>
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>
+                    {PAYMENT_METHOD_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="campo">
+              <label htmlFor={`motivo-${scheduleId}`}>Motivo</label>
+              <input
+                id={`motivo-${scheduleId}`}
+                name="motivo"
+                type="text"
+                placeholder="Por ejemplo: la condición es factura contra factura."
+              />
+            </div>
+          )}
+        </div>
+
+        {hayQueProgramar ? (
           <div className="campo">
-            <label htmlFor={`motivo-${scheduleId}`}>Motivo</label>
+            <label htmlFor={`motivo-${scheduleId}`}>Motivo o nota</label>
             <input
               id={`motivo-${scheduleId}`}
               name="motivo"
               type="text"
-              placeholder="Por ejemplo: la condición es factura contra factura."
+              placeholder="Por ejemplo: acordado con el proveedor por teléfono."
             />
           </div>
-        </div>
+        ) : null}
 
         <div className="acciones">
           <button
@@ -146,7 +208,7 @@ export function FichaPago({
           >
             Cancelar
           </button>
-          <BotonReprogramar />
+          <BotonReprogramar programar={hayQueProgramar} />
         </div>
       </form>
     );
@@ -176,7 +238,9 @@ export function FichaPago({
         </div>
         <div className="campo">
           <label htmlFor={`forma-${scheduleId}`}>Forma de pago</label>
-          <select id={`forma-${scheduleId}`} name="formaDePago" defaultValue={formaDePago}>
+          <select id={`forma-${scheduleId}`} name="formaDePago" defaultValue={formaDePago ?? ''} required>
+            {/* Sin forma prevista no se presupone ninguna: la elige quien paga. */}
+            {formaDePago ? null : <option value="">Elegila…</option>}
             {PAYMENT_METHODS.map((m) => (
               <option key={m} value={m}>
                 {PAYMENT_METHOD_LABEL[m]}

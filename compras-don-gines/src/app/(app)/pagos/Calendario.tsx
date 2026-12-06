@@ -33,6 +33,8 @@ const DIAS_DE_LA_SEMANA = ['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do'];
  * escrito en el detalle.
  */
 const MARCA: Record<string, { signo: string; clase: string; texto: string }> = {
+  // Sin fecha no cae en ningún día del calendario; está acá para la etiqueta de la fila.
+  PENDIENTE_DE_PROGRAMACION: { signo: '?', clase: 'dia-agendado', texto: 'A programar' },
   VENCIDO: { signo: '!', clase: 'dia-vencido', texto: 'Vencido' },
   VENCE_HOY: { signo: '•', clase: 'dia-hoy', texto: 'Vence hoy' },
   AGENDADO: { signo: '›', clase: 'dia-agendado', texto: 'Agendado' },
@@ -227,7 +229,11 @@ export function Calendario({
                     <Link href={`/comprobantes/${pago.documentId}`}>{pago.documentNumber}</Link>
                     <span>{pago.branchName}</span>
                     <span>{pago.condicion}</span>
-                    <span>{PAYMENT_METHOD_LABEL[pago.paymentMethod] ?? pago.paymentMethod}</span>
+                    <span>
+                      {pago.paymentMethod
+                        ? (PAYMENT_METHOD_LABEL[pago.paymentMethod] ?? pago.paymentMethod)
+                        : 'Forma de pago sin definir'}
+                    </span>
                   </div>
                   <div className="fila-dato-meta mt">
                     {/* El estado va escrito, no sólo pintado. */}

@@ -53,7 +53,7 @@ import { importarCatalogo, buscarEnCatalogo } from '@/lib/services/catalogo';
 import { costItems } from '@/lib/domain/costing';
 import { getSupplierConditions } from '@/lib/services/suppliers';
 import { computeDueDate, computePaymentStatus } from '@/lib/domain/payments';
-import { arToday, toISODate, dateOnlyFromISO } from '@/lib/datetime';
+import { addDays, arToday, toISODate, dateOnlyFromISO } from '@/lib/datetime';
 import { limpiarBase, sembrarEscenario, type Escenario } from './ayudas';
 import {
   SAFARI_ARTICULOS,
@@ -293,7 +293,7 @@ describe('caso de aceptación: factura Los Calvos de punta a punta', () => {
 
     // El pago quedó agendado para la fecha de la factura, y NO pagado.
     expect(guardado.paymentSchedule).not.toBeNull();
-    expect(toISODate(guardado.paymentSchedule!.dueDate)).toBe('2026-08-14');
+    expect(toISODate(guardado.paymentSchedule!.dueDate!)).toBe('2026-08-14');
     expect(guardado.paymentSchedule!.plannedAmount.toString()).toBe('2196120.52');
     expect(guardado.paymentSchedule!.paidAmount.toString()).toBe('0');
     expect(guardado.paymentSchedule!.status).not.toBe('PAGADO');
@@ -975,7 +975,7 @@ describe('pagos', () => {
     expect(agenda.status).toBe('PAGADO');
     expect(agenda.paidAmount.toString()).toBe('2196120.52');
     // La fecha prevista sigue siendo la de la factura.
-    expect(toISODate(agenda.dueDate)).toBe('2026-08-14');
+    expect(toISODate(agenda.dueDate!)).toBe('2026-08-14');
     // Y la efectiva quedó en el evento, junto con quién y cuándo lo confirmó.
     expect(agenda.events).toHaveLength(1);
     expect(toISODate(agenda.events[0].effectiveDate!)).toBe('2026-08-18');
@@ -1758,7 +1758,7 @@ describe('factura contra factura', () => {
     const documentId = await leerYAceptar();
 
     const agenda = await prisma.paymentSchedule.findUniqueOrThrow({ where: { documentId } });
-    expect(agenda.dueDate.toISOString().slice(0, 10)).toBe('2026-08-28');
+    expect(agenda.dueDate!.toISOString().slice(0, 10)).toBe('2026-08-28');
     // Y queda marcada como provisoria: la próxima factura todavía no llegó.
     expect(agenda.dueDateProvisional).toBe(true);
   });
@@ -1809,7 +1809,7 @@ describe('factura contra factura', () => {
     );
 
     const despues = await prisma.paymentSchedule.findUniqueOrThrow({ where: { documentId } });
-    expect(despues.dueDate.toISOString().slice(0, 10)).toBe('2026-08-28');
+    expect(despues.dueDate!.toISOString().slice(0, 10)).toBe('2026-08-28');
 
     // El comprobante sigue validado: no se tocó nada más que la agenda.
     const documento = await prisma.document.findUniqueOrThrow({ where: { id: documentId } });
@@ -1822,10 +1822,33 @@ describe('factura contra factura', () => {
     });
     expect(asiento).not.toBeNull();
     expect(asiento!.reason).toContain('factura contra factura');
-    const antes = asiento!.before as unknown as { vencimiento: string };
-    const luego = asiento!.after as unknown as { vencimiento: string };
-    expect(antes.vencimiento).not.toBe('2026-08-28');
-    expect(luego.vencimiento).toBe('2026-08-28');
+    /*
+     * El asiento habla de la FECHA DE PAGO, no del vencimiento.
+     *
+     * Son dos datos distintos y este campo guarda el segundo: lo que se movió
+     * es el día en que decidimos pagar, y el vencimiento del comprobante —el
+     * que sale del plazo de Errecalde— no se tocó. Mientras los dos se
+     * llamaban igual, la auditoría de una factura pospuesta decía que había
+     * cambiado su vencimiento, que es otra afirmación y es falsa.
+     */
+    const antes = asiento!.before as unknown as {
+      fechaDePago: string | null;
+      formaDePago: string | null;
+    };
+    const luego = asiento!.after as unknown as {
+      fechaDePago: string;
+      formaDePago: string;
+      primeraProgramacion: string;
+    };
+    expect(antes.fechaDePago).not.toBe('2026-08-28');
+    expect(luego.fechaDePago).toBe('2026-08-28');
+    // Mover la fecha no cambia con qué se paga.
+    expect(luego.formaDePago).toBe(antes.formaDePago);
+    // Y esta factura ya estaba agendada: no es una primera programación.
+    expect(luego.primeraProgramacion).toBe('no');
+
+    // El vencimiento del comprobante quedó donde estaba: no lo movió nadie.
+    expect(documento.appliedDueDate?.toISOString().slice(0, 10)).not.toBe('2026-08-28');
   });
 });
 
@@ -2284,7 +2307,7 @@ describe('la agenda de pagos vista como calendario', () => {
     const lista = await listPayments(escenario.admin);
 
     const deNoviembre = [...lista.proximos, ...lista.venceHoy, ...lista.vencidos].filter(
-      (s) => toISODate(s.dueDate).startsWith('2026-11'),
+      (s) => s.dueDate !== null && toISODate(s.dueDate).startsWith('2026-11'),
     );
     expect(calendario.totales.comprobantes).toBe(deNoviembre.length);
 
@@ -3479,7 +3502,7 @@ describe('corregir la condición de pago de un proveedor', () => {
     const despues = await prisma.paymentSchedule.findUniqueOrThrow({
       where: { documentId: documento.id },
     });
-    expect(toISODate(despues.dueDate)).toBe(toISODate(antes.dueDate));
+    expect(toISODate(despues.dueDate!)).toBe(toISODate(antes.dueDate!));
   });
 
   it('el vencimiento de una factura ya validada se corrige sin tocar la compra', async () => {
@@ -3507,7 +3530,7 @@ describe('corregir la condición de pago de un proveedor', () => {
     const despues = await prisma.paymentSchedule.findUniqueOrThrow({
       where: { documentId: documento.id },
     });
-    expect(toISODate(despues.dueDate)).toBe('2026-08-28');
+    expect(toISODate(despues.dueDate!)).toBe('2026-08-28');
     // El importe agendado es el mismo: se movió la fecha, no la deuda.
     expect(despues.plannedAmount.toString()).toBe(agenda.plannedAmount.toString());
 
@@ -4607,5 +4630,341 @@ describe('un proveedor que factura el mismo artículo con dos códigos', () => {
       expect(resultado.method, `${codigo} no entró por código`).toBe('SUPPLIER_CODE');
       expect(resultado.productId).toBe(producto.id);
     }
+  });
+});
+
+/*
+ * El operador guarda la factura; Administración decide cuándo se paga.
+ *
+ * Es el reparto de trabajo real de Don Ginés: en Pueyrredón revisan el
+ * comprobante contra la mercadería que bajó del camión, y en Administración
+ * deciden la plata. El sistema los tenía pegados: el último paso de la carga
+ * era «Guardar y agendar el pago», así que el operador tenía que poner una
+ * fecha para poder terminar. Ponía la que viniera sugerida, y para un proveedor
+ * sin condición configurada lo que venía sugerido era la fecha de emisión y
+ * «Transferencia», que no las había elegido nadie.
+ */
+describe('guardar la factura sin programar el pago', () => {
+  beforeEach(async () => {
+    await limpiarBase();
+    escenario = await sembrarEscenario();
+  });
+
+  /** La factura de Los Calvos leída en Pueyrredón, lista para confirmar. */
+  async function facturaDePueyrredon(): Promise<string> {
+    const documento = await createDocument(
+      escenario.operadorPueyrredon,
+      escenario.sucursales.pueyrredon,
+    );
+    await adjuntarPagina(documento.id, LOS_CALVOS_TEXT);
+    await leerComprobante(escenario.operadorPueyrredon, documento.id);
+    return documento.id;
+  }
+
+  it('el operador la guarda controlada y sin fecha de pago, y queda a programar', async () => {
+    const documentId = await facturaDePueyrredon();
+
+    const resultado = await confirmDocument(escenario.operadorPueyrredon, {
+      ...datosConfirmacion(),
+      documentId,
+      // Su pantalla no manda nada de pago: no tiene los campos.
+      payment: undefined,
+    });
+
+    // La compra quedó registrada entera: eso es lo que el operador sí sabe.
+    expect(resultado.report.canSave).toBe(true);
+    expect(resultado.dueDate).toBeNull();
+
+    const guardado = await prisma.document.findUniqueOrThrow({
+      where: { id: documentId },
+      include: { items: true, purchaseMovements: true, paymentSchedule: true },
+    });
+    expect(guardado.status).toBe('VALIDADO');
+    expect(guardado.items).toHaveLength(9);
+    expect(guardado.purchaseMovements).toHaveLength(9);
+    expect(guardado.total!.toFixed(2)).toBe('2196120.52');
+
+    /*
+     * El vencimiento del comprobante sí quedó: sale del plazo de Los Calvos.
+     *
+     * Es un dato de la factura, no una decisión nuestra, así que no depende de
+     * quién la cargó. Los Calvos cobra en el día, y la factura es del 14/08.
+     */
+    expect(toISODate(guardado.appliedDueDate!)).toBe('2026-08-14');
+
+    // Y la decisión de pago no está tomada, ni rellenada.
+    expect(guardado.paymentSchedule).not.toBeNull();
+    expect(guardado.paymentSchedule!.dueDate).toBeNull();
+    expect(guardado.paymentSchedule!.plannedPaymentMethod).toBeNull();
+    expect(guardado.paymentSchedule!.status).toBe('PENDIENTE_DE_PROGRAMACION');
+    expect(guardado.paymentSchedule!.plannedAmount.toFixed(2)).toBe('2196120.52');
+    expect(guardado.paymentSchedule!.paidAmount.toString()).toBe('0');
+
+    /*
+     * No está vencida. Es la diferencia entre «falta decidir» y «se incumplió».
+     *
+     * Con la fecha en nulo el estado podría haber caído en VENCIDO por
+     * comparar contra hoy, y entonces la pantalla de Administración mostraría
+     * como atrasadas todas las facturas que el operador acaba de cargar.
+     */
+    expect(guardado.paymentSchedule!.status).not.toBe('VENCIDO');
+  });
+
+  it('el servidor rechaza los campos de pago aunque los manden directo', async () => {
+    /*
+     * El freno de verdad, probado por el camino de atrás.
+     *
+     * Que la pantalla no muestre los campos es comodidad. La defensa es ésta:
+     * `confirmDocument` es alcanzable por su cuenta —una pantalla vieja en
+     * caché, un script, alguien probando la API— y ahí es donde el permiso
+     * tiene que valer.
+     *
+     * Y rechaza en vez de ignorar. Ignorarlos en silencio dejaría a quien los
+     * mandó creyendo que la factura salió agendada para el 20, con la factura
+     * sin programar: una creencia falsa sobre plata, que es peor que un error.
+     */
+    for (const payment of [
+      { dueDate: '2026-08-20', paymentMethod: 'TRANSFERENCIA', notes: null },
+      { dueDate: '2026-08-20', paymentMethod: null, notes: null },
+      { dueDate: null, paymentMethod: 'EFECTIVO', notes: null },
+      { dueDate: null, paymentMethod: null, notes: 'pagar con el cheque de Roxana' },
+      {
+        dueDate: null,
+        paymentMethod: null,
+        notes: null,
+        term: { termType: 'DAYS' as const, days: 30 },
+      },
+    ]) {
+      const documentId = await facturaDePueyrredon();
+      await expect(
+        confirmDocument(escenario.operadorPueyrredon, {
+          ...datosConfirmacion(),
+          documentId,
+          payment,
+        }),
+      ).rejects.toThrow(ForbiddenError);
+
+      // Y no escribió nada: el comprobante sigue esperando revisión.
+      const despues = await prisma.document.findUniqueOrThrow({
+        where: { id: documentId },
+        include: { paymentSchedule: true, purchaseMovements: true },
+      });
+      expect(despues.status).not.toBe('VALIDADO');
+      expect(despues.paymentSchedule).toBeNull();
+      expect(despues.purchaseMovements).toHaveLength(0);
+    }
+  });
+
+  it('Administración la ve en Pagos y la programa después', async () => {
+    const documentId = await facturaDePueyrredon();
+    await confirmDocument(escenario.operadorPueyrredon, {
+      ...datosConfirmacion(),
+      documentId,
+      payment: undefined,
+    });
+
+    // 1. Aparece en la cola de lo que hay que programar, y en ninguna otra.
+    const antes = await listPayments(escenario.admin);
+    expect(antes.pendientesDeProgramacion.map((s) => s.documentId)).toEqual([documentId]);
+    expect(antes.proximos).toHaveLength(0);
+    expect(antes.venceHoy).toHaveLength(0);
+    expect(antes.vencidos).toHaveLength(0);
+
+    const agenda = antes.pendientesDeProgramacion[0];
+    // Con el importe a transferir ya calculado: es deuda, no un borrador.
+    expect(agenda.importeAPagar).toBe('2196120.52');
+
+    /*
+     * 2. Y no está en el calendario. No tiene día en el que ponerla.
+     *
+     * Es a propósito y es la contrapartida de la pestaña nueva: una fecha
+     * inventada la habría puesto en una casilla del calendario, y alguien
+     * habría planificado la semana contra un día que no acordó nadie.
+     */
+    const calendario = await getPaymentCalendar(escenario.admin, '2026-08');
+    const enElCalendario = calendario.dias.flatMap((d) => d.pagos.map((p) => p.documentId));
+    expect(enElCalendario).not.toContain(documentId);
+
+    /*
+     * 3. Administración decide: dentro de treinta días, por transferencia.
+     *
+     * La fecha se calcula contra hoy y no se escribe a mano a propósito: una
+     * constante quedaría en el pasado con el correr de los meses y la prueba
+     * empezaría a fallar por el calendario en vez de por el código.
+     */
+    const fechaDecidida = toISODate(addDays(arToday(), 30));
+    await reschedulePayment(
+      escenario.admin,
+      agenda.id,
+      fechaDecidida,
+      'Acordado con Los Calvos: se le paga junto con la factura siguiente.',
+      'TRANSFERENCIA',
+    );
+
+    const despues = await prisma.paymentSchedule.findUniqueOrThrow({ where: { id: agenda.id } });
+    expect(toISODate(despues.dueDate!)).toBe(fechaDecidida);
+    expect(despues.plannedPaymentMethod).toBe('TRANSFERENCIA');
+    expect(despues.status).toBe('AGENDADO');
+
+    /*
+     * 4. El vencimiento del comprobante no se movió.
+     *
+     * Los Calvos cobra en el día: la factura vencía el 14/08 y se decidió
+     * pagarla el 10/09. Las dos cosas son ciertas a la vez y las dos tienen que
+     * quedar, porque la diferencia entre ellas es exactamente lo que alguien
+     * necesita ver para saber que se está pagando tarde. Cuando los dos datos
+     * vivían en el mismo campo, programar el pago borraba el vencimiento.
+     */
+    const documento = await prisma.document.findUniqueOrThrow({ where: { id: documentId } });
+    expect(toISODate(documento.appliedDueDate!)).toBe('2026-08-14');
+
+    // 5. Ya salió de la cola y está en la agenda.
+    const agendaFinal = await listPayments(escenario.admin);
+    expect(agendaFinal.pendientesDeProgramacion).toHaveLength(0);
+    expect(agendaFinal.proximos.map((s) => s.documentId)).toContain(documentId);
+
+    // 6. Y quedó el rastro de que ésta fue la primera programación.
+    const asiento = await prisma.auditLog.findFirst({
+      where: { entityId: agenda.id, action: 'pago.reprogramado' },
+    });
+    const antesDelAsiento = asiento!.before as unknown as { fechaDePago: string | null };
+    const luego = asiento!.after as unknown as { primeraProgramacion: string };
+    expect(antesDelAsiento.fechaDePago).toBeNull();
+    expect(luego.primeraProgramacion).toBe('sí');
+  });
+
+  it('el operador tampoco programa pagos desde Pagos', async () => {
+    /*
+     * La otra puerta. Si el operador pudiera programar desde acá, esconder los
+     * campos en la carga no sería una regla sino una molestia.
+     */
+    const documentId = await facturaDePueyrredon();
+    await confirmDocument(escenario.operadorPueyrredon, {
+      ...datosConfirmacion(),
+      documentId,
+      payment: undefined,
+    });
+    const agenda = await prisma.paymentSchedule.findUniqueOrThrow({ where: { documentId } });
+
+    await expect(
+      reschedulePayment(escenario.operadorPueyrredon, agenda.id, '2026-09-10', 'probando', 'EFECTIVO'),
+    ).rejects.toThrow(ForbiddenError);
+
+    const despues = await prisma.paymentSchedule.findUniqueOrThrow({ where: { id: agenda.id } });
+    expect(despues.dueDate).toBeNull();
+    expect(despues.status).toBe('PENDIENTE_DE_PROGRAMACION');
+  });
+
+  it('no se programa a medias: fecha sin forma, o forma sin fecha, no se guardan', async () => {
+    /*
+     * Pendiente de programación es un estado legítimo; a medio programar no.
+     *
+     * Una agenda con fecha y sin forma de pago obliga a quien la mire después a
+     * adivinar si falta el dato o si alguien lo dejó así a propósito, y esa
+     * duda es justamente la que este cambio vino a sacar.
+     */
+    for (const payment of [
+      { dueDate: '2026-08-20', paymentMethod: null, notes: null },
+      { dueDate: null, paymentMethod: 'EFECTIVO', notes: null },
+    ]) {
+      const documentId = await facturaDePueyrredon();
+      await expect(
+        confirmDocument(escenario.admin, { ...datosConfirmacion(), documentId, payment }),
+      ).rejects.toThrow(/sin programar el pago/i);
+
+      const despues = await prisma.document.findUniqueOrThrow({ where: { id: documentId } });
+      expect(despues.status).not.toBe('VALIDADO');
+    }
+  });
+
+  it('si ya había una agenda con fecha, confirmar sin decidir no la borra', async () => {
+    /*
+     * La rama defensiva, probada para que no quede sin probar.
+     *
+     * `confirmDocument` se niega a reconfirmar un comprobante VALIDADO, así que
+     * un comprobante sin validar que ya tiene agenda es un estado raro: queda
+     * después de reparar los derivados de uno que se rechazó, por ejemplo. Raro
+     * no es imposible, y el riesgo acá es concreto: si esa confirmación pisara
+     * la agenda con nulos, una decisión de Administración desaparecería sin que
+     * nadie la hubiera deshecho.
+     *
+     * Guardar sin decidir es no tomar una decisión, no deshacer una tomada.
+     */
+    const documentId = await facturaDePueyrredon();
+    await prisma.paymentSchedule.create({
+      data: {
+        documentId,
+        dueDate: dateOnlyFromISO('2026-08-25'),
+        plannedPaymentMethod: 'CHEQUE',
+        plannedAmount: '2196120.52',
+        paidAmount: '0',
+        status: 'AGENDADO',
+        notes: 'la decidió Roxana',
+      },
+    });
+
+    await confirmDocument(escenario.operadorPueyrredon, {
+      ...datosConfirmacion(),
+      documentId,
+      payment: undefined,
+    });
+
+    const despues = await prisma.paymentSchedule.findUniqueOrThrow({ where: { documentId } });
+    expect(toISODate(despues.dueDate!)).toBe('2026-08-25');
+    expect(despues.plannedPaymentMethod).toBe('CHEQUE');
+    expect(despues.notes).toBe('la decidió Roxana');
+    expect(despues.status).not.toBe('PENDIENTE_DE_PROGRAMACION');
+  });
+
+  it('una factura ya agendada conserva su fecha, su forma y su historial', async () => {
+    /*
+     * Lo que pasa con lo que ya estaba. Es la pregunta que más importa de un
+     * cambio así: las facturas agendadas de antes no se pueden tocar.
+     *
+     * Acá se agenda una, se le confirma un pago parcial, y recién después se
+     * vuelve a pasar por el servicio de confirmación sin decidir nada. Guardar
+     * sin decidir es no tomar una decisión, no deshacer la que alguien tomó.
+     */
+    const documentId = await facturaDePueyrredon();
+    await confirmDocument(escenario.admin, {
+      ...datosConfirmacion(),
+      documentId,
+      payment: { dueDate: '2026-08-14', paymentMethod: 'CHEQUE', notes: 'cheque a 30 días' },
+    });
+
+    const agenda = await prisma.paymentSchedule.findUniqueOrThrow({ where: { documentId } });
+    expect(toISODate(agenda.dueDate!)).toBe('2026-08-14');
+
+    await confirmPayment(escenario.admin, {
+      scheduleId: agenda.id,
+      effectiveDate: '2026-08-14',
+      paymentMethod: 'CHEQUE',
+      amount: '1000000.00',
+      reference: 'cheque 0001',
+    });
+
+    /*
+     * Y ahora el recálculo de derivados, que vuelve a pasar por la agenda.
+     *
+     * Es el camino por el que una confirmación posterior podría pisarla: la
+     * misma función que escribe la agenda al confirmar la vuelve a escribir al
+     * repararla.
+     */
+    const problemas = await diagnosticarDerivados(documentId);
+    expect(problemas).toEqual([]);
+    const reparacion = await repararDerivados(escenario.admin, documentId);
+    expect(reparacion.agendaCreada).toBe(false);
+
+    const despues = await prisma.paymentSchedule.findUniqueOrThrow({
+      where: { documentId },
+      include: { events: true },
+    });
+    expect(toISODate(despues.dueDate!)).toBe('2026-08-14');
+    expect(despues.plannedPaymentMethod).toBe('CHEQUE');
+    expect(despues.notes).toBe('cheque a 30 días');
+    expect(despues.paidAmount.toFixed(2)).toBe('1000000.00');
+    expect(despues.status).not.toBe('PENDIENTE_DE_PROGRAMACION');
+    // El evento del pago parcial sigue ahí: el historial no se perdió.
+    expect(despues.events.filter((e) => e.kind === 'CONFIRMACION')).toHaveLength(1);
   });
 });

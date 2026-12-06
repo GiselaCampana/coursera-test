@@ -24,6 +24,8 @@ interface Props {
   productos: OpcionProducto[];
   hoy: string;
   puedeForzar: boolean;
+  /** Permiso para fijar la fecha y la forma de pago al guardar. */
+  puedeProgramarPagos: boolean;
   paso: 1 | 2 | 3;
   onPaso: (paso: 1 | 2 | 3) => void;
   onVolver: () => void;
@@ -104,6 +106,7 @@ export function PasoRevision({
   productos,
   hoy,
   puedeForzar,
+  puedeProgramarPagos,
   paso,
   onPaso,
   onVolver,
@@ -305,13 +308,21 @@ export function PasoRevision({
    * vacía y la completa quien está mirando la factura, que es el que sabe.
    */
   const contraFactura = comprobante.condiciones.plazo === 'NEXT_INVOICE';
-  const [vencimiento, setVencimiento] = useState(
-    comprobante.condiciones.vencimiento ?? (contraFactura ? '' : (comprobante.fecha ?? hoy)),
-  );
+  /*
+   * Sin condición configurada, los dos campos arrancan vacíos.
+   *
+   * Antes la fecha caía en la de emisión y la forma en «Transferencia». Las dos
+   * se veían igual que una sugerencia calculada con el plazo del proveedor, así
+   * que el operador no tenía modo de saber que no las había elegido nadie: lo
+   * normal era aceptarlas, y así se agendaba plata para el día en que se emitió
+   * la factura, con una forma de pago inventada.
+   *
+   * Vacío es incómodo a propósito. Es lo único que hace visible que falta una
+   * decisión, y una decisión que falta no se tapa con un valor plausible.
+   */
+  const [vencimiento, setVencimiento] = useState(comprobante.condiciones.vencimiento ?? '');
   const [plazoTexto, setPlazoTexto] = useState<string | null>(null);
-  const [formaDePago, setFormaDePago] = useState(
-    comprobante.condiciones.formaDePago ?? 'TRANSFERENCIA',
-  );
+  const [formaDePago, setFormaDePago] = useState(comprobante.condiciones.formaDePago ?? '');
   const [observaciones, setObservaciones] = useState('');
   const [motivoForzado, setMotivoForzado] = useState('');
   const [quiereForzar, setQuiereForzar] = useState(false);
@@ -428,9 +439,16 @@ export function PasoRevision({
       .then((r) => (r.ok ? r.json() : null))
       .then((datos) => {
         if (cancelado || !datos) return;
-        setVencimiento(datos.vencimiento);
+        /*
+         * Nulo es una respuesta, y vacía el campo.
+         *
+         * El servidor devuelve null cuando no hay nada que sugerir. Dejar lo
+         * que hubiera —la sugerencia del proveedor anterior— haría que al
+         * cambiar de proveedor la fecha del viejo quedara puesta para el nuevo.
+         */
+        setVencimiento(datos.vencimiento ?? '');
         setPlazoTexto(datos.plazo);
-        setFormaDePago(datos.formaDePago);
+        setFormaDePago(datos.formaDePago ?? '');
       })
       .catch(() => {
         // Si falla, quedan los valores que ya había: no se bloquea la carga.
@@ -622,10 +640,18 @@ export function PasoRevision({
            */
           stockReturn: esNotaDeCredito ? a.devolucion : undefined,
         })),
-        // Una nota de crédito no se agenda para pagar: se descuenta.
-        payment: esNotaDeCredito
-          ? undefined
-          : { dueDate: vencimiento, paymentMethod: formaDePago, notes: observaciones || null },
+        /*
+          * Una nota de crédito no se agenda para pagar: se descuenta.
+          *
+          * Y quien no decide pagos no manda nada de pago: ni fecha, ni forma,
+          * ni observaciones. No es que la pantalla las oculte y las siga
+          * enviando con un valor cualquiera —eso dejaría al servidor
+          * rechazándolas— sino que no existen en lo que se envía.
+          */
+        payment:
+          esNotaDeCredito || !puedeProgramarPagos
+            ? undefined
+            : { dueDate: vencimiento, paymentMethod: formaDePago, notes: observaciones || null },
         notes: esNotaDeCredito ? observaciones || null : undefined,
         override: quiereForzar ? { reason: motivoForzado } : undefined,
       };
@@ -647,11 +673,29 @@ export function PasoRevision({
 
   const totalAPagar = resumen.total || informe.computed.totalCost;
 
+  /*
+   * Administración mirando una factura sin condición acordada.
+   *
+   * Los dos campos quedan vacíos porque no hay nada que sugerir, y dejarlos así
+   * es una opción legítima: la factura se guarda y queda pendiente de
+   * programación. Lo que no se puede es decidir media cosa, así que el botón y
+   * el aviso dicen exactamente qué va a pasar con lo que hay puesto.
+   */
+  const sinProgramarElPago = puedeProgramarPagos && !vencimiento && !formaDePago;
+  const programadoAMedias =
+    puedeProgramarPagos && Boolean(vencimiento) !== Boolean(formaDePago);
+
   // --- Paso 3: agenda de pago --------------------------------------------
   if (paso === 3) {
     return (
       <>
-        <h1>{esNotaDeCredito ? 'Guardar la nota de crédito' : 'Guardar y agendar el pago'}</h1>
+        <h1>
+          {esNotaDeCredito
+            ? 'Guardar la nota de crédito'
+            : puedeProgramarPagos
+              ? 'Guardar y agendar el pago'
+              : 'Guardar la factura'}
+        </h1>
         <Pasos actual={3} />
 
         {error ? (
@@ -718,6 +762,69 @@ export function PasoRevision({
               verdad hay que transferir.
             </p>
           </div>
+        ) : !puedeProgramarPagos ? (
+          /*
+           * El último paso de quien no decide pagos es un resumen, no una agenda.
+           *
+           * Acá se le mostraba la fecha prevista, la forma de pago y las
+           * observaciones del pago: tres campos que su usuario no puede
+           * decidir. Lo que hacía el operador era aceptar lo que viniera puesto
+           * para poder terminar, y esa aceptación quedaba guardada como si
+           * alguien hubiera elegido la fecha.
+           *
+           * Lo que va en su lugar es lo que él sí tiene que poder revisar antes
+           * de guardar: qué comprobante es, de quién, por cuánto y con cuántos
+           * renglones. Es lo que firma con el botón.
+           */
+          <div className="card">
+            <h2>Qué va a pasar</h2>
+            <dl style={{ margin: '0 0 6px' }}>
+              <div className="dato destacado">
+                <dt>Total del comprobante</dt>
+                <dd>{formatARS(totalAPagar)}</dd>
+              </div>
+              <div className="dato">
+                <dt>Proveedor</dt>
+                <dd>
+                  {proveedores.find((pr) => pr.id === proveedorId)?.nombre ?? 'Sin identificar'}
+                </dd>
+              </div>
+              <div className="dato">
+                <dt>Comprobante</dt>
+                <dd>
+                  {tipo === 'REMITO' ? 'Remito' : 'Factura'} {letra ? `${letra} ` : ''}
+                  {puntoDeVenta}-{numero}
+                </dd>
+              </div>
+              <div className="dato">
+                <dt>Fecha de emisión</dt>
+                <dd>{fecha.split('-').reverse().join('/')}</dd>
+              </div>
+              <div className="dato">
+                <dt>Renglones</dt>
+                <dd>
+                  {articulos.length} renglon{articulos.length === 1 ? '' : 'es'} ·{' '}
+                  {articulos.filter((a) => a.productoId).length} asociado
+                  {articulos.filter((a) => a.productoId).length === 1 ? '' : 's'} al catálogo
+                </dd>
+              </div>
+              <div className="dato">
+                <dt>Vencimiento del comprobante</dt>
+                <dd>
+                  {comprobante.condiciones.vencimiento
+                    ? comprobante.condiciones.vencimiento.split('-').reverse().join('/')
+                    : 'Sin definir: el proveedor no tiene plazo configurado'}
+                </dd>
+              </div>
+            </dl>
+
+            <p className="mensaje mensaje-info mb0">
+              La factura queda <strong>guardada y controlada</strong>, y aparece en Pagos como
+              pendiente de programación. <strong>Cuándo y con qué se paga lo define
+              Administración</strong>: tu usuario no agenda pagos, así que no hace falta que
+              pongas ninguna fecha.
+            </p>
+          </div>
         ) : (
         <div className="card">
           <h2>El pago</h2>
@@ -750,7 +857,9 @@ export function PasoRevision({
                   ? vencimiento
                     ? 'Es la fecha en que se espera la próxima factura del proveedor, así que es provisoria: cuando llegue, se confirma contra la fecha real. Podés cambiarla.'
                     : 'Este proveedor cobra factura contra factura y no hay una próxima visita cargada. Poné vos la fecha en que esperás que vuelva a pasar.'
-                  : 'Se calcula con el plazo del proveedor. Podés cambiarla antes de guardar.'}
+                  : plazoTexto && plazoTexto !== 'Sin condición configurada'
+                    ? 'Se calcula con el plazo del proveedor. Podés cambiarla antes de guardar.'
+                    : 'Este proveedor no tiene plazo configurado, así que no hay ninguna fecha para proponer. Podés elegirla ahora o dejarla vacía: la factura queda pendiente de programación.'}
               </p>
             </div>
             <div className="campo">
@@ -760,6 +869,8 @@ export function PasoRevision({
                 value={formaDePago}
                 onChange={(e) => setFormaDePago(e.target.value)}
               >
+                {/* Sin condición configurada no hay ninguna preseleccionada. */}
+                <option value="">Sin definir</option>
                 {PAYMENT_METHODS.map((m) => (
                   <option key={m} value={m}>
                     {PAYMENT_METHOD_LABEL[m]}
@@ -779,10 +890,23 @@ export function PasoRevision({
             />
           </div>
 
-          <p className="mensaje mensaje-info mb0">
-            El comprobante queda <strong>agendado</strong>, no pagado. Vas a poder confirmar el
-            pago desde la pantalla de Pagos cuando efectivamente se abone.
-          </p>
+          {programadoAMedias ? (
+            <p className="mensaje mensaje-aviso mb0" role="alert">
+              Falta {vencimiento ? 'la forma de pago' : 'la fecha'}. Completá las dos para
+              agendarlo, o vaciá las dos para guardar la factura sin programar el pago.
+            </p>
+          ) : sinProgramarElPago ? (
+            <p className="mensaje mensaje-info mb0">
+              Sin fecha ni forma de pago, la factura queda{' '}
+              <strong>pendiente de programación</strong> en Pagos. Es deuda igual y figura como
+              tal; lo que falta es decidir cuándo se paga, y se puede decidir después.
+            </p>
+          ) : (
+            <p className="mensaje mensaje-info mb0">
+              El comprobante queda <strong>agendado</strong>, no pagado. Vas a poder confirmar el
+              pago desde la pantalla de Pagos cuando efectivamente se abone.
+            </p>
+          )}
         </div>
         )}
 
@@ -842,13 +966,15 @@ export function PasoRevision({
               type="button"
               className="boton"
               onClick={guardar}
-              disabled={guardando || (!informe.canSave && !quiereForzar)}
+              disabled={guardando || programadoAMedias || (!informe.canSave && !quiereForzar)}
             >
               {guardando
                 ? 'Guardando…'
                 : esNotaDeCredito
                   ? 'Guardar la nota de crédito'
-                  : 'Guardar y agendar el pago'}
+                  : !puedeProgramarPagos || sinProgramarElPago
+                    ? 'Guardar la factura'
+                    : 'Guardar y agendar el pago'}
             </button>
           </div>
         </div>

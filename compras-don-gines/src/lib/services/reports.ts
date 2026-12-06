@@ -265,6 +265,8 @@ export interface DashboardData {
   venceHoy: { cantidad: number; importe: string };
   proximosSieteDias: { cantidad: number; importe: string };
   vencidos: { cantidad: number; importe: string };
+  /** Facturas guardadas de las que todavía nadie decidió cuándo se pagan. */
+  sinProgramar: { cantidad: number; importe: string };
   comprasDelMes: { importe: string; comprobantes: number; kilos: string };
   productosConAumento: number;
   ultimosComprobantes: {
@@ -325,8 +327,17 @@ export async function getDashboard(user: AuthUser): Promise<DashboardData> {
   const venceHoy = schedules.filter((s) => s.status === 'VENCE_HOY');
   const vencidos = schedules.filter((s) => s.status === 'VENCIDO');
   const proximos = schedules.filter(
-    (s) => s.status === 'AGENDADO' && s.dueDate.getTime() <= in7Days.getTime(),
+    (s) => s.status === 'AGENDADO' && s.dueDate !== null && s.dueDate.getTime() <= in7Days.getTime(),
   );
+  /*
+   * Las que esperan que alguien decida cuándo se pagan.
+   *
+   * Van en el tablero junto a los vencimientos porque son la misma clase de
+   * pendiente: plata que hay que sacar y nadie puso en un día. No se suman a
+   * "próximos siete días" —no se sabe si caen ahí— ni a los vencidos, porque
+   * no incumplen ninguna fecha.
+   */
+  const sinProgramar = schedules.filter((s) => s.status === 'PENDIENTE_DE_PROGRAMACION');
 
   let comprasImporte = ZERO;
   let comprasKilos = ZERO;
@@ -342,6 +353,10 @@ export async function getDashboard(user: AuthUser): Promise<DashboardData> {
     venceHoy: { cantidad: venceHoy.length, importe: sumPending(venceHoy).toFixed(2) },
     proximosSieteDias: { cantidad: proximos.length, importe: sumPending(proximos).toFixed(2) },
     vencidos: { cantidad: vencidos.length, importe: sumPending(vencidos).toFixed(2) },
+    sinProgramar: {
+      cantidad: sinProgramar.length,
+      importe: sumPending(sinProgramar).toFixed(2),
+    },
     comprasDelMes: {
       importe: comprasImporte.toFixed(2),
       comprobantes: comprobantesDelMes.size,

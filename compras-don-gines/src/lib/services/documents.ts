@@ -445,9 +445,23 @@ export interface ConfirmDocumentInput {
   issueDate: string;
   printed: PrintedSummary;
   items: ConfirmItemInput[];
-  payment: {
-    dueDate: string;
-    paymentMethod: string;
+  /**
+   * Cuándo y cómo se decidió pagar. Puede no venir.
+   *
+   * Programar el pago es un acto distinto de guardar la factura, y lo hace
+   * alguien distinto: el operador de sucursal revisa el comprobante y lo
+   * guarda; Administración decide la fecha y la forma. Hasta acá los dos actos
+   * estaban pegados y el operador tenía que elegir una fecha para poder
+   * terminar, así que elegía cualquiera.
+   *
+   * Sin esto, la factura queda guardada y pendiente de programación en Pagos.
+   * Quien lo manda necesita el permiso `pagos.reprogramar`: no alcanza con que
+   * la pantalla no muestre los campos, porque este servicio también se llama
+   * directo.
+   */
+  payment?: {
+    dueDate?: string | null;
+    paymentMethod?: string | null;
     /**
      * El plazo con el que se llegó a esa fecha, cuando lo eligió una persona.
      *
@@ -467,7 +481,8 @@ export interface ConfirmResult {
   documentId: string;
   report: ValidationReport;
   paymentScheduleId: string;
-  dueDate: Date;
+  /** La fecha de pago decidida, o `null` si la factura quedó sin programar. */
+  dueDate: Date | null;
   forced: boolean;
 }
 
@@ -503,6 +518,17 @@ export async function confirmDocument(
   if (document.status === 'ANULADO') {
     throw new ConflictError('Este comprobante está anulado.');
   }
+
+  /*
+   * La agenda que ya tuviera, leída antes de escribir.
+   *
+   * Si este comprobante ya estaba agendado, una confirmación que no programa el
+   * pago **no borra** esa fecha ni esa forma. Guardar sin decidir es no tomar
+   * una decisión, no deshacer la que alguien ya tomó: convertir una factura
+   * agendada en pendiente de programación perdería la decisión de
+   * Administración sin que nadie lo haya pedido.
+   */
+  const agendaPrevia = document.paymentSchedule;
 
   /*
    * Un renglón sin clasificar no se aplica, y se comprueba **acá**.
@@ -554,21 +580,75 @@ export async function confirmDocument(
   const issueDate = parseArDate(input.issueDate);
   if (!issueDate) throw new ValidationError('La fecha de emisión no es válida.');
 
-  const dueDate = parseArDate(input.payment.dueDate);
-  if (!dueDate) throw new ValidationError('La fecha prevista de pago no es válida.');
   /*
-   * Nunca antes de la emisión, y se comprueba acá: antes de la transacción.
+   * Quién puede programar el pago, decidido acá y no en la pantalla.
    *
-   * Una factura puede cargarse tarde y quedar vencida —eso es legítimo y por
-   * eso el límite NO se mide contra hoy—, pero no puede vencer antes de
-   * existir. Fallar en este punto significa no escribir nada: ni comprobante
-   * validado, ni agenda, ni movimientos.
+   * El operador de sucursal revisa el comprobante y lo guarda. Decidir cuándo
+   * y con qué se paga es de Administración, y lo nombra el permiso
+   * `pagos.reprogramar` —el mismo que ya hacía falta para mover una fecha
+   * después—. Que el operador no pueda cambiarla mañana y sí fijarla hoy, en el
+   * acto de guardar, era la misma decisión tomada por dos reglas distintas.
    */
-  if (!vencimientoPosibleParaLaEmision(dueDate, issueDate)) {
-    throw new ValidationError(
-      `La fecha prevista de pago (${toISODate(dueDate)}) es anterior a la emisión del ` +
-        `comprobante (${toISODate(issueDate)}).`,
+  const puedeProgramarPagos = hasPermission(user, PERMISSIONS.PAGOS_REPROGRAMAR);
+
+  /*
+   * Si no puede programar, los campos de pago no se ignoran: se rechazan.
+   *
+   * Ignorarlos en silencio sería peor que aceptarlos. Quien los mandó —una
+   * pantalla vieja en caché, un script, alguien probando la API— se quedaría
+   * creyendo que la factura salió agendada para el 15, y la factura estaría sin
+   * programar. Un error explícito es lo único que no deja a nadie con una
+   * creencia falsa sobre la plata.
+   */
+  const trajoFecha = Boolean(input.payment?.dueDate);
+  const trajoForma = Boolean(input.payment?.paymentMethod);
+  const trajoNota = Boolean(input.payment?.notes);
+  const trajoPlazo = Boolean(input.payment?.term);
+  if (!puedeProgramarPagos && (trajoFecha || trajoForma || trajoNota || trajoPlazo)) {
+    throw new ForbiddenError(
+      'Tu usuario puede guardar la factura pero no programar su pago. Guardala sin fecha ni ' +
+        'forma de pago: queda pendiente de programación y Administración la agenda.',
     );
+  }
+
+  /*
+   * O se decide todo o no se decide nada. Media decisión no se guarda.
+   *
+   * Una agenda con fecha y sin forma de pago, o al revés, obliga a quien la
+   * mire después a adivinar si falta el dato o si alguien lo dejó así a
+   * propósito. Pendiente de programación es un estado legítimo; a medio
+   * programar no lo es.
+   */
+  if (trajoFecha !== trajoForma) {
+    throw new ValidationError(
+      trajoFecha
+        ? 'Elegiste una fecha de pago pero no la forma. Completá las dos, o guardá la factura ' +
+          'sin programar el pago.'
+        : 'Elegiste una forma de pago pero no la fecha. Completá las dos, o guardá la factura ' +
+          'sin programar el pago.',
+    );
+  }
+
+  const seProgramaElPago = puedeProgramarPagos && trajoFecha && trajoForma;
+
+  let dueDate: Date | null = null;
+  if (seProgramaElPago) {
+    dueDate = parseArDate(input.payment!.dueDate!);
+    if (!dueDate) throw new ValidationError('La fecha prevista de pago no es válida.');
+    /*
+     * Nunca antes de la emisión, y se comprueba acá: antes de la transacción.
+     *
+     * Una factura puede cargarse tarde y quedar vencida —eso es legítimo y por
+     * eso el límite NO se mide contra hoy—, pero no puede vencer antes de
+     * existir. Fallar en este punto significa no escribir nada: ni comprobante
+     * validado, ni agenda, ni movimientos.
+     */
+    if (!vencimientoPosibleParaLaEmision(dueDate, issueDate)) {
+      throw new ValidationError(
+        `La fecha prevista de pago (${toISODate(dueDate)}) es anterior a la emisión del ` +
+          `comprobante (${toISODate(issueDate)}).`,
+      );
+    }
   }
 
   /*
@@ -576,16 +656,21 @@ export async function confirmDocument(
    *
    * Acá había un `|| 'TRANSFERENCIA'` que convertía la falta de dato en un
    * dato: la factura quedaba agendada con una forma de pago que nadie eligió y
-   * nada en la pantalla decía que era un relleno.
+   * nada en la pantalla decía que era un relleno. Sigue sin haber una por
+   * omisión; lo que ahora se admite es no elegir ninguna, que es distinto de
+   * que el sistema elija por su cuenta.
    */
-  const formaElegida = (input.payment.paymentMethod ?? '').trim();
-  if (formaElegida === '') {
-    throw new ValidationError(
-      'Falta la forma de pago. Elegila antes de confirmar: no hay una por omisión.',
-    );
-  }
-  if (!(PAYMENT_METHODS as readonly string[]).includes(formaElegida)) {
-    throw new ValidationError(`«${formaElegida}» no es una forma de pago del sistema.`);
+  let formaElegida: string | null = null;
+  if (seProgramaElPago) {
+    formaElegida = (input.payment!.paymentMethod ?? '').trim();
+    if (formaElegida === '') {
+      throw new ValidationError(
+        'Falta la forma de pago. Elegila antes de confirmar: no hay una por omisión.',
+      );
+    }
+    if (!(PAYMENT_METHODS as readonly string[]).includes(formaElegida)) {
+      throw new ValidationError(`«${formaElegida}» no es una forma de pago del sistema.`);
+    }
   }
 
   const pointOfSale = input.pointOfSale.trim();
@@ -596,6 +681,26 @@ export async function confirmDocument(
 
   // --- Revalidación completa en el backend --------------------------------
   const conditions = await getSupplierConditions(supplier.id, issueDate);
+
+  /*
+   * El vencimiento del comprobante: un dato de la factura, no una decisión.
+   *
+   * Sale de la emisión más el plazo acordado con el proveedor, y es lo que
+   * contesta "¿esta factura está vencida?". Cuándo elegimos pagarla es otra
+   * pregunta y se guarda en la agenda.
+   *
+   * Hasta acá este campo se escribía con la fecha elegida al confirmar, así que
+   * una factura a 30 días que se decidía pagar a los 45 quedaba registrada como
+   * si venciera a los 45: el vencimiento real desaparecía y con él la única
+   * forma de ver que se estaba pagando tarde.
+   *
+   * Sin plazo configurado queda nulo. El comprobante no vence en ninguna fecha
+   * que el sistema pueda afirmar, y afirmar la de emisión —que es lo que hacía—
+   * es inventarse un acuerdo que no existe.
+   */
+  const vencimientoDelComprobante = conditions.term
+    ? computeDueDate(issueDate, conditions.term, { proximaFactura: conditions.proximaFactura })
+    : null;
 
   /*
    * Las percepciones discriminadas salen de lo que quedó guardado al leer el
@@ -867,12 +972,13 @@ export async function confirmDocument(
         checkReport: report as unknown as Prisma.InputJsonValue,
         // Copia de las condiciones vigentes al momento de la carga: si mañana
         // cambia el plazo del proveedor, esta factura conserva el suyo.
-        appliedTermType: input.payment.term?.termType ?? conditions.term?.termType ?? null,
-        appliedTermDays: input.payment.term?.days ?? conditions.term?.days ?? null,
-        appliedPaymentMethod: paymentMethod,
+        appliedTermType: input.payment?.term?.termType ?? conditions.term?.termType ?? null,
+        appliedTermDays: input.payment?.term?.days ?? conditions.term?.days ?? null,
+        appliedPaymentMethod: paymentMethod ?? conditions.term?.paymentMethod ?? null,
         appliedIvaRate: conditions.tax?.ivaRate ?? null,
         appliedIibbRate: conditions.tax?.iibbRate ?? null,
-        appliedDueDate: dueDate,
+        // El vencimiento del comprobante, no la fecha que alguien eligió para pagarlo.
+        appliedDueDate: vencimientoDelComprobante,
         validatedById: user.id,
         validatedAt: new Date(),
         voidReason: forced ? input.override!.reason.trim() : null,
@@ -1020,7 +1126,15 @@ export async function confirmDocument(
       });
     }
 
-    // Agenda de pago. Vencer y pagar son eventos distintos: acá sólo se agenda.
+    /*
+     * Agenda de pago. Vencer y pagar son eventos distintos: acá sólo se agenda.
+     *
+     * La fila se crea siempre, también cuando nadie decidió todavía cuándo
+     * pagar: con `dueDate` nulo y estado PENDIENTE_DE_PROGRAMACION. Es lo que
+     * hace que la factura del operador aparezca en Pagos en vez de quedar
+     * esperando que alguien se acuerde de buscarla entre los comprobantes. Una
+     * deuda que existe y no figura en la agenda es una deuda que se paga tarde.
+     */
     const status = computePaymentStatus({ dueDate, plannedAmount: total, paidAmount: 0 });
     /*
      * Con "factura contra factura" la fecha queda marcada como provisoria.
@@ -1031,27 +1145,48 @@ export async function confirmDocument(
      * factura siguiente se confirma contra su fecha real y deja de ser
      * provisoria.
      */
-    const provisoria = conditions.term ? esFechaProvisoria(conditions.term) : false;
+    const provisoria = dueDate && conditions.term ? esFechaProvisoria(conditions.term) : false;
+
+    /*
+     * Lo que se decidió ahora, o lo que ya estaba decidido. Nunca el borrado.
+     *
+     * Si esta confirmación programa el pago, manda ella. Si no, y había una
+     * agenda previa con fecha, se conserva íntegra: fecha, forma, marca de
+     * provisoria y observaciones. Recalcular el estado contra esa fecha
+     * conservada es lo que mantiene coherente el historial.
+     */
+    const conservaLaAgendaPrevia = !seProgramaElPago && Boolean(agendaPrevia?.dueDate);
+    const agenda = conservaLaAgendaPrevia
+      ? {
+          dueDate: agendaPrevia!.dueDate,
+          dueDateProvisional: agendaPrevia!.dueDateProvisional,
+          plannedPaymentMethod: agendaPrevia!.plannedPaymentMethod,
+          notes: agendaPrevia!.notes,
+          status: computePaymentStatus({
+            dueDate: agendaPrevia!.dueDate,
+            plannedAmount: total,
+            paidAmount: agendaPrevia!.paidAmount.toString(),
+          }),
+        }
+      : {
+          dueDate,
+          dueDateProvisional: provisoria,
+          plannedPaymentMethod: paymentMethod,
+          notes: input.payment?.notes ?? null,
+          status,
+        };
 
     const schedule = await tx.paymentSchedule.upsert({
       where: { documentId: document.id },
       update: {
-        dueDate,
-        dueDateProvisional: provisoria,
+        ...agenda,
         plannedAmount: total.toString(),
-        plannedPaymentMethod: paymentMethod,
-        status,
-        notes: input.payment.notes ?? null,
       },
       create: {
         documentId: document.id,
-        dueDate,
-        dueDateProvisional: provisoria,
+        ...agenda,
         plannedAmount: total.toString(),
-        plannedPaymentMethod: paymentMethod,
         paidAmount: '0',
-        status,
-        notes: input.payment.notes ?? null,
       },
     });
 
@@ -1070,7 +1205,7 @@ export async function confirmDocument(
      */
     await verificarDerivados(tx, document.id, costed.length, toDecimal(report.computed.totalCost));
 
-    return { scheduleId: schedule.id };
+    return { scheduleId: schedule.id, dueDate: schedule.dueDate };
   });
 
   /*
@@ -1164,7 +1299,20 @@ export async function confirmDocument(
       total: total.toString(),
       renglones: costed.length,
       estado: report.state,
-      vencimiento: dueDate.toISOString().slice(0, 10),
+      /*
+       * Las dos fechas, por su nombre, en el asiento.
+       *
+       * `vencimiento` es del comprobante y sale del plazo del proveedor;
+       * `fechaDePago` es la que se decidió, y puede no haberse decidido. Antes
+       * había un solo campo llamado «vencimiento» que guardaba la segunda, así
+       * que la auditoría de una factura pagada tarde decía que vencía el día en
+       * que se eligió pagarla.
+       */
+      vencimiento: vencimientoDelComprobante
+        ? vencimientoDelComprobante.toISOString().slice(0, 10)
+        : null,
+      fechaDePago: result.dueDate ? result.dueDate.toISOString().slice(0, 10) : null,
+      pagoProgramado: result.dueDate ? 'sí' : 'no: pendiente de programación',
       /*
        * Las advertencias quedan escritas en el asiento, no sólo en el informe.
        *
@@ -1208,7 +1356,8 @@ export async function confirmDocument(
     documentId: document.id,
     report,
     paymentScheduleId: result.scheduleId,
-    dueDate,
+    // La de la agenda, que puede ser la que ya estaba decidida y se conservó.
+    dueDate: result.dueDate,
     forced,
   };
 }
@@ -1617,16 +1766,26 @@ export async function getDocumentForReview(user: AuthUser, documentId: string) {
   return document;
 }
 
-/** Fecha prevista de pago sugerida para un proveedor y una fecha de emisión. */
+/**
+ * Fecha de pago sugerida para un proveedor y una fecha de emisión.
+ *
+ * Devuelve `null` cuando no hay nada que sugerir, y eso pasa en dos casos: el
+ * proveedor no tiene plazo configurado, o lo tiene pero no alcanza para dar una
+ * fecha ("factura contra factura" sin próxima visita cargada, o fecha manual).
+ *
+ * Antes devolvía la fecha de emisión en los dos casos. Era el peor relleno
+ * posible: proponía pagar el día en que se emitió la factura —casi siempre
+ * antes de recibirla— y lo hacía con la misma cara con que presenta una fecha
+ * que sale de un acuerdo, así que nada en la pantalla permitía distinguirlas.
+ */
 export async function suggestDueDate(supplierId: string, issueDateISO: string) {
   const issueDate = dateOnlyFromISO(issueDateISO);
   const conditions = await getSupplierConditions(supplierId, issueDate);
-  if (!conditions.term) return { dueDate: toDateOnly(issueDate), term: null, conditions };
+  if (!conditions.term) return { dueDate: null, term: null, conditions };
   return {
-    dueDate:
-      computeDueDate(issueDate, conditions.term, {
-        proximaFactura: conditions.proximaFactura,
-      }) ?? toDateOnly(issueDate),
+    dueDate: computeDueDate(issueDate, conditions.term, {
+      proximaFactura: conditions.proximaFactura,
+    }),
     term: conditions.term,
     conditions,
   };
@@ -1748,6 +1907,22 @@ export async function acceptReadDocument(
     : null;
 
   /*
+   * Y un tercer camino, que es el de quien no decide pagos.
+   *
+   * El operador de sucursal puede aplicar la compra —revisó el comprobante,
+   * sabe que cierra— y no puede programar su pago. Mandar una decisión sin ese
+   * permiso se rechaza, igual que en `confirmDocument` y por lo mismo: este
+   * servicio también se llama directo.
+   */
+  const puedeProgramarPagos = hasPermission(user, PERMISSIONS.PAGOS_REPROGRAMAR);
+  if (!puedeProgramarPagos && decision) {
+    throw new ForbiddenError(
+      'Tu usuario puede aplicar la compra pero no decidir cuándo ni cómo se paga. Aplicala sin ' +
+        'esa decisión: la factura queda pendiente de programación.',
+    );
+  }
+
+  /*
    * «Factura contra factura» sin saber cuándo llega la próxima: caso modelado.
    *
    * No es un relleno. El proveedor TIENE condición acordada —se le paga cuando
@@ -1792,12 +1967,17 @@ export async function acceptReadDocument(
       : resuelto.pago.comoSeCalculo;
   }
 
-  if (!dueDate || !paymentMethod) {
-    throw new ValidationError(
-      'Este proveedor no tiene condición de pago configurada, así que hay que elegir la forma ' +
-        'de pago y el vencimiento antes de aplicar la compra. No hay ninguno por omisión.',
-    );
-  }
+  /*
+   * Sin fecha ni forma, la compra se aplica igual y el pago queda sin programar.
+   *
+   * Acá se frenaba: un proveedor sin condición configurada dejaba el
+   * comprobante en un callejón —no se podía aplicar hasta elegir una fecha— y
+   * el apuro por salir de ahí es justamente lo que hace que alguien ponga
+   * cualquier fecha. La factura es deuda desde que se recibe, así que se
+   * registra; lo que falta es una decisión, y la decisión figura como faltante
+   * en Pagos en vez de resolverse con un relleno.
+   */
+  const programaElPago = puedeProgramarPagos && Boolean(dueDate) && Boolean(paymentMethod);
 
   return confirmDocument(user, {
     documentId,
@@ -1855,11 +2035,13 @@ export async function acceptReadDocument(
       productId: item.productId,
       matchMethod: item.matchMethod,
     })),
-    payment: {
-      dueDate: toISODate(dueDate),
-      paymentMethod,
-      term: plazoAplicado,
-      notes: notaDelPago,
-    },
+    payment: programaElPago
+      ? {
+          dueDate: toISODate(dueDate!),
+          paymentMethod: paymentMethod!,
+          term: plazoAplicado,
+          notes: notaDelPago,
+        }
+      : undefined,
   });
 }

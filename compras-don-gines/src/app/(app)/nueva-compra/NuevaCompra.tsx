@@ -51,6 +51,8 @@ interface Props {
   productos: OpcionProducto[];
   hoy: string;
   puedeForzar: boolean;
+  /** Permiso para fijar la fecha y la forma de pago al guardar. */
+  puedeProgramarPagos: boolean;
   maximoIntentos: number;
   /** Un comprobante ya guardado que hay que reabrir para completarlo a mano. */
   comprobanteId?: string | null;
@@ -63,6 +65,7 @@ export function NuevaCompra({
   productos,
   hoy,
   puedeForzar,
+  puedeProgramarPagos,
   maximoIntentos,
   comprobanteId = null,
 }: Props) {
@@ -436,6 +439,7 @@ export function NuevaCompra({
         productos={productos}
         hoy={hoy}
         puedeForzar={puedeForzar}
+        puedeProgramarPagos={puedeProgramarPagos}
         paso={paso}
         onPaso={setPaso}
         onVolver={volverAlPaso1}

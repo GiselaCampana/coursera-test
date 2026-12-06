@@ -360,9 +360,36 @@ export default async function PaginaComprobante({ params, searchParams }: Props)
               <dt>Importe</dt>
               <dd>{formatARS(documento.paymentSchedule.plannedAmount.toString())}</dd>
             </div>
+            {/*
+              * Las dos fechas, separadas y con su nombre.
+              *
+              * El vencimiento es del comprobante: sale del plazo del proveedor
+              * y es lo que contesta si la factura está vencida. La fecha de
+              * pago es nuestra decisión y puede ser otra, o no existir todavía.
+              * Mostrarlas en un solo renglón llamado «fecha prevista» hacía
+              * imposible ver que una factura a 30 días se estaba pagando a 45.
+              */}
             <div className="dato">
-              <dt>Fecha prevista</dt>
-              <dd>{formatDateAr(documento.paymentSchedule.dueDate)}</dd>
+              <dt>Vencimiento del comprobante</dt>
+              <dd>
+                {documento.appliedDueDate ? (
+                  formatDateAr(documento.appliedDueDate)
+                ) : (
+                  <span className="medio">
+                    Sin definir: el proveedor no tiene plazo configurado
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div className="dato">
+              <dt>Fecha de pago decidida</dt>
+              <dd>
+                {documento.paymentSchedule.dueDate ? (
+                  formatDateAr(documento.paymentSchedule.dueDate)
+                ) : (
+                  <span className="medio">Sin definir: pendiente de programación</span>
+                )}
+              </dd>
             </div>
             <div className="dato">
               <dt>Plazo aplicado</dt>
@@ -378,8 +405,12 @@ export default async function PaginaComprobante({ params, searchParams }: Props)
             <div className="dato">
               <dt>Forma de pago prevista</dt>
               <dd>
-                {PAYMENT_METHOD_LABEL[documento.paymentSchedule.plannedPaymentMethod] ??
-                  documento.paymentSchedule.plannedPaymentMethod}
+                {documento.paymentSchedule.plannedPaymentMethod ? (
+                  (PAYMENT_METHOD_LABEL[documento.paymentSchedule.plannedPaymentMethod] ??
+                  documento.paymentSchedule.plannedPaymentMethod)
+                ) : (
+                  <span className="medio">Sin definir: pendiente de programación</span>
+                )}
               </dd>
             </div>
             <div className="dato">

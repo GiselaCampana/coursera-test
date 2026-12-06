@@ -59,6 +59,15 @@ export async function reprogramarPago(
       scheduleId,
       String(formData.get('nuevaFecha') ?? ''),
       String(formData.get('motivo') ?? ''),
+      /*
+       * La forma de pago viaja sólo si el formulario la ofreció.
+       *
+       * La ofrece cuando el comprobante todavía no tiene ninguna: es el caso de
+       * la factura que se guardó sin programar. Cuando ya la tiene, no se manda
+       * nada y el servicio conserva la que había, que es lo que hace que
+       * cambiar una fecha no cambie en silencio con qué se paga.
+       */
+      String(formData.get('formaDePagoPrevista') ?? '') || null,
     );
     revalidatePath('/pagos');
     return { ok: true, scheduleId };
