@@ -1,0 +1,4298 @@
+{
+  "nombre": "Contrato común de eventos Don Ginés",
+  "version": 1,
+  "transporte": {
+    "endpoint": "POST /api/v1/integraciones/eventos",
+    "cuerpo": "{ \"sobre\": <Sobre>, \"firma\": \"<hex>\" }",
+    "firma": "HMAC-SHA256 en hexadecimal sobre el JSON canónico del sobre (claves ordenadas, sin espacios, sin claves undefined), con un secreto distinto por sistema de origen (mínimo 32 caracteres).",
+    "idempotencia": "sobre.clave es única y estable por hecho económico: reenviar la misma clave con el mismo contenido devuelve el resultado original; con otro contenido se rechaza (422, estado RECHAZADO): la corrección va en un evento nuevo con otra clave.",
+    "reintentos": "El emisor guarda el sobre en una bandeja de salida persistente en la misma transacción que la operación y reintenta con espera creciente hasta recibir 2xx. 503 (REINTENTAR) y errores de red se reintentan; 400, 401 y 422 son rechazos definitivos que quedan para revisión humana en el origen.",
+    "versionado": "contrato + version. Un cambio incompatible sube la versión; el receptor acepta las versiones declaradas en el catálogo.",
+    "ambiente": "sobre.ambiente tiene que coincidir con el del receptor; sintetico=true en desarrollo, pruebas y homologación."
+  },
+  "sobre": {
+    "$id": "urn:don-gines:contrato-eventos:sobre:v1",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "contrato": {
+        "type": "string"
+      },
+      "version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+      },
+      "ambiente": {
+        "type": "string"
+      },
+      "sintetico": {
+        "type": "boolean"
+      },
+      "clave": {
+        "type": "string",
+        "minLength": 1
+      },
+      "tipo": {
+        "type": "string",
+        "minLength": 1
+      },
+      "emitidoEn": {
+        "type": "string"
+      },
+      "metadatos": {
+        "type": "object",
+        "properties": {
+          "sistemaOrigen": {
+            "type": "string",
+            "enum": [
+              "COMPRAS",
+              "STOCK",
+              "VENTAS",
+              "TESORERIA"
+            ]
+          },
+          "operacion": {
+            "type": "object",
+            "properties": {
+              "tipo": {
+                "type": "string",
+                "minLength": 1
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "tipo",
+              "id"
+            ]
+          },
+          "comprobante": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "tipo": {
+                    "type": "string"
+                  },
+                  "numero": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "tipo",
+                  "numero",
+                  "id"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sucursal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entidadCuit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unidadNegocio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "puntoVenta": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fechaEconomica": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "fechaRegistro": {
+            "type": "string"
+          },
+          "dependeDe": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "sistemaOrigen",
+          "operacion",
+          "comprobante",
+          "sucursal",
+          "entidadCuit",
+          "fechaEconomica",
+          "fechaRegistro"
+        ]
+      },
+      "contenido": {}
+    },
+    "required": [
+      "contrato",
+      "version",
+      "ambiente",
+      "sintetico",
+      "clave",
+      "tipo",
+      "emitidoEn",
+      "metadatos",
+      "contenido"
+    ]
+  },
+  "eventos": [
+    {
+      "sistema": "COMPRAS",
+      "tipo": "FACTURA_PROVEEDOR",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Compras guarda Document FACTURA VALIDADO; no publica eventos (P-C7).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "branchStockKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supplierId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docType": {
+            "type": "string",
+            "enum": [
+              "FACTURA",
+              "REMITO",
+              "NOTA_CREDITO"
+            ]
+          },
+          "letter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "creditReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BONIFICACION",
+                  "DIFERENCIA_PRECIO",
+                  "DESCUENTO_COMERCIAL",
+                  "CORRECCION_FISCAL",
+                  "DEVOLUCION_PERCEPCION",
+                  "DEVOLUCION_MERCADERIA",
+                  "OTRO"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relatedDocumentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fullNumber": {
+            "type": "string"
+          },
+          "issueDate": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "BORRADOR",
+              "PROCESANDO",
+              "REQUIERE_REVISION",
+              "VALIDADO",
+              "RECHAZADO",
+              "ANULADO"
+            ]
+          },
+          "total": {
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "lineNumber": {
+                  "type": "number"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "enum": [
+                    "KG",
+                    "UNIT"
+                  ]
+                },
+                "unitNetPrice": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "discountAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "netAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "ivaRate": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "ivaAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "perceptionAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unitCost": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "productId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expenseKind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "EMBALAJE",
+                        "FLETE",
+                        "OTRO"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stockReturn": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "lineNumber",
+                "description",
+                "quantity",
+                "unit",
+                "unitNetPrice",
+                "netAmount",
+                "ivaRate",
+                "ivaAmount",
+                "productId",
+                "expenseKind"
+              ]
+            }
+          },
+          "taxLines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "IVA",
+                    "PERCEPCION"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "rate": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "amount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "label",
+                "rate",
+                "base",
+                "amount"
+              ]
+            }
+          },
+          "paymentSchedule": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "plannedAmount": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "paidAmount": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "CONFIRMACION",
+                            "CANCELACION",
+                            "REPROGRAMACION"
+                          ]
+                        },
+                        "amount": {
+                          "type": [
+                            "string",
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "effectiveDate": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paymentMethod": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "kind",
+                        "amount",
+                        "effectiveDate",
+                        "paymentMethod",
+                        "reference"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "plannedAmount",
+                  "paidAmount",
+                  "events"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "buyerCuit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "branchStockKey",
+          "supplierId",
+          "docType",
+          "letter",
+          "creditReason",
+          "relatedDocumentId",
+          "fullNumber",
+          "issueDate",
+          "status",
+          "total",
+          "items",
+          "taxLines",
+          "paymentSchedule"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "REMITO",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Document REMITO; con la corrección 49e1dba ya no agenda pago.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "branchStockKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supplierId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docType": {
+            "type": "string",
+            "enum": [
+              "FACTURA",
+              "REMITO",
+              "NOTA_CREDITO"
+            ]
+          },
+          "letter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "creditReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BONIFICACION",
+                  "DIFERENCIA_PRECIO",
+                  "DESCUENTO_COMERCIAL",
+                  "CORRECCION_FISCAL",
+                  "DEVOLUCION_PERCEPCION",
+                  "DEVOLUCION_MERCADERIA",
+                  "OTRO"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relatedDocumentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fullNumber": {
+            "type": "string"
+          },
+          "issueDate": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "BORRADOR",
+              "PROCESANDO",
+              "REQUIERE_REVISION",
+              "VALIDADO",
+              "RECHAZADO",
+              "ANULADO"
+            ]
+          },
+          "total": {
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "lineNumber": {
+                  "type": "number"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "enum": [
+                    "KG",
+                    "UNIT"
+                  ]
+                },
+                "unitNetPrice": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "discountAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "netAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "ivaRate": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "ivaAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "perceptionAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unitCost": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "productId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expenseKind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "EMBALAJE",
+                        "FLETE",
+                        "OTRO"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stockReturn": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "lineNumber",
+                "description",
+                "quantity",
+                "unit",
+                "unitNetPrice",
+                "netAmount",
+                "ivaRate",
+                "ivaAmount",
+                "productId",
+                "expenseKind"
+              ]
+            }
+          },
+          "taxLines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "IVA",
+                    "PERCEPCION"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "rate": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "amount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "label",
+                "rate",
+                "base",
+                "amount"
+              ]
+            }
+          },
+          "paymentSchedule": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "plannedAmount": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "paidAmount": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "CONFIRMACION",
+                            "CANCELACION",
+                            "REPROGRAMACION"
+                          ]
+                        },
+                        "amount": {
+                          "type": [
+                            "string",
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "effectiveDate": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paymentMethod": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "kind",
+                        "amount",
+                        "effectiveDate",
+                        "paymentMethod",
+                        "reference"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "plannedAmount",
+                  "paidAmount",
+                  "events"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "buyerCuit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "branchStockKey",
+          "supplierId",
+          "docType",
+          "letter",
+          "creditReason",
+          "relatedDocumentId",
+          "fullNumber",
+          "issueDate",
+          "status",
+          "total",
+          "items",
+          "taxLines",
+          "paymentSchedule"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "NOTA_CREDITO_PROVEEDOR",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Document NOTA_CREDITO con creditReason y stockReturn por renglón.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "branchStockKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supplierId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docType": {
+            "type": "string",
+            "enum": [
+              "FACTURA",
+              "REMITO",
+              "NOTA_CREDITO"
+            ]
+          },
+          "letter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "creditReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BONIFICACION",
+                  "DIFERENCIA_PRECIO",
+                  "DESCUENTO_COMERCIAL",
+                  "CORRECCION_FISCAL",
+                  "DEVOLUCION_PERCEPCION",
+                  "DEVOLUCION_MERCADERIA",
+                  "OTRO"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relatedDocumentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fullNumber": {
+            "type": "string"
+          },
+          "issueDate": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "BORRADOR",
+              "PROCESANDO",
+              "REQUIERE_REVISION",
+              "VALIDADO",
+              "RECHAZADO",
+              "ANULADO"
+            ]
+          },
+          "total": {
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "lineNumber": {
+                  "type": "number"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "enum": [
+                    "KG",
+                    "UNIT"
+                  ]
+                },
+                "unitNetPrice": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "discountAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "netAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "ivaRate": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "ivaAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "perceptionAmount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unitCost": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "productId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expenseKind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "EMBALAJE",
+                        "FLETE",
+                        "OTRO"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stockReturn": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "lineNumber",
+                "description",
+                "quantity",
+                "unit",
+                "unitNetPrice",
+                "netAmount",
+                "ivaRate",
+                "ivaAmount",
+                "productId",
+                "expenseKind"
+              ]
+            }
+          },
+          "taxLines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "IVA",
+                    "PERCEPCION"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "rate": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "amount": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "label",
+                "rate",
+                "base",
+                "amount"
+              ]
+            }
+          },
+          "paymentSchedule": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "plannedAmount": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "paidAmount": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "CONFIRMACION",
+                            "CANCELACION",
+                            "REPROGRAMACION"
+                          ]
+                        },
+                        "amount": {
+                          "type": [
+                            "string",
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "effectiveDate": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paymentMethod": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "kind",
+                        "amount",
+                        "effectiveDate",
+                        "paymentMethod",
+                        "reference"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "plannedAmount",
+                  "paidAmount",
+                  "events"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "buyerCuit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "branchStockKey",
+          "supplierId",
+          "docType",
+          "letter",
+          "creditReason",
+          "relatedDocumentId",
+          "fullNumber",
+          "issueDate",
+          "status",
+          "total",
+          "items",
+          "taxLines",
+          "paymentSchedule"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "NOTA_DEBITO_PROVEEDOR",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "No existe en Compras: DocType no tiene NOTA_DEBITO.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "letra": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C",
+              "M"
+            ]
+          },
+          "numero": {
+            "type": "string"
+          },
+          "proveedorId": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "facturaId": {
+            "type": "string"
+          },
+          "conceptos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "detalle": {
+                  "type": "string"
+                },
+                "categoria": {
+                  "type": "string"
+                },
+                "neto": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "alicuotaIva": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "detalle",
+                "neto",
+                "alicuotaIva"
+              ]
+            }
+          },
+          "total": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          }
+        },
+        "required": [
+          "id",
+          "letra",
+          "numero",
+          "proveedorId",
+          "fecha",
+          "sucursal",
+          "conceptos",
+          "total"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "PAGO_PROVEEDOR",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "PaymentEvent existe (importe, fecha, medio, referencia); faltan sucursal, cuenta, retenciones y multi-factura (P-C4).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "numero": {
+            "type": "string"
+          },
+          "proveedorId": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "medios": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "forma": {
+                  "type": "string",
+                  "enum": [
+                    "EFECTIVO",
+                    "EFECTIVO_CAJA_SUCURSAL",
+                    "TRANSFERENCIA",
+                    "CHEQUE"
+                  ]
+                },
+                "medio": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "forma",
+                "medio",
+                "importe"
+              ]
+            }
+          },
+          "retenciones": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "impuesto": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "impuesto",
+                "importe"
+              ]
+            }
+          },
+          "aplicaciones": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "comprobanteId": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "comprobanteId",
+                "importe"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "numero",
+          "proveedorId",
+          "fecha",
+          "sucursal",
+          "medios"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "APLICACION_ANTICIPO",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "No hay anticipos en Compras.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "proveedorId": {
+            "type": "string"
+          },
+          "facturaId": {
+            "type": "string"
+          },
+          "pagoId": {
+            "type": "string"
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "proveedorId",
+          "facturaId",
+          "fecha",
+          "sucursal"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "SALDO_PROVEEDOR",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "saldoDeProveedor() existe como cálculo: sirve para conciliar.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "proveedorId": {
+            "type": "string"
+          },
+          "fechaCorte": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "saldo": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "comprobantes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "saldo": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "id",
+                "saldo"
+              ]
+            }
+          }
+        },
+        "required": [
+          "proveedorId",
+          "fechaCorte",
+          "saldo",
+          "comprobantes"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "COMPROBANTE_ANULADO",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Document.status ANULADO con voidReason existe; no se publica.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "documentoId": {
+            "type": "string"
+          },
+          "motivo": {
+            "type": "string",
+            "minLength": 3
+          }
+        },
+        "required": [
+          "documentoId",
+          "motivo"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "APERTURA_INVENTARIO",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Apertura confirmada con cantidades; sin valor.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "tipo": {
+            "type": "string",
+            "enum": [
+              "MERMA",
+              "AJUSTE_RECUENTO",
+              "APERTURA"
+            ]
+          },
+          "renglones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "productoId": {
+                  "type": "string"
+                },
+                "descripcion": {
+                  "type": "string"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "categoria": {
+                  "type": "string"
+                },
+                "rubro": {
+                  "type": "string"
+                },
+                "valor": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "productoId",
+                "descripcion",
+                "cantidad"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "sucursal",
+          "tipo",
+          "renglones"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "RECEPCION_APLICADA",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "StockReceipt + StockLedger PURCHASE_IN con documentItemId.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "branchStockKey": {
+            "type": "string"
+          },
+          "receivedAt": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "APLICADA",
+              "INCLUIDA_EN_APERTURA",
+              "EXCLUIDA"
+            ]
+          },
+          "movimientos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "productId": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "type": {
+                  "type": "string"
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "IN",
+                    "OUT"
+                  ]
+                },
+                "documentItemId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "productId",
+                "quantity",
+                "type",
+                "direction",
+                "documentItemId"
+              ]
+            }
+          },
+          "vinculos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "remitoItemId": {
+                  "type": "string"
+                },
+                "facturaItemId": {
+                  "type": "string"
+                },
+                "cantidad": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "remitoItemId",
+                "facturaItemId",
+                "cantidad"
+              ]
+            }
+          }
+        },
+        "required": [
+          "operationId",
+          "documentId",
+          "branchStockKey",
+          "receivedAt",
+          "resolution",
+          "movimientos"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "VINCULO_REMITO_FACTURA",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "stock_delivery_link (rama stock-erp-correcciones-recepcion, 49e1dba: empujada, no integrada ni desplegada).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "remitoDocId": {
+            "type": "string"
+          },
+          "facturaDocId": {
+            "type": "string"
+          },
+          "remitoItemId": {
+            "type": "string"
+          },
+          "facturaItemId": {
+            "type": "string"
+          },
+          "cantidad": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          }
+        },
+        "required": [
+          "remitoDocId",
+          "facturaDocId",
+          "remitoItemId",
+          "facturaItemId",
+          "cantidad"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "DEVOLUCION_PROVEEDOR",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "stock_supplier_return (rama stock-erp-correcciones-recepcion, 49e1dba: empujada, no integrada ni desplegada).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "creditNoteId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "branchStockKey": {
+            "type": "string"
+          },
+          "returnedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "creditNoteId",
+          "operationId",
+          "branchStockKey",
+          "returnedAt"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "MERMA",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "StockWaste (fase 7), sin valor.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "tipo": {
+            "type": "string",
+            "enum": [
+              "MERMA",
+              "AJUSTE_RECUENTO",
+              "APERTURA"
+            ]
+          },
+          "renglones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "productoId": {
+                  "type": "string"
+                },
+                "descripcion": {
+                  "type": "string"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "categoria": {
+                  "type": "string"
+                },
+                "rubro": {
+                  "type": "string"
+                },
+                "valor": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "productoId",
+                "descripcion",
+                "cantidad"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "sucursal",
+          "tipo",
+          "renglones"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "AJUSTE_RECUENTO",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "StockCountLine ajustada (fase 7), sin valor.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "tipo": {
+            "type": "string",
+            "enum": [
+              "MERMA",
+              "AJUSTE_RECUENTO",
+              "APERTURA"
+            ]
+          },
+          "renglones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "productoId": {
+                  "type": "string"
+                },
+                "descripcion": {
+                  "type": "string"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "categoria": {
+                  "type": "string"
+                },
+                "rubro": {
+                  "type": "string"
+                },
+                "valor": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "productoId",
+                "descripcion",
+                "cantidad"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "sucursal",
+          "tipo",
+          "renglones"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "TRASLADO_RECIBIDO",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "StockTransfer RECIBIDO (fases 6-7), sin valor.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "origen": {
+            "type": "string"
+          },
+          "destino": {
+            "type": "string"
+          },
+          "renglones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "productoId": {
+                  "type": "string"
+                },
+                "descripcion": {
+                  "type": "string"
+                },
+                "despachada": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "recibida": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "productoId",
+                "descripcion",
+                "despachada",
+                "recibida"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "origen",
+          "destino",
+          "renglones"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "SALIDA_VENTA",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "SALE_OUT en la rama homologacion-ocr-stock (08e525d, local de la sesión de Compras) desde SalesMovement de Compras.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "saleId": {
+            "type": "string"
+          },
+          "lineId": {
+            "type": "string"
+          },
+          "productoId": {
+            "type": "string"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "cantidad": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "costo": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "saleId",
+          "lineId",
+          "productoId",
+          "sucursal",
+          "cantidad",
+          "costo"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "VALUACION_PERIODO",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "No existe: el libro de Stock ERP no tiene importes (P-S4).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "periodo": {
+            "type": "string"
+          },
+          "metodo": {
+            "type": "string"
+          },
+          "existencias": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "productoId": {
+                  "type": "string"
+                },
+                "sucursal": {
+                  "type": "string"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "valor": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "productoId",
+                "sucursal",
+                "cantidad",
+                "valor"
+              ]
+            }
+          }
+        },
+        "required": [
+          "periodo",
+          "metodo",
+          "existencias"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "VENTA_CONFIRMADA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Datos completos en ventas/renglones/pagos/comprobantes; no se publica (P-V1).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "sale_id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "branch_code": {
+            "type": "string"
+          },
+          "issuer_cuit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "business_unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fiscal_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "NO_INICIADO",
+                  "NO_FISCAL",
+                  "PENDIENTE_VALIDACION_FISCAL",
+                  "COBRADA_PENDIENTE_FISCAL",
+                  "AUTORIZADA",
+                  "AUTORIZADA_CON_OBSERVACIONES",
+                  "RECHAZADA",
+                  "PENDIENTE_DE_CORRECCION",
+                  "CONTINGENCIA"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "register_code": {
+            "type": "string"
+          },
+          "confirmed_at": {
+            "type": "string"
+          },
+          "voucher": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "FACTURA_A",
+                  "FACTURA_B",
+                  "TICKET"
+                ]
+              },
+              "voucher_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "number": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "point_of_sale": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "voucher_id",
+              "number"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "line_id": {
+                  "type": "string"
+                },
+                "product_id": {
+                  "type": "string"
+                },
+                "plu": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string",
+                  "pattern": "^\\d+\\.\\d{3}$"
+                },
+                "total": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "net": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "vat_rate": {
+                  "type": "string"
+                },
+                "cost_total": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stock_out_key": {
+                  "type": "string"
+                },
+                "rubro": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "line_id",
+                "product_id",
+                "plu",
+                "description",
+                "quantity",
+                "total",
+                "net",
+                "vat_rate",
+                "cost_total",
+                "stock_out_key"
+              ]
+            }
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payment_id": {
+                  "type": "string"
+                },
+                "medium": {
+                  "type": "string"
+                },
+                "medium_type": {
+                  "type": "string",
+                  "enum": [
+                    "EFECTIVO",
+                    "TERMINAL",
+                    "TRANSFERENCIA",
+                    "CUENTA_CORRIENTE",
+                    "VALE",
+                    "PLATAFORMA_DIGITAL",
+                    "PLATAFORMA_EFECTIVO",
+                    "SENA"
+                  ]
+                },
+                "platform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "amount": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "account_document_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "customer_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "account_holder_type": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "CLIENTE",
+                        "EMPLEADO"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "payment_id",
+                "medium",
+                "medium_type",
+                "platform",
+                "amount",
+                "account_document_id"
+              ]
+            }
+          },
+          "synthetic": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "sale_id",
+          "number",
+          "branch_code",
+          "register_code",
+          "confirmed_at",
+          "voucher",
+          "lines",
+          "payments",
+          "synthetic"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "DEVOLUCION_VENTA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "EXISTE_PARCIAL",
+      "nota": "FIN_DEVOLUCION existe sin neto, IVA ni comprobante.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ventaId": {
+            "type": "string"
+          },
+          "numero": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "comprobante": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "numero": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "numero"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "renglones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "lineId": {
+                  "type": "string"
+                },
+                "productoId": {
+                  "type": "string"
+                },
+                "descripcion": {
+                  "type": "string"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "total": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "neto": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "alicuota": {
+                  "type": "string"
+                },
+                "destino": {
+                  "type": "string",
+                  "enum": [
+                    "VENDIBLE",
+                    "MERMA",
+                    "REVISION"
+                  ]
+                },
+                "rubro": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "lineId",
+                "productoId",
+                "descripcion",
+                "cantidad",
+                "total",
+                "neto",
+                "alicuota",
+                "destino"
+              ]
+            }
+          },
+          "reintegros": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "forma": {
+                  "type": "string",
+                  "enum": [
+                    "EFECTIVO",
+                    "VALE",
+                    "MEDIO_ORIGINAL",
+                    "CUENTA_CORRIENTE"
+                  ]
+                },
+                "medio": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "valeId": {
+                  "type": "string"
+                },
+                "tercero": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "forma",
+                "importe"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "ventaId",
+          "numero",
+          "fecha",
+          "sucursal",
+          "renglones",
+          "reintegros"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "COBRO_CUENTA_CORRIENTE",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "EXISTE",
+      "nota": "FIN_COBRO_CUENTA_CORRIENTE (cuenta-corriente.ts:1344; la reasignación, con reassigned_from_payment_id, en cuentas-corrientes.ts:915; produccion-habilitacion 52373dc).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "payment_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "branch_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "medium": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "cash_destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_date": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "reassigned_from_payment_id": {
+            "type": "string"
+          },
+          "medium_type": {
+            "type": "string",
+            "enum": [
+              "EFECTIVO",
+              "TRANSFERENCIA",
+              "TERMINAL"
+            ]
+          },
+          "account_holder_type": {
+            "type": "string",
+            "enum": [
+              "CLIENTE",
+              "EMPLEADO"
+            ]
+          }
+        },
+        "required": [
+          "payment_id",
+          "customer_id",
+          "branch_code",
+          "medium",
+          "amount",
+          "cash_destination",
+          "payment_date",
+          "occurred_at",
+          "idempotency_key"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "REVERSION_COBRO_CUENTA_CORRIENTE",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "EXISTE",
+      "nota": "FIN_REVERSION_COBRO_CUENTA_CORRIENTE (cuentas-corrientes.ts:741, 52373dc): devolución, reasignación o error de registro. No trae sucursal ni caja del egreso, motivo ni quién la registró.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "reversal_id": {
+            "type": "string"
+          },
+          "payment_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "reversal_type": {
+            "type": "string",
+            "enum": [
+              "DEVOLUCION",
+              "REASIGNACION",
+              "ERROR_REGISTRO"
+            ]
+          },
+          "medium": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "cash_register_closed": {
+            "type": "boolean"
+          },
+          "reassigned_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorized_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reversal_id",
+          "payment_id",
+          "customer_id",
+          "reversal_type",
+          "medium",
+          "amount",
+          "cash_register_closed",
+          "reassigned_payment_id",
+          "occurred_at",
+          "idempotency_key"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "CORRECCION_FECHA_COBRO_CUENTA_CORRIENTE",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "EXISTE",
+      "nota": "FIN_CORRECCION_FECHA_PAGO (cuenta-corriente.ts:1567, 52373dc). No trae motivo ni quién corrigió.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "payment_id": {
+            "type": "string"
+          },
+          "correction_id": {
+            "type": "string"
+          },
+          "previous_payment_date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "payment_date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorized_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "payment_id",
+          "correction_id",
+          "previous_payment_date",
+          "payment_date",
+          "occurred_at",
+          "idempotency_key"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "CORRECCION_COBRO_VENTA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "EXISTE_PARCIAL",
+      "nota": "FIN_CORRECCION_COBRO (cobros.ts:1951, 52373dc): falta medium_type de cada pago nuevo; no trae motivo, autorización remota ni autorizante (están en correcciones_cobro).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "correction_id": {
+            "type": "string"
+          },
+          "sale_id": {
+            "type": "string"
+          },
+          "branch_code": {
+            "type": "string"
+          },
+          "register_code": {
+            "type": "string"
+          },
+          "reversed": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payment_id": {
+                  "type": "string"
+                },
+                "medium": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "payment_id",
+                "medium",
+                "amount"
+              ]
+            }
+          },
+          "new_payments": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payment_id": {
+                  "type": "string"
+                },
+                "medium": {
+                  "type": "string"
+                },
+                "medium_type": {
+                  "type": "string",
+                  "enum": [
+                    "EFECTIVO",
+                    "TERMINAL",
+                    "TRANSFERENCIA",
+                    "CUENTA_CORRIENTE",
+                    "VALE",
+                    "PLATAFORMA_DIGITAL",
+                    "PLATAFORMA_EFECTIVO",
+                    "SENA"
+                  ]
+                },
+                "platform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "amount": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "payment_id",
+                "medium",
+                "medium_type",
+                "amount"
+              ]
+            }
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorized_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "correction_id",
+          "sale_id",
+          "branch_code",
+          "register_code",
+          "reversed",
+          "new_payments",
+          "occurred_at",
+          "idempotency_key"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "GASTO_CAJA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "GastoCaja y ReversionGasto existen; no se publican.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "categoria": {
+            "type": "string"
+          },
+          "concepto": {
+            "type": "string"
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "iva": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comprobante": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "sucursal",
+          "categoria",
+          "concepto",
+          "importe"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "MOVIMIENTO_FONDOS",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "RetiroCajaCiega, ExtraccionCajaCiega (destinoTipo), RecepcionTrasladoCajaCiega existen; no se publican.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "tipo": {
+            "type": "string",
+            "enum": [
+              "A_CAJA_MAYOR",
+              "DEPOSITO_BANCARIO",
+              "TRASLADO_ENVIADO",
+              "TRASLADO_RECIBIDO",
+              "PAGO_PROVEEDOR"
+            ]
+          },
+          "sucursalContraparte": {
+            "type": "string"
+          },
+          "cuentaBanco": {
+            "type": "string"
+          },
+          "importeEnviado": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "envioId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "sucursal",
+          "importe",
+          "tipo"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "DIFERENCIA_CAJA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "AjusteArqueo, AjusteCajaCiega, diferencias de traslado; no se publican.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "diferencia": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "origen": {
+            "type": "string",
+            "enum": [
+              "ARQUEO",
+              "CAJA_CIEGA",
+              "TRASLADO"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "fecha",
+          "sucursal",
+          "diferencia",
+          "origen"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "SENA_RECIBIDA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Señas de pedidos anticipados: anticipo de cliente.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "senaId": {
+            "type": "string"
+          },
+          "pedidoId": {
+            "type": "string"
+          },
+          "clienteId": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "medio": {
+            "type": "string"
+          },
+          "tipoMedio": {
+            "type": "string",
+            "enum": [
+              "EFECTIVO",
+              "TERMINAL",
+              "TRANSFERENCIA",
+              "PLATAFORMA_DIGITAL"
+            ]
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,2})?$"
+          },
+          "comprobante": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "numero": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "numero"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "senaId",
+          "pedidoId",
+          "clienteId",
+          "fecha",
+          "sucursal",
+          "medio",
+          "tipoMedio",
+          "importe"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "SENA_CANCELADA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Cancelación del pedido: reintegro o seña retenida.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "senaId": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "motivo": {
+            "type": "string"
+          },
+          "reintegro": {
+            "type": "object",
+            "properties": {
+              "forma": {
+                "type": "string",
+                "enum": [
+                  "EFECTIVO",
+                  "MEDIO_ORIGINAL",
+                  "VALE",
+                  "RETENIDA"
+                ]
+              },
+              "importe": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d{1,2})?$"
+              },
+              "valeId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "forma",
+              "importe"
+            ]
+          }
+        },
+        "required": [
+          "senaId",
+          "fecha",
+          "sucursal",
+          "motivo",
+          "reintegro"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "SENA_APLICADA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Aplicación a la venta definitiva (la venta trae el pago SENA).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "senaId": {
+            "type": "string"
+          },
+          "ventaId": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,2})?$"
+          }
+        },
+        "required": [
+          "senaId",
+          "ventaId",
+          "fecha",
+          "sucursal",
+          "importe"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "SENA_REINTEGRADA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Cada reintegro parcial o total (reintegros_sena), con medio real, autorización y lo pendiente. Asiento: anticipo contra el medio.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "pedido_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pedido_numero": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sucursal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fecha_economica": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "fecha_registro": {
+            "type": "string"
+          },
+          "reintegro_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "medio": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tipo_medio": {
+            "type": "string",
+            "enum": [
+              "EFECTIVO",
+              "TERMINAL",
+              "TRANSFERENCIA",
+              "PLATAFORMA_DIGITAL"
+            ]
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,2})?$"
+          },
+          "pendiente": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,2})?$"
+          },
+          "caja": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turno_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operacion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "autorizacion_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "motivo": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "pedido_id",
+          "pedido_numero",
+          "sucursal",
+          "fecha_economica",
+          "fecha_registro",
+          "reintegro_id",
+          "medio",
+          "tipo_medio",
+          "importe",
+          "pendiente",
+          "autorizacion_id",
+          "motivo"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "SENA_RESUELTA",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Resolución sin dinero (VALE, RETENIDA, APLICADA_A_OTRO_PEDIDO) con detalle y quién la resolvió. RETENIDA: asiento para revisión (tratamiento fiscal pendiente del contador).",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "pedido_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pedido_numero": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sucursal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fecha_economica": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "fecha_registro": {
+            "type": "string"
+          },
+          "resolucion": {
+            "type": "string",
+            "enum": [
+              "VALE",
+              "RETENIDA",
+              "APLICADA_A_OTRO_PEDIDO"
+            ]
+          },
+          "detalle": {
+            "type": "string",
+            "minLength": 5
+          },
+          "resuelta_por": {
+            "type": "string",
+            "minLength": 1
+          },
+          "autorizacion_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "importe": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,2})?$"
+          },
+          "pedido_destino_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vale_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "pedido_id",
+          "pedido_numero",
+          "sucursal",
+          "fecha_economica",
+          "fecha_registro",
+          "resolucion",
+          "detalle",
+          "resuelta_por",
+          "importe"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "PEDIDO_CANCELADO",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Cancelación del pedido: no mueve dinero ni genera asiento; la seña sigue como anticipo hasta reintegrarla o resolverla.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "pedido_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pedido_numero": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sucursal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fecha_economica": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "fecha_registro": {
+            "type": "string"
+          },
+          "motivo": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sena_a_resolver": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,2})?$"
+          }
+        },
+        "required": [
+          "pedido_id",
+          "pedido_numero",
+          "sucursal",
+          "fecha_economica",
+          "fecha_registro",
+          "motivo",
+          "sena_a_resolver"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "PEDIDO_NO_RETIRADO",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Paso a «No retirado»: sin asiento; nunca reconoce la seña como ingreso.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "pedido_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pedido_numero": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sucursal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fecha_economica": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "fecha_registro": {
+            "type": "string"
+          },
+          "retiro_pactado": {
+            "type": "string"
+          },
+          "estado_anterior": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pedido_id",
+          "pedido_numero",
+          "sucursal",
+          "fecha_economica",
+          "fecha_registro",
+          "retiro_pactado"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "COMPROBANTE_FISCAL_EMITIDO",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Comprobante fiscal emitido después de la venta (comprobantes_fiscales con emisor_cuit; CAE como texto opaco y sintético). Solo vincula y verifica: sin asiento.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "sale_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "voucher_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "point_of_sale": {
+            "type": "string",
+            "pattern": "^\\d{1,5}$"
+          },
+          "number": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issuer_cuit": {
+            "type": "string",
+            "minLength": 11
+          },
+          "authorization": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "due_date": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issued_at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "total": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "net": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          },
+          "vat": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rate": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "rate",
+                "amount"
+              ]
+            }
+          },
+          "synthetic": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "sale_id",
+          "voucher_id",
+          "kind",
+          "point_of_sale",
+          "number",
+          "issuer_cuit",
+          "authorization",
+          "issued_at",
+          "total",
+          "net",
+          "synthetic"
+        ]
+      }
+    },
+    {
+      "sistema": "COMPRAS",
+      "tipo": "CONTROL_CONCILIACION",
+      "contrato": "contabilidad.compras",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Control diario por sucursal: operaciones generadas y estado de la bandeja de salida (docs/contrato-conciliacion.md). Sin asiento.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sucursal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generacion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "generadoEn": {
+            "type": "string"
+          },
+          "tipos": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "operaciones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "clave": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operacionTipo": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operacionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sucursal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+\\.\\d{3}$"
+                },
+                "proveedorId": {
+                  "type": "string"
+                },
+                "medio": {
+                  "type": "string"
+                },
+                "medios": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "medio": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "importe": {
+                        "type": "string",
+                        "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                      }
+                    },
+                    "required": [
+                      "medio",
+                      "importe"
+                    ]
+                  }
+                },
+                "estadoEnvio": {
+                  "type": "string",
+                  "enum": [
+                    "PENDIENTE",
+                    "ENVIADO",
+                    "ERROR",
+                    "REVISION",
+                    "CERRADO",
+                    "EXCLUIDO_POR_CORTE",
+                    "ESPERA_CORRESPONDENCIA"
+                  ]
+                },
+                "motivo": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "tipo",
+                "clave",
+                "operacionId",
+                "sucursal",
+                "estadoEnvio"
+              ]
+            }
+          },
+          "totales": {
+            "type": "object",
+            "properties": {
+              "porTipo": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tipo": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "operaciones": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "importe": {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    "cantidad": {
+                      "type": "string",
+                      "pattern": "^-?\\d+\\.\\d{3}$"
+                    }
+                  },
+                  "required": [
+                    "tipo",
+                    "operaciones",
+                    "importe"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "porTipo"
+            ]
+          }
+        },
+        "required": [
+          "fecha",
+          "sucursal",
+          "generacion",
+          "generadoEn",
+          "operaciones",
+          "totales"
+        ]
+      }
+    },
+    {
+      "sistema": "STOCK",
+      "tipo": "CONTROL_CONCILIACION",
+      "contrato": "contabilidad.stock",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Control diario por sucursal: operaciones generadas y estado de la bandeja de salida (docs/contrato-conciliacion.md). Sin asiento.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sucursal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generacion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "generadoEn": {
+            "type": "string"
+          },
+          "tipos": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "operaciones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "clave": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operacionTipo": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operacionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sucursal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+\\.\\d{3}$"
+                },
+                "proveedorId": {
+                  "type": "string"
+                },
+                "medio": {
+                  "type": "string"
+                },
+                "medios": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "medio": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "importe": {
+                        "type": "string",
+                        "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                      }
+                    },
+                    "required": [
+                      "medio",
+                      "importe"
+                    ]
+                  }
+                },
+                "estadoEnvio": {
+                  "type": "string",
+                  "enum": [
+                    "PENDIENTE",
+                    "ENVIADO",
+                    "ERROR",
+                    "REVISION",
+                    "CERRADO",
+                    "EXCLUIDO_POR_CORTE",
+                    "ESPERA_CORRESPONDENCIA"
+                  ]
+                },
+                "motivo": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "tipo",
+                "clave",
+                "operacionId",
+                "sucursal",
+                "estadoEnvio"
+              ]
+            }
+          },
+          "totales": {
+            "type": "object",
+            "properties": {
+              "porTipo": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tipo": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "operaciones": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "importe": {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    "cantidad": {
+                      "type": "string",
+                      "pattern": "^-?\\d+\\.\\d{3}$"
+                    }
+                  },
+                  "required": [
+                    "tipo",
+                    "operaciones",
+                    "importe"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "porTipo"
+            ]
+          }
+        },
+        "required": [
+          "fecha",
+          "sucursal",
+          "generacion",
+          "generadoEn",
+          "operaciones",
+          "totales"
+        ]
+      }
+    },
+    {
+      "sistema": "VENTAS",
+      "tipo": "CONTROL_CONCILIACION",
+      "contrato": "contabilidad.ventas",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Control diario por sucursal: operaciones generadas y estado de la bandeja de salida (docs/contrato-conciliacion.md). Sin asiento.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sucursal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generacion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "generadoEn": {
+            "type": "string"
+          },
+          "tipos": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "operaciones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "clave": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operacionTipo": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operacionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sucursal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "cantidad": {
+                  "type": "string",
+                  "pattern": "^-?\\d+\\.\\d{3}$"
+                },
+                "proveedorId": {
+                  "type": "string"
+                },
+                "medio": {
+                  "type": "string"
+                },
+                "medios": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "medio": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "importe": {
+                        "type": "string",
+                        "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                      }
+                    },
+                    "required": [
+                      "medio",
+                      "importe"
+                    ]
+                  }
+                },
+                "estadoEnvio": {
+                  "type": "string",
+                  "enum": [
+                    "PENDIENTE",
+                    "ENVIADO",
+                    "ERROR",
+                    "REVISION",
+                    "CERRADO",
+                    "EXCLUIDO_POR_CORTE",
+                    "ESPERA_CORRESPONDENCIA"
+                  ]
+                },
+                "motivo": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "tipo",
+                "clave",
+                "operacionId",
+                "sucursal",
+                "estadoEnvio"
+              ]
+            }
+          },
+          "totales": {
+            "type": "object",
+            "properties": {
+              "porTipo": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tipo": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "operaciones": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "importe": {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                    },
+                    "cantidad": {
+                      "type": "string",
+                      "pattern": "^-?\\d+\\.\\d{3}$"
+                    }
+                  },
+                  "required": [
+                    "tipo",
+                    "operaciones",
+                    "importe"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "porTipo"
+            ]
+          }
+        },
+        "required": [
+          "fecha",
+          "sucursal",
+          "generacion",
+          "generadoEn",
+          "operaciones",
+          "totales"
+        ]
+      }
+    },
+    {
+      "sistema": "TESORERIA",
+      "tipo": "LIQUIDACION",
+      "contrato": "contabilidad.tesoreria",
+      "version": 1,
+      "estadoEnOrigen": "PROPUESTO",
+      "nota": "Nadie recibe hoy liquidaciones ni extractos.",
+      "contenido": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "numero": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sucursal": {
+            "type": "string"
+          },
+          "emisor": {
+            "type": "string"
+          },
+          "cuentaBanco": {
+            "type": "string"
+          },
+          "deposito": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "referencia": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "referencia"
+            ]
+          },
+          "cobros": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "comisiones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "concepto": {
+                  "type": "string"
+                },
+                "neto": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "iva": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                },
+                "alicuota": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "concepto",
+                "neto",
+                "iva",
+                "alicuota"
+              ]
+            }
+          },
+          "retenciones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "impuesto": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "impuesto",
+                "importe"
+              ]
+            }
+          },
+          "otrosDescuentos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "concepto": {
+                  "type": "string"
+                },
+                "tipo": {
+                  "type": "string",
+                  "enum": [
+                    "PROMOCION_A_CARGO_DEL_COMERCIO",
+                    "IMPUESTO_DEBITOS_CREDITOS"
+                  ]
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "concepto",
+                "tipo",
+                "importe"
+              ]
+            }
+          },
+          "percepciones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "impuesto": {
+                  "type": "string",
+                  "enum": [
+                    "IVA",
+                    "IIBB"
+                  ]
+                },
+                "jurisdiccion": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "impuesto",
+                "importe"
+              ]
+            }
+          },
+          "diferencias": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "concepto": {
+                  "type": "string"
+                },
+                "importe": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+                }
+              },
+              "required": [
+                "concepto",
+                "importe"
+              ]
+            }
+          },
+          "netoAcreditado": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,4})?$"
+          }
+        },
+        "required": [
+          "id",
+          "numero",
+          "fecha",
+          "sucursal",
+          "emisor",
+          "cuentaBanco",
+          "deposito",
+          "cobros",
+          "comisiones",
+          "retenciones",
+          "netoAcreditado"
+        ]
+      }
+    }
+  ]
+}

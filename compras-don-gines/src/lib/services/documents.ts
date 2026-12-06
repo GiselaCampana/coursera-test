@@ -36,6 +36,8 @@ import { normalizeUpload } from '@/lib/images';
 import { env } from '@/lib/env';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { findSupplierByReading, getSupplierConditions } from '@/lib/services/suppliers';
+import { encolarFacturaParaContabilidad } from '@/lib/services/contabilidad';
+import { sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
 import { correccionesManuales } from '@/lib/domain/correcciones-manuales';
@@ -1204,6 +1206,23 @@ export async function confirmDocument(
      * el estado que esto viene a impedir.
      */
     await verificarDerivados(tx, document.id, costed.length, toDecimal(report.computed.totalCost));
+
+    /*
+     * Y el evento para Contabilidad, en esta misma transacción.
+     *
+     * Acá adentro y no después: el evento y el comprobante son el mismo hecho,
+     * y si el proceso se cae entre guardar uno y encolar el otro, Contabilidad
+     * nunca se enteraría de una factura que existe. Encolarlo es escribir una
+     * fila en nuestra base; **el envío ocurre aparte**, así que esta
+     * transacción no espera a nadie y Contabilidad no puede impedir que
+     * Pueyrredón cargue una compra.
+     *
+     * Apagado por omisión: sin `CONTABILIDAD_EVENTOS_URL` no se encola nada y
+     * esto no cambia en nada lo que hace el servicio.
+     */
+    if (sePublicaAContabilidad()) {
+      await encolarFacturaParaContabilidad(tx, document.id);
+    }
 
     return { scheduleId: schedule.id, dueDate: schedule.dueDate };
   });
