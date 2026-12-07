@@ -331,3 +331,70 @@ describe('la tolerancia con la que se acepta una diferencia', () => {
     });
   });
 });
+
+describe('la cantidad ilegible de un renglón', () => {
+  /*
+   * El espejo del agujero de arriba, y lo abre la lectura de cajas y kilos.
+   *
+   * Cuando el comprobante trae «4 cajas · 5 kg por caja · 20 kg totales» y la
+   * columna de kilos totales no se lee, el analizador deja la cantidad
+   * pendiente a propósito: cargar los 5 kg por caja metería 5 kg donde
+   * entraron 20, con el importe correcto al lado, y el total del comprobante
+   * cerraría igual.
+   *
+   * Pero la traducción al vocabulario del dominio convierte lo que no se leyó
+   * en cero. Sin este control, el renglón entraba al stock con cantidad cero y
+   * su costo por kilo quedaba sin definir: el mismo daño que el renglón sin
+   * importe, por el otro lado de la división.
+   */
+  it('no se puede confirmar una compra con un renglón sin cantidad', () => {
+    const { informe } = costear(
+      [
+        renglon(1, '2', '100.00'),
+        // Importe impreso, cantidad que no se leyó.
+        { lineNumber: 2, description: 'ARTICULO 2', quantity: '0', unitNetPrice: '0', grossSubtotal: '300.00' },
+      ],
+      { netTotal: '500.00', ivaTotal: '105.00', perceptionsTotal: '0', total: '605.00' },
+    );
+
+    const check = informe.checks.find((c) => c.code === 'ART_CANTIDAD_PENDIENTE');
+    expect(check?.severity).toBe('ERROR');
+    expect(check?.message).toContain('renglón 2');
+    expect(informe.canSave).toBe(false);
+  });
+
+  it('el mensaje dice de dónde sale la cantidad, para que nadie ponga los kilos por caja', () => {
+    const { informe } = costear(
+      [{ lineNumber: 1, description: 'ARTICULO 1', quantity: '0', unitNetPrice: '0', grossSubtotal: '300.00' }],
+      { netTotal: '300.00', ivaTotal: '63.00', perceptionsTotal: '0', total: '363.00' },
+    );
+    expect(informe.checks.find((c) => c.code === 'ART_CANTIDAD_PENDIENTE')?.message).toContain(
+      'KILOS TOTALES',
+    );
+  });
+
+  it('un comprobante con todas sus cantidades no lo enciende', () => {
+    const { informe } = costear([renglon(1, '2', '100.00'), renglon(2, '3', '100.00')], {
+      netTotal: '500.00',
+      ivaTotal: '105.00',
+      perceptionsTotal: '0',
+      total: '605.00',
+    });
+    expect(informe.checks.find((c) => c.code === 'ART_CANTIDAD_PENDIENTE')).toBeUndefined();
+  });
+
+  it('un renglón sin cargo no lo enciende: no tiene importe que repartir', () => {
+    /*
+     * Cantidad cero e importe cero no es una contradicción, es un renglón que
+     * no se cobra. Lo que enciende el control es cero cantidad CON importe.
+     */
+    const { informe } = costear(
+      [
+        renglon(1, '2', '100.00'),
+        { lineNumber: 2, description: 'MUESTRA SIN CARGO', quantity: '0', unitNetPrice: '0', grossSubtotal: '0.00' },
+      ],
+      { netTotal: '200.00', ivaTotal: '42.00', perceptionsTotal: '0', total: '242.00' },
+    );
+    expect(informe.checks.find((c) => c.code === 'ART_CANTIDAD_PENDIENTE')).toBeUndefined();
+  });
+});

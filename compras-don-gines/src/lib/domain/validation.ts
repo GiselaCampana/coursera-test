@@ -544,6 +544,45 @@ export function validateDocument(input: ValidationInput): ValidationReport {
   }
 
   /*
+   * Y el espejo: un renglón con importe y sin cantidad.
+   *
+   * Es el caso que abre la lectura de cajas y kilos. Cuando el comprobante
+   * imprime «4 cajas · 5 kg por caja · 20 kg totales» y la columna de kilos
+   * totales no se lee, el analizador deja la cantidad pendiente a propósito, en
+   * lugar de cargar los 5 kg por caja: ésa fue la decisión, porque cargar 5
+   * donde entraron 20 cuadruplica el costo por kilo y el total del comprobante
+   * cierra igual.
+   *
+   * Pero «pendiente» tiene que llegar hasta acá. La traducción al vocabulario
+   * del dominio convierte lo que no se leyó en cero —lo hace una sola línea,
+   * `quantity: num(item.quantity) ?? '0'`— y un renglón de 0 kg por $ 156.000
+   * no lo frenaba nada: el movimiento de stock entraba con cantidad cero y el
+   * costo por kilo quedaba sin definir. Era el mismo daño que el renglón sin
+   * importe, por el otro lado de la división.
+   *
+   * No se mira si la cantidad «parece» faltante: se mira la contradicción, que
+   * es cero cantidad con importe. Un renglón así no se puede recibir, venga de
+   * donde venga.
+   */
+  const cantidadPendiente = items.filter((i) => i.quantity.lte(0) && i.netAmount.gt(0));
+  if (cantidadPendiente.length > 0) {
+    checks.push({
+      code: 'ART_CANTIDAD_PENDIENTE',
+      label: 'Renglones sin cantidad',
+      severity: 'ERROR',
+      expected: String(items.length),
+      actual: String(items.length - cantidadPendiente.length),
+      message:
+        `No se pudo establecer la cantidad de ${cantidadPendiente.length} renglón/es: ` +
+        `${cantidadPendiente.map((i) => `renglón ${i.lineNumber} (${i.description})`).join(', ')}. ` +
+        'Hay que completarla mirando el comprobante. Mientras falte, la compra no se puede ' +
+        'confirmar aunque el total cierre: ese renglón entraría al stock con cantidad cero y su ' +
+        'costo por kilo quedaría sin definir. Si el comprobante trae cajas y kilos por caja, la ' +
+        'cantidad son los KILOS TOTALES, no los kilos por caja.',
+    });
+  }
+
+  /*
    * Mercadería sin importe: eso no es una compra.
    *
    * Un remito o una orden de entrega puede traer artículos y cantidades con la
