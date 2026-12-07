@@ -563,6 +563,7 @@ model Document {
   paymentSchedule   PaymentSchedule?
   purchaseMovements PurchaseMovement[]
   stockOutbox       StockOutbox[]
+  integrationOutbox IntegrationOutbox[]
   costHistory       CostHistory[]
 
   @@unique([supplierId, docType, pointOfSale, number, dedupeKey], name: "uniq_document_number")
@@ -852,6 +853,8 @@ model PaymentEvent {
   user          User             @relation(fields: [userId], references: [id])
   createdAt     DateTime         @default(now())
 
+  integrationOutbox IntegrationOutbox[]
+
   @@index([scheduleId, createdAt])
   @@map("payment_events")
 }
@@ -1083,6 +1086,97 @@ enum StockSyncStatus {
 /// mandar una compra como egreso vacía el depósito de la otra aplicación con
 /// números que parecen correctos. Por eso la dirección es una constante del
 /// dominio y viaja en cada fila.
+// ---------------------------------------------------------------------------
+// Bandeja de salida hacia otros sistemas
+// ---------------------------------------------------------------------------
+
+enum DestinoIntegracion {
+  CONTABILIDAD
+}
+
+/// Estados del envío, con los nombres del publicador de referencia del contrato.
+enum EstadoDeEnvio {
+  PENDIENTE
+  ENVIADO
+  /// Rechazo definitivo (400, 401, 422). No se reintenta solo: lo mira una persona.
+  REVISION
+  /// Se agotaron los intentos. Se reencola a mano, con permiso y auditoría.
+  AGOTADO
+}
+
+/// Un hecho económico esperando salir hacia otro sistema.
+///
+/// La fila se escribe en la MISMA transacción que el hecho —validar un
+/// comprobante, confirmar un pago— y el envío ocurre después, aparte. Es lo que
+/// hace que Contabilidad no pueda impedir operar: si está caída, dormida o
+/// rechaza, la factura se guarda igual y el evento espera.
+///
+/// Es una tabla nueva y no `stock_outbox` reutilizada, por tres razones que no
+/// se arreglan con columnas opcionales: aquélla es una fila por RENGLÓN y acá
+/// hace falta una por comprobante; su `eventKey` es único global, así que el
+/// mismo hecho no podría tener dos destinos; y sus columnas de stock —producto,
+/// PLU, cantidad, unidad— son obligatorias, y un pago a proveedor no tiene PLU
+/// ni kilos. Lo que sí se reutiliza es el mecanismo, que es lo que vale.
+model IntegrationOutbox {
+  id String @id @default(cuid())
+
+  /// A dónde va este envío.
+  ///
+  /// El sobre del contrato NO tiene campo `destino` —su clave nombra el sistema
+  /// de ORIGEN— así que el destino es un dato nuestro. Vive acá porque es lo
+  /// que permite que un mismo hecho le deba un envío a más de un receptor.
+  destino DestinoIntegracion
+
+  /// `sobre.clave`: `<sistema>:<objeto>:<id>[:<generación>]`. Nunca lleva el reloj.
+  eventKey String
+
+  contrato        String
+  contratoVersion Int
+  tipo            String
+  ambiente        String
+  sintetico       Boolean @default(true)
+
+  /// El sobre entero, tal como se va a firmar y enviar.
+  ///
+  /// Se guarda armado y no se reconstruye al enviar: si se reconstruyera, un
+  /// reintento de la semana que viene lo armaría con los datos de la semana que
+  /// viene, la firma cambiaría y el receptor lo rechazaría por contenido
+  /// distinto con la misma clave. El sobre es el hecho tal como fue.
+  sobre Json
+
+  /// SHA-256 del JSON canónico del sobre.
+  ///
+  /// Para frenar acá un reenvío cuyo contenido cambió. El contrato contesta 422
+  /// a esa situación y un 422 es definitivo, así que detectarlo antes deja
+  /// arreglar la causa en vez de descubrirla por un rechazo.
+  sobreHash String
+
+  documentId     String?
+  document       Document?     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  paymentEventId String?
+  paymentEvent   PaymentEvent? @relation(fields: [paymentEventId], references: [id], onDelete: SetNull)
+
+  estado   EstadoDeEnvio @default(PENDIENTE)
+  intentos Int           @default(0)
+  /// Cuándo volver a intentar. Nulo mientras no haya fallado ninguna vez.
+  proximoIntentoEn DateTime?
+  /// El motivo del último fallo. Nunca el pedido: no lleva secretos ni firmas.
+  ultimoError String?
+  /// Qué contestó el receptor: PROCESADO, SIN_ASIENTO, DUPLICADO, EN_ESPERA, EN_REVISION.
+  respuesta String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  lastTriedAt DateTime?
+  enviadoEn   DateTime?
+
+  /// La garantía de «un envío por evento y destino», impuesta por la base.
+  @@unique([destino, eventKey])
+  @@index([destino, estado, proximoIntentoEn])
+  @@index([documentId])
+  @@map("integration_outbox")
+}
+
 model StockOutbox {
   id String @id @default(cuid())
 

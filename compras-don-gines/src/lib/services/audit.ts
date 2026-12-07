@@ -54,6 +54,8 @@ export const AUDIT_ACTIONS = {
   STOCK_SYNCED: 'catalogo.sincronizado_con_stock',
   IMAGENES_ARCHIVADAS: 'imagenes.archivadas',
   STOCK_DESPACHADO: 'stock.movimientos_despachados',
+  /// Reenvío manual de un evento de integración agotado o en revisión.
+  INTEGRATION_EVENT_REQUEUED: 'integracion.evento_reencolado',
 } as const;
 
 export const AUDIT_ACTION_LABEL: Record<string, string> = {
