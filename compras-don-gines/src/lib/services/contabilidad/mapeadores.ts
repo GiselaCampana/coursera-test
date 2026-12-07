@@ -25,6 +25,14 @@ export interface FacturaParaContabilidad {
   letter: string | null;
   fullNumber: string;
   issueDate: Date | null;
+  /**
+   * El vencimiento DEL COMPROBANTE: emisión más el plazo del proveedor.
+   *
+   * Es un dato de la factura. Cuándo decidimos pagarla es otra cosa y vive en
+   * `paymentSchedule.dueDate`. El esquema lo dice con todas las letras, y
+   * confundirlos ya fue un error una vez acá adentro.
+   */
+  appliedDueDate: Date | null;
   status: string;
   total: Prisma.Decimal | null;
   supplierId: string | null;
@@ -137,6 +145,27 @@ export function sobreDeFactura(
       relatedDocumentId: doc.relatedDocumentId,
       fullNumber: doc.fullNumber,
       issueDate: doc.issueDate.toISOString(),
+      /*
+       * EL VENCIMIENTO DEL COMPROBANTE, que es un dato de la factura.
+       *
+       * Va acá, al lado de la emisión, y no dentro de `paymentSchedule`: no
+       * depende de que alguien haya programado el pago. Una factura guardada
+       * sin programar el pago igual vence, y Contabilidad necesita la fecha
+       * para calcular la deuda vencida.
+       *
+       * `dueDateOrigin` dice de dónde salió, porque no es lo mismo una fecha
+       * que leímos del papel que una que calculamos. Hoy siempre es
+       * `PLAZO_DEL_PROVEEDOR`: el lector NO extrae el vencimiento impreso —no
+       * hay ningún campo para eso— así que la fecha es emisión más el plazo
+       * configurado del proveedor. Cuando el lector aprenda a leerlo, se suma
+       * `IMPRESO` y Contabilidad ya sabe distinguirlos sin cambiar el contrato.
+       *
+       * Null cuando el proveedor no tiene plazo configurado: entonces el
+       * comprobante no vence en ninguna fecha que el sistema pueda afirmar, y
+       * afirmar la de emisión sería inventarse un acuerdo que no existe.
+       */
+      dueDate: doc.appliedDueDate ? toISODate(doc.appliedDueDate) : null,
+      dueDateOrigin: doc.appliedDueDate ? 'PLAZO_DEL_PROVEEDOR' : null,
       status: doc.status,
       total: texto(doc.total),
       buyerCuit: opciones.buyerCuit,
@@ -177,26 +206,28 @@ export function sobreDeFactura(
         ? {
             id: doc.paymentSchedule.id,
             /*
-             * El vencimiento impreso en la factura, y si es estimado.
+             * CUÁNDO DECIDIMOS PAGAR. No es el vencimiento del comprobante.
              *
-             * Son dos datos distintos y por eso viajan los dos. `dueDate` es
-             * cuándo vence la obligación; `dueDateProvisional` dice que esa
-             * fecha la dedujo el sistema de la condición del proveedor en vez
-             * de leerla del papel. Contabilidad calcula la deuda vencida sobre
-             * el saldo pendiente, y una fecha deducida presentada como leída
-             * convertiría una estimación nuestra en un vencimiento suyo.
+             * Se llamaban `dueDate` y `dueDateProvisional`, copiando el nombre
+             * de la columna, y eso estaba mal: `PaymentSchedule.dueDate` es «la
+             * fecha en que DECIDIMOS pagar», mientras el vencimiento de la
+             * factura vive en `Document.appliedDueDate` y viaja aparte, arriba.
+             * Mandar la fecha elegida bajo el nombre del vencimiento le hacía
+             * calcular a Contabilidad la deuda vencida contra una decisión
+             * nuestra; y una factura guardada sin programar el pago llegaba sin
+             * vencimiento aunque lo tuviéramos.
              *
-             * Cuando no hay fecha va null, no una inventada: del otro lado se
-             * muestra «sin vencimiento informado» y no se cuenta como cero.
-             * Es el caso de la factura guardada sin programar el pago.
+             * `plannedPaymentDateProvisional` es la estimación de ESTA fecha, no
+             * del vencimiento: sólo pasa con «factura contra factura», donde
+             * hasta que llega la próxima factura lo único que hay es la fecha en
+             * que se la espera.
              *
-             * El contrato v1 es abierto —no tiene `additionalProperties:
-             * false`— así que agregarlos no lo cambia ni mueve su hash.
+             * Nulos legítimos: nadie la programó todavía.
              */
-            dueDate: doc.paymentSchedule.dueDate
+            plannedPaymentDate: doc.paymentSchedule.dueDate
               ? toISODate(doc.paymentSchedule.dueDate)
               : null,
-            dueDateProvisional: doc.paymentSchedule.dueDateProvisional,
+            plannedPaymentDateProvisional: doc.paymentSchedule.dueDateProvisional,
             plannedAmount: textoObligatorio(doc.paymentSchedule.plannedAmount),
             paidAmount: textoObligatorio(doc.paymentSchedule.paidAmount),
             events: [],

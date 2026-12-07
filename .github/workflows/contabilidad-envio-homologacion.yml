@@ -1,0 +1,121 @@
+# Lo que dispara el envío a Contabilidad y el control diario de conciliación.
+#
+# POR QUÉ HACE FALTA ESTO
+#
+#   El envío inmediato (CONTABILIDAD_ENVIO_INMEDIATO=1) cubre el caso feliz:
+#   al confirmar una factura se intenta mandarla enseguida. No cubre tres cosas,
+#   y las tres importan:
+#
+#     1. Lo que falló. Un evento que se fue a PENDIENTE con reintento necesita
+#        que alguien lo reintente; el proceso que lo intentó ya terminó.
+#     2. Lo que se confirmó mientras el servicio dormía. En plan gratuito Render
+#        suspende el servicio por inactividad: no hay proceso al que avisarle.
+#     3. El control diario de conciliación. Se genera para días ya cerrados, así
+#        que por definición nadie lo pide al confirmar una factura.
+#
+#   Un temporizador dentro de la aplicación no sirve para nada de esto, porque
+#   el proceso no está. Hace falta algo de afuera, y es esto.
+#
+# POR QUÉ GITHUB ACTIONS Y NO OTRA COSA
+#
+#   - El Cron Job de Render es PAGO. Queda descartado salvo decisión expresa.
+#   - Un servicio de cron de terceros significa darle a un proveedor nuevo la
+#     URL del servicio y la clave de envío. Es una decisión de Gisela, no mía.
+#   - pg_cron + pg_net sirve, pero la base gratuita de Render no trae esas
+#     extensiones.
+#
+#   GitHub Actions no agrega proveedor ni costo: ya corre el CI de este repo.
+#
+# LO QUE HAY QUE SABER ANTES DE CONFIAR EN EL HORARIO
+#
+#   **`schedule` sólo dispara en la rama por omisión del repositorio**, que acá
+#   es `master`. Mientras este archivo viva sólo en `homologacion-contabilidad`,
+#   el horario NO va a correr. Lo que sí funciona desde ya es `workflow_dispatch`:
+#   se dispara a mano desde la pestaña Actions eligiendo esta rama, o con
+#   `gh workflow run contabilidad-envio-homologacion.yml --ref homologacion-contabilidad`.
+#
+#   O sea: hasta que esto se integre a `master`, el control diario se dispara a
+#   mano. No es un olvido; es cómo funciona Actions, y preferí decirlo acá antes
+#   que dejar un horario que parece andar y no anda.
+#
+# QUÉ HACE FALTA CARGAR (Settings -> Secrets and variables -> Actions)
+#
+#   - COMPRAS_HOMOLOGACION_URL: la URL del servicio, p. ej.
+#     https://compras-homologacion.onrender.com. No es un secreto, pero va acá
+#     para que toda la configuración quede en una sola pantalla.
+#   - CONTABILIDAD_CLAVE_DE_ENVIO: la misma que está cargada en el panel del
+#     servicio en Render. Autoriza a disparar la ruta de envío; Contabilidad no
+#     la conoce.
+#
+#   Sin esos dos, el trabajo termina BIEN y no hace nada, con un mensaje que lo
+#   explica. Es a propósito: un trabajo que falla todos los días se vuelve ruido
+#   y se aprende a ignorarlo, y entonces el día que falle de verdad nadie mira.
+
+name: Contabilidad · envío y control diario (homologación)
+
+on:
+  # A mano, en cualquier rama. Es la única forma que funciona hasta que esto
+  # llegue a `master`.
+  workflow_dispatch:
+  # Cada cuatro horas. El minuto 17 y no el 0 a propósito: a las horas en punto
+  # se agolpan los trabajos de todo el mundo y la corrida se demora.
+  #
+  # Cada cuatro y no una vez al día porque esto también reintenta lo que falló,
+  # y la espera entre reintentos llega hasta 15 minutos. El control diario es
+  # idempotente —su clave no lleva reloj— así que pedirlo de más no duplica nada.
+  schedule:
+    - cron: '17 */4 * * *'
+
+# Que no se pisen dos corridas: la ruta es idempotente, pero dos envíos
+# simultáneos del mismo lote sólo gastan intentos.
+concurrency:
+  group: contabilidad-envio-homologacion
+  cancel-in-progress: false
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Envío y control diario
+        env:
+          URL: ${{ secrets.COMPRAS_HOMOLOGACION_URL }}
+          CLAVE: ${{ secrets.CONTABILIDAD_CLAVE_DE_ENVIO }}
+        run: |
+          set -u
+          if [ -z "${URL:-}" ] || [ -z "${CLAVE:-}" ]; then
+            echo "Faltan COMPRAS_HOMOLOGACION_URL o CONTABILIDAD_CLAVE_DE_ENVIO."
+            echo "No hay nada que disparar todavía. Esto no es un error."
+            exit 0
+          fi
+
+          # Despertar el servicio primero. En plan gratuito tarda cerca de un
+          # minuto, y el primer pedido después de una siesta falla por eso y no
+          # por un problema real.
+          echo "Despertando el servicio..."
+          for i in 1 2 3 4 5 6; do
+            codigo=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$URL/api/health" || echo 000)
+            echo "  intento $i: $codigo"
+            [ "$codigo" = "200" ] && break
+            sleep 15
+          done
+
+          echo "Disparando el envío..."
+          # --fail-with-body: que un 4xx/5xx haga fallar el paso Y muestre el
+          # cuerpo. Sin el cuerpo, un fallo dice sólo el código y hay que entrar
+          # al servicio a adivinar qué pasó.
+          curl -sS --fail-with-body --max-time 300 \
+            -X POST "$URL/api/integrations/contabilidad-enviar" \
+            -H "Authorization: Bearer $CLAVE" | tee respuesta.json
+          echo
+
+          # La respuesta trae qué se envió, qué quedó pendiente, los controles
+          # diarios generados y el estado de la bandeja. Queda en el resumen de
+          # la corrida para poder leerlo sin entrar al servicio.
+          {
+            echo '### Envío a Contabilidad (homologación)'
+            echo '```json'
+            cat respuesta.json
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

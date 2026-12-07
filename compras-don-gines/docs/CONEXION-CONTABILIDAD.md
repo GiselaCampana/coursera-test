@@ -180,14 +180,53 @@ Hay dos mecanismos, y hacen falta los dos:
   dormía y genera los controles diarios. **Hace falta algo que la llame.**
 
 En plan gratuito el servicio se duerme, así que un temporizador interno no
-sirve: el proceso no está. Hay dos opciones sin contratar nada:
+sirve: el proceso no está. Hace falta algo de afuera, y **ya está escrito**:
 
-- **GitHub Actions** con `schedule` — no agrega proveedor ni costo. La clave va
-  como secreto del repositorio.
-- **`pg_cron` + `pg_net` en Supabase**, si se usa un proyecto Supabase, con la
-  clave en Vault.
+`.github/workflows/contabilidad-envio-homologacion.yml` (en la raíz del
+repositorio, no dentro de `compras-don-gines/`). Despierta el servicio, dispara
+la ruta de envío y deja la respuesta en el resumen de la corrida.
 
-El Cron Job de Render es **pago**: queda descartado salvo decisión expresa.
+Hay que cargar dos secretos en **Settings → Secrets and variables → Actions**:
+
+| Secreto | Valor |
+| --- | --- |
+| `COMPRAS_HOMOLOGACION_URL` | `https://compras-homologacion.onrender.com` |
+| `CONTABILIDAD_CLAVE_DE_ENVIO` | la misma que está en el panel del servicio |
+
+Sin esos dos el trabajo termina **bien** y no hace nada, con un mensaje que lo
+explica. Es a propósito: un trabajo que falla todos los días se vuelve ruido y
+se aprende a ignorarlo, y entonces el día que falla de verdad nadie mira.
+
+#### El límite que importa, y que no se puede programar para esquivar
+
+**`schedule` sólo dispara en la rama por omisión del repositorio, que acá es
+`master`.** Mientras este archivo viva sólo en `homologacion-contabilidad`, el
+horario **no va a correr**.
+
+Lo que sí funciona desde ya es dispararlo a mano, en esta rama:
+
+```bash
+gh workflow run contabilidad-envio-homologacion.yml --ref homologacion-contabilidad
+```
+
+o desde la pestaña **Actions**, eligiendo el workflow y la rama.
+
+Así que, contestando derecho: hasta que esto entre a `master` —que es una
+decisión tuya— **el control diario se dispara a mano**. No es un olvido ni algo
+que yo pueda resolver desde la rama; es cómo funciona Actions. Preferí decirlo
+acá antes que dejar un horario que parece andar y no anda.
+
+Corre cada cuatro horas y no una vez al día porque la misma ruta reintenta lo
+que falló, y la espera entre reintentos llega a 15 minutos. El control diario es
+idempotente —su clave no lleva reloj— así que pedirlo de más no duplica nada.
+
+Las otras opciones, y por qué no:
+
+- **`pg_cron` + `pg_net`** sirve, pero la base gratuita de Render no trae esas
+  extensiones.
+- **Un servicio de cron de terceros** significa darle a un proveedor nuevo la URL
+  del servicio y la clave de envío. Es tu decisión, no mía.
+- **El Cron Job de Render es pago**: descartado salvo que lo autorices.
 
 ## 5. El control diario de conciliación
 
@@ -217,22 +256,56 @@ justamente para que no se pierda nada.
 
 ## 6. Vencimiento de las facturas
 
-En `contenido.paymentSchedule` del evento `FACTURA_PROVEEDOR` viajan ahora dos
-campos más:
+**Esta sección estaba mal y se corrigió.** Lo que sigue es lo que viaja hoy.
+
+Son **dos fechas distintas**, y el sistema las tiene separadas a propósito:
+
+| Dónde | Qué es |
+| --- | --- |
+| `Document.appliedDueDate` | el vencimiento **del comprobante** |
+| `PaymentSchedule.dueDate` | cuándo **decidimos pagarlo** |
+
+El comentario del esquema lo dice con todas las letras, porque confundirlas ya
+fue un error una vez acá adentro: «acá se guardaba la fecha elegida al
+confirmar, que pisaba el vencimiento real y dejaba sin forma de contestar ¿esta
+factura está vencida? cuando se la había pospuesto».
+
+El publicador mandaba **la segunda** bajo el nombre `dueDate`. Dos
+consecuencias, las dos malas: Contabilidad calculaba la deuda vencida contra una
+decisión nuestra, y una factura guardada **sin programar el pago** llegaba sin
+vencimiento ninguno aunque lo tuviéramos guardado.
+
+Lo que viaja ahora, en `contenido`:
 
 | Campo | Qué es |
 | --- | --- |
-| `dueDate` | el vencimiento, `AAAA-MM-DD`, o **`null`** |
-| `dueDateProvisional` | `true` si la fecha la dedujo el sistema de la condición del proveedor en vez de leerla del papel |
+| `dueDate` | el vencimiento **del comprobante**, `AAAA-MM-DD` o `null`. Al nivel del documento, no dentro de la agenda: una factura vence aunque nadie haya programado su pago |
+| `dueDateOrigin` | de dónde salió esa fecha: `PLAZO_DEL_PROVEEDOR`, o `null` si no hay fecha |
+| `paymentSchedule.plannedPaymentDate` | la fecha que **decidimos** pagar, o `null` mientras nadie la programó |
+| `paymentSchedule.plannedPaymentDateProvisional` | `true` sólo con «factura contra factura», donde hasta que llega la próxima factura la fecha es una estimación |
 
-Son dos datos distintos y por eso viajan los dos: una fecha deducida presentada
-como leída convertiría una estimación nuestra en un vencimiento suyo.
+Los nombres viejos `paymentSchedule.dueDate` y `paymentSchedule.dueDateProvisional`
+**ya no existen**. Nunca se envió un evento real con ellos, así que no hay nada
+que migrar del otro lado.
 
-Cuando la factura se guardó **sin programar el pago**, `dueDate` va `null` y no
-una fecha inventada. Del otro lado se muestra «sin vencimiento informado».
+### Una limitación que conviene saber
 
-El contrato v1 es abierto —no tiene `additionalProperties: false`— así que
-agregarlos **no lo cambia ni mueve su hash**.
+`dueDateOrigin` hoy vale siempre `PLAZO_DEL_PROVEEDOR`, porque **el lector no
+extrae el vencimiento impreso**: no hay ningún campo para eso y el OCR no lo
+busca. La fecha es emisión más el plazo configurado del proveedor.
+
+O sea que «vencimiento impreso» todavía no existe en el sistema. Si hace falta
+que Contabilidad reciba el vencimiento tal como está en el papel, hay que
+enseñarle al lector a leerlo, y eso es trabajo aparte. El campo
+`dueDateOrigin` está puesto para que ese día se sume `IMPRESO` y Contabilidad
+pueda distinguirlos sin tocar el contrato.
+
+Va `null` y no una fecha inventada cuando el proveedor no tiene plazo
+configurado: entonces el comprobante no vence en ninguna fecha que el sistema
+pueda afirmar, y afirmar la de emisión sería inventarse un acuerdo que no existe.
+
+El contrato v1 es abierto —no tiene `additionalProperties: false`, y no define
+ningún campo de vencimiento— así que agregarlos **no lo cambia ni mueve su hash**.
 
 ## 7. Lo que NO entra todavía
 

@@ -98,20 +98,47 @@ está en el enum del contrato**. Se traduce a `ERROR` y el detalle real viaja en
 `motivo`. Sin esa traducción el control entero sería rechazado por el validador
 —y el control existe justamente para que no se pierda nada.
 
-**2. `contenido.paymentSchedule` de `FACTURA_PROVEEDOR` trae dos campos más:**
+**2. Los campos de vencimiento. Si alguien te pasó `paymentSchedule.dueDate`
+antes, descartalo: estaba mal y lo corregí.** Nunca se envió un evento real con
+ese nombre, así que no hay nada que migrar de tu lado.
+
+El problema era de fondo, no de nombre. Son dos fechas distintas:
+`Document.appliedDueDate` es el vencimiento **del comprobante** y
+`PaymentSchedule.dueDate` es cuándo **decidimos pagarlo**. Se mandaba la segunda
+bajo el nombre `dueDate`, así que ibas a calcular la deuda vencida contra una
+decisión nuestra; y una factura guardada sin programar el pago te llegaba sin
+vencimiento aunque lo tuviéramos guardado.
+
+Lo que viaja ahora, en `contenido`:
 
 | Campo | Qué es |
 | --- | --- |
-| `dueDate` | el vencimiento, `AAAA-MM-DD`, o **`null`** |
-| `dueDateProvisional` | `true` si la fecha la dedujo el sistema de la condición del proveedor en vez de leerla del papel |
+| `dueDate` | el vencimiento **del comprobante**, `AAAA-MM-DD` o `null`. **Al nivel del documento**, no dentro de `paymentSchedule`: una factura vence aunque nadie haya programado su pago |
+| `dueDateOrigin` | de dónde salió: `PLAZO_DEL_PROVEEDOR`, o `null` si no hay fecha |
+| `paymentSchedule.plannedPaymentDate` | la fecha que **decidimos** pagar, o `null` mientras nadie la programó |
+| `paymentSchedule.plannedPaymentDateProvisional` | `true` sólo con «factura contra factura», donde hasta que llega la próxima factura la fecha es una estimación |
 
-Son dos datos distintos y por eso viajan los dos: una fecha deducida presentada
-como leída convertiría una estimación nuestra en un vencimiento suyo. Cuando la
-factura se guardó sin programar el pago, `dueDate` va `null` y no una fecha
-inventada.
+Una limitación que te conviene saber: `dueDateOrigin` hoy vale **siempre**
+`PLAZO_DEL_PROVEEDOR`, porque nuestro lector no extrae el vencimiento impreso
+—no hay campo para eso y el OCR no lo busca—, así que la fecha es emisión más el
+plazo configurado del proveedor. El día que el lector aprenda a leerlo se suma
+`IMPRESO` y lo vas a poder distinguir sin tocar el contrato.
 
-El contrato v1 es abierto —no tiene `additionalProperties: false`— así que
-agregarlos **no lo cambia ni mueve su hash**.
+El contrato v1 es abierto —y no define ningún campo de vencimiento— así que nada
+de esto lo cambia ni mueve su hash.
+
+Probado de punta a punta en
+`tests/integration/homologacion-punta-a-punta.test.ts`: con el pago sin
+programar, `dueDate` llega con el vencimiento, `plannedPaymentDate` llega `null`
+y la fecha del vencimiento **no aparece en ningún campo que hable de pago**. Con
+el pago programado llegan las dos y son distintas.
+
+**3. Un solo asiento aunque se reenvíe.** Probado contra un receptor que
+deduplica por clave y lleva su propio libro: un envío y tres reenvíos
+deliberados dejan **un** asiento, con la misma clave, el mismo sobre byte por
+byte y la misma firma. Ningún 422, o sea que nunca llegó la misma clave con otro
+contenido. Lo que no puedo probar desde acá es que el Contabilidad **real**
+deduplique: eso necesita el secreto compartido.
 
 ## Lo que NO va a llegar todavía
 
