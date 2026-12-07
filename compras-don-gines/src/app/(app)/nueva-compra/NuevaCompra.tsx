@@ -264,7 +264,20 @@ export function NuevaCompra({
       const { leerYControlar } = await import('@/lib/cliente/ocr/circuito');
       const salida = await leerYControlar({
         documentId,
-        fuentes: archivos.map((a) => ({ archivo: a.archivo, nombre: a.nombre })),
+        /*
+         * Se sube la foto optimizada y se lee la original.
+         *
+         * Son dos necesidades distintas y tiran para lados opuestos: subir
+         * pesa en la red de datos del local, leer pesa en el detalle de los
+         * dígitos. Antes ganaba la primera para las dos cosas, y la segunda
+         * vuelta releía la misma copia recomprimida —más grande, igual de
+         * borrosa—. El archivo original no se sube ni sale del teléfono.
+         */
+        fuentes: archivos.map((a) => ({
+          archivo: a.archivo,
+          nombre: a.nombre,
+          original: a.original,
+        })),
         maximoIntentos,
         alAvanzar: (a) => marcarEtapa(a.etapa, a.detalle, a.avance),
         alEsperar: setDespertando,

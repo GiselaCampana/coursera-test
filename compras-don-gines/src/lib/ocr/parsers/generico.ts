@@ -70,6 +70,33 @@ export const analizadorGenerico: AnalizadorComprobante = {
 
     const summary = parseSummaryFromText(textos.resumen || textos.completo);
 
+    /*
+     * Si el recorte del pie no trajo el total, se busca en la página entera.
+     *
+     * Es la contracara de lo de arriba, y hace falta por la misma razón: el
+     * recorte casi siempre se lee mejor, pero no siempre. En el pie de esta
+     * factura los totales están en un recuadro reglado, y el recorte ampliado
+     * le da al OCR las líneas del marco en primer plano: la fila de etiquetas
+     * sale como «(me — | Emo —— [ame %» y la palabra TOTAL se pierde. En la
+     * página completa, con el recuadro chico, sale «TOTAL» limpio y la fila de
+     * importes entera.
+     *
+     * Se completa sólo el total, y sólo si falta: lo demás que haya salido del
+     * recorte se respeta. El total de la página pasa por la misma comprobación
+     * que cualquier otro —tiene que cerrar contra las columnas de su propia
+     * fila— y la búsqueda se corta antes del «Saldo Actual», así que esto no es
+     * una puerta para que entre la deuda de la cuenta corriente.
+     */
+    if (textos.resumen && summary.total === null && textos.completo) {
+      const dePaginaCompleta = parseSummaryFromText(textos.completo);
+      if (dePaginaCompleta.total !== null) {
+        summary.total = dePaginaCompleta.total;
+        observaciones.push(
+          'El total no salió en el recorte del pie: se tomó de la lectura de la página completa.',
+        );
+      }
+    }
+
     if (items.length === 0) {
       /*
        * Decir qué comprobante es, no sólo que no se entendió.

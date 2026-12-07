@@ -41,6 +41,18 @@ export interface AvanceLectura {
 export interface FuentePagina {
   archivo: Blob;
   nombre: string;
+  /**
+   * El archivo tal como salió del teléfono, sin la recompresión previa a subir.
+   *
+   * Es lo que se lee en la segunda vuelta. El que se sube es `archivo`, bajado
+   * de peso para no mandar doce megabytes por la red de datos del local, y esa
+   * recompresión es parte del problema: la factura que falló en Safari pesaba
+   * 1,5 MB y se subió en 935 kB. Lo que se perdió ahí son justamente los
+   * dígitos chicos de las columnas de cantidad.
+   *
+   * Opcional: cuando no viene, la relectura usa `archivo`, que es lo que había.
+   */
+  original?: Blob | null;
 }
 
 export interface LecturaPagina {
@@ -265,15 +277,90 @@ export class SesionLectura {
         return resultado;
       };
 
+      /*
+       * En la relectura, la tabla y el pie salen del archivo original.
+       *
+       * La página se reduce a `LADO_PAGINA` para ubicar las zonas, y para eso
+       * alcanza. Pero el recorte que se manda a leer salía de esa página ya
+       * reducida, y ampliarlo no devuelve el detalle que se perdió: agranda
+       * píxeles borrosos. Medido sobre la factura que falló en Safari, la misma
+       * foto a 1449 px de ancho da 88 de confianza y 12 de 14 datos clave, y a
+       * 864 px da 68 y 7 de 14 —se pierde el TOTAL—. No es el contraste: a
+       * tamaño chico, realzar no recupera nada.
+       *
+       * Son las dos zonas donde está lo que se carga —las columnas de cantidad
+       * y los importes—, así que la segunda vuelta las va a buscar al archivo.
+       * Si no se puede, se sigue con la página reducida y limpiada fuerte, que
+       * es lo que había.
+       */
+      const original = focalizada ? await this.mapaDelOriginal(i) : null;
+      const mapaDeZonas = original ?? mapa;
+      /*
+       * Sobre el original NO se limpia fuerte.
+       *
+       * El filtro de mediana y el realce existen para rescatar un recorte
+       * reducido y borroso. Sobre el recorte a resolución completa deforman los
+       * dígitos en vez de rescatarlos, que es la misma razón por la que la
+       * primera vuelta tampoco los usa.
+       */
+      const limpiezaFuerte = focalizada && original === null;
+      if (focalizada && original) {
+        this.observaciones.push(
+          'La segunda lectura de la tabla y del pie se hizo sobre el archivo original ' +
+            'a resolución completa, no sobre la copia reducida.',
+        );
+      }
+
       // --- Tabla de artículos, recortada y ampliada ---
       let textoArticulos: string | null = null;
       let filasEnLaTabla = 0;
       if (regiones.articulos) {
         this.avisar({ etapa: 'LEYENDO_ARTICULOS', avance: null, pagina: numero, totalPaginas: total });
         const region = focalizada ? ensanchar(regiones.articulos, 0.08) : regiones.articulos;
-        const tabla = await cronometrar('Tabla de artículos', () =>
-          this.leerTabla(mapa, region, focalizada, regiones.filasDetectadas),
+        let tabla = await cronometrar('Tabla de artículos', () =>
+          this.leerTabla(mapaDeZonas, region, limpiezaFuerte, regiones.filasDetectadas),
         );
+
+        /*
+         * La segmentación que le cae bien a esta tabla no es la misma de siempre.
+         *
+         * SINGLE_COLUMN es lo correcto en la factura de veintitrés renglones
+         * regleados: declarada un bloque único, Tesseract la segmenta mal y
+         * devuelve un solo renglón. Pero en una tabla de dos renglones anchos y
+         * bajos hace justo lo contrario: toma cada COLUMNA como una columna de
+         * texto, y devuelve las descripciones en unas líneas y los importes en
+         * otras. El renglón deja de existir como renglón.
+         *
+         * Medido sobre la factura que falló en Safari: en columna salen las dos
+         * descripciones y ningún número; en bloque salen los dos renglones
+         * completos, con código, cajas, kilos por caja, kilos totales, precio e
+         * importe. Y la confianza que informa Tesseract no sirve para elegir
+         * —da 91 a la lectura que perdió todos los números y 68 a la que los
+         * trajo—, así que se decide contando filas con forma de renglón.
+         *
+         * Se paga la pasada extra sólo cuando la primera trajo menos filas de
+         * las que el detector vio en la imagen: si ya están todas, no hay nada
+         * que ganar y en un teléfono cada pasada son segundos.
+         */
+        if (focalizada && tabla.filasLeidas < regiones.filasDetectadas) {
+          const enBloque = await cronometrar('Tabla de artículos, en bloque', () =>
+            this.leerTabla(
+              mapaDeZonas,
+              region,
+              limpiezaFuerte,
+              regiones.filasDetectadas,
+              PSM.SINGLE_BLOCK,
+            ),
+          );
+          if (enBloque.filasLeidas > tabla.filasLeidas) {
+            this.observaciones.push(
+              'La tabla de artículos se leyó mejor tratándola como un bloque que como ' +
+                `una columna de renglones: ${enBloque.filasLeidas} filas contra ${tabla.filasLeidas}.`,
+            );
+            tabla = enBloque;
+          }
+        }
+
         textoArticulos = tabla.texto;
         filasEnLaTabla = tabla.filasLeidas;
       }
@@ -286,7 +373,7 @@ export class SesionLectura {
         // El pie es un recuadro de etiquetas a la izquierda e importes a la
         // derecha: también son renglones apilados, no un párrafo.
         textoResumen = await cronometrar('Pie con los totales', () =>
-          this.leerRegion(mapa, region, focalizada, 'LEYENDO_RESUMEN', PSM.SINGLE_COLUMN),
+          this.leerRegion(mapaDeZonas, region, limpiezaFuerte, 'LEYENDO_RESUMEN', PSM.SINGLE_COLUMN),
         );
       }
 
@@ -364,7 +451,7 @@ export class SesionLectura {
     return {
       intento,
       estrategia: focalizada
-        ? `Relectura focalizada de la tabla y del pie, con recortes ensanchados y limpieza reforzada${motivo ? `. Motivo: ${motivo}` : ''}`
+        ? `Relectura focalizada de la tabla y del pie por separado, recortadas del archivo original a resolución completa cuando se pudo, con recortes ensanchados${motivo ? `. Motivo: ${motivo}` : ''}`
         : 'Lectura completa de la página, más recortes de la tabla y del pie',
       proveedor: PROVEEDOR,
       modelo: MODELO,
@@ -506,16 +593,11 @@ export class SesionLectura {
     region: Region,
     agresivo: boolean,
     filasEsperadas: number,
+    psm: PSM = PSM.SINGLE_COLUMN,
   ): Promise<{ texto: string; filasLeidas: number }> {
     const franjas = this.cuantasFranjas(region);
     if (franjas === 1) {
-      const texto = await this.leerRegion(
-        mapa,
-        region,
-        agresivo,
-        'LEYENDO_ARTICULOS',
-        PSM.SINGLE_COLUMN,
-      );
+      const texto = await this.leerRegion(mapa, region, agresivo, 'LEYENDO_ARTICULOS', psm);
       return { texto, filasLeidas: contarFilasLegibles(texto) };
     }
 
@@ -546,9 +628,7 @@ export class SesionLectura {
     for (const division of [franjas, franjas + 1]) {
       if (division > franjas && alcanzaConUnaDivision(filasLeidas, filasEsperadas)) break;
       for (const franja of this.franjasDe(region, division)) {
-        partes.push(
-          await this.leerRegion(mapa, franja, agresivo, 'LEYENDO_ARTICULOS', PSM.SINGLE_COLUMN),
-        );
+        partes.push(await this.leerRegion(mapa, franja, agresivo, 'LEYENDO_ARTICULOS', psm));
       }
       filasLeidas = contarFilasLegibles(partes.join('\n'));
     }
@@ -604,17 +684,38 @@ export class SesionLectura {
     etapa: EtapaLectura,
     psm: PSM = PSM.SINGLE_BLOCK,
   ): Promise<string | null> {
-    const fuente = this.fuentes[indice];
-    if (!fuente) return null;
+    const mapa = await this.mapaDelOriginal(indice);
+    if (!mapa) return null;
     try {
-      const cruda = await mapaDesdeBlob(fuente.archivo);
-      const { mapa } = prepararPagina(cruda, { reducir: false });
       const recorte = prepararRecorte(recortar(mapa, region));
       const lectura = await leerMapa(recorte, { psm }, (p) => this.progresoDelLector(p, etapa));
       return lectura.texto;
     } catch {
       // Una lectura dirigida que falla no puede tumbar la lectura entera: lo
       // que ya se leyó sigue valiendo.
+      return null;
+    }
+  }
+
+  /**
+   * La página a resolución completa, decodificada del archivo que se subió.
+   *
+   * No se guarda en memoria: una foto de teléfono descomprimida son decenas de
+   * megabytes, y tener la reducida y la original a la vez durante toda la
+   * lectura es lo que hace que el navegador del celular mate la pestaña. Se
+   * pide donde se usa y se suelta al terminar con esa página.
+   *
+   * Devuelve null si no se puede —un PDF, un archivo que ya no está, memoria
+   * que no alcanza— y entonces se sigue con la página reducida, que es lo que
+   * había antes.
+   */
+  private async mapaDelOriginal(indice: number): Promise<Mapa | null> {
+    const fuente = this.fuentes[indice];
+    if (!fuente) return null;
+    try {
+      const cruda = await mapaDesdeBlob(fuente.original ?? fuente.archivo);
+      return prepararPagina(cruda, { reducir: false }).mapa;
+    } catch {
       return null;
     }
   }

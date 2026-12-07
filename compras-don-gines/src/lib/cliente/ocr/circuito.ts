@@ -19,6 +19,13 @@ import type { ZonaAReleer } from '@/lib/ocr/types';
 export interface FuenteDePagina {
   archivo: Blob;
   nombre: string;
+  /**
+   * El archivo sin la recompresión previa a subir, para la segunda vuelta.
+   *
+   * Ver `FuentePagina.original` en el lector. Cuando no viene, la relectura usa
+   * `archivo`.
+   */
+  original?: Blob | null;
 }
 
 export interface AvanceDeCircuito {
@@ -70,7 +77,9 @@ export async function leerYControlar(entrada: EntradaDeCircuito): Promise<Salida
   });
 
   alAvanzar({ etapa: 'PREPARANDO_IMAGENES' });
-  await sesion.preparar(fuentes.map((f) => ({ archivo: f.archivo, nombre: f.nombre })));
+  await sesion.preparar(
+    fuentes.map((f) => ({ archivo: f.archivo, nombre: f.nombre, original: f.original ?? null })),
+  );
 
   const observaciones: string[] = [];
   let intento = 1;

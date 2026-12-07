@@ -17,6 +17,19 @@ const CALIDAD = 0.86;
 
 export interface ArchivoPreparado {
   archivo: File;
+  /**
+   * El archivo tal como lo eligió el usuario, sin recomprimir.
+   *
+   * `archivo` es el que se sube, bajado de peso. Pero el lector lo necesita sin
+   * tocar para la segunda vuelta: la recompresión a calidad 0,86 se lleva
+   * justamente los dígitos chicos de las columnas de cantidad, que es lo que
+   * falló con la factura de Safari —1,5 MB subidos en 935 kB—. Cuando no hubo
+   * recompresión, es el mismo objeto que `archivo`.
+   *
+   * No cuesta memoria extra: es el File que el navegador ya tiene abierto, no
+   * una copia descomprimida.
+   */
+  original: File;
   nombre: string;
   /** Vista previa para la miniatura. Hay que revocarla al descartar el archivo. */
   vistaPrevia: string | null;
@@ -77,6 +90,7 @@ export async function prepararArchivo(archivo: File): Promise<ArchivoPreparado> 
   if (esPdf) {
     return {
       archivo,
+      original: archivo,
       nombre: archivo.name || 'comprobante.pdf',
       vistaPrevia: null,
       esPdf: true,
@@ -92,6 +106,7 @@ export async function prepararArchivo(archivo: File): Promise<ArchivoPreparado> 
 
   const sinCambios = (medidas?: { ancho: number; alto: number }): ArchivoPreparado => ({
     archivo,
+    original: archivo,
     nombre: archivo.name || 'foto.jpg',
     vistaPrevia: URL.createObjectURL(archivo),
     esPdf: false,
@@ -140,6 +155,7 @@ export async function prepararArchivo(archivo: File): Promise<ArchivoPreparado> 
 
   return {
     archivo: optimizado,
+    original: archivo,
     nombre,
     vistaPrevia: URL.createObjectURL(optimizado),
     esPdf: false,
