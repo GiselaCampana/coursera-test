@@ -47,13 +47,30 @@ import { encolar } from '@/lib/services/contabilidad/bandeja';
  * no deduplicaría nada.
  */
 
-/** Los tipos de evento de Compras que entran en el control. */
+/**
+ * Los tipos de evento de Compras que entran en el control.
+ *
+ * **`RECEPCION_APLICADA` no está, y es a propósito.** El contrato lo pone en
+ * `contabilidad.stock`, no en `contabilidad.compras`: la recepción es el
+ * movimiento físico, y el movimiento físico lo informa Stock. Compras informa
+ * las facturas, las obligaciones, las notas de crédito y los pagos.
+ *
+ * Estaba en esta lista, y era el principio de un problema real. Compras nunca
+ * lo emitió, así que hoy no duplicaba nada; pero un control que dice cubrir un
+ * tipo que no le corresponde es una invitación a que mañana alguien lo emita
+ * «para completar el control». El día que Stock publique sus recepciones,
+ * Contabilidad tendría el mismo movimiento informado por dos módulos y dos
+ * controles diarios reclamándolo cada uno como suyo. Esa es exactamente la
+ * confusión que la división de responsabilidades existe para evitar.
+ *
+ * Quitarlo no deja ningún hueco: un control sólo informa lo que hay en la
+ * bandeja, y no hay ni hubo recepciones de Compras en la bandeja.
+ */
 const TIPOS_DE_COMPRAS = [
   'FACTURA_PROVEEDOR',
   'NOTA_CREDITO_PROVEEDOR',
   'PAGO_PROVEEDOR',
   'COMPROBANTE_ANULADO',
-  'RECEPCION_APLICADA',
 ] as const;
 
 /**
