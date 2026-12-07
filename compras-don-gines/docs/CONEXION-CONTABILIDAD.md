@@ -7,42 +7,51 @@ toca: usa otro servicio, otra base, otros secretos y otro archivo de Render.
 - **Receptor:** `https://contabilidad-don-gines-homologacion.onrender.com`
 - **Contrato:** `contabilidad.compras` v1, sha256 `422f4f95…c39e3` — **sin cambios**
 
-> **Falta una pieza del lado de Contabilidad.** Ver el punto 0: el servicio está
-> vivo, pero **todavía no expone la ruta que recibe los eventos**. Todo lo que
-> sigue está listo y probado; el circuito no cierra hasta que exista esa ruta.
+> **La conexión está verificada contra el servicio real.** Falta una sola cosa:
+> el secreto compartido. Ver el punto 0.
 
 ## 0. Qué se midió contra el receptor
 
-Probado el 2026-12-07 contra `https://contabilidad-don-gines-homologacion.onrender.com`:
+Probado el 2026-12-07 contra `https://contabilidad-don-gines-homologacion.onrender.com`.
 
-| Pedido | Respuesta |
+El servicio vive y es el correcto:
+
+```
+GET /api/salud  ->  200  {"estado":"OK","ambiente":"homologacion","version":"7f8f57f"}
+```
+
+Y la ruta que usa el publicador existe y hace lo que tiene que hacer. Con un
+sobre **sintético** bien formado, firmado con un secreto **inventado**:
+
+```
+POST /api/v1/integraciones/eventos
+  ->  401  {"estado":"RECHAZADO","motivo":"Firma inválida para COMPRAS."}
+```
+
+Esa es la respuesta correcta y es la prueba que importa: el receptor **aceptó la
+forma del contrato** —si no, habría contestado `400 «El sobre no tiene la forma
+esperada.»`, que es lo que devuelve con un cuerpo vacío— y **verificó la firma
+por sistema de origen**, nombrando `COMPRAS`. El circuito está armado de punta a
+punta; lo único que falta es que las dos puntas tengan el mismo secreto.
+
+Nuestro publicador trata el `401` como definitivo y **no lo reintenta**, que es
+lo correcto: una firma que no valida no mejora reintentando.
+
+### Una advertencia para no perder una tarde
+
+`CONTABILIDAD_EVENTOS_URL` es el **origen desnudo**, sin ruta. El publicador le
+agrega `/api/v1/integraciones/eventos` solo.
+
+Y ojo con el `v1`, porque me hizo perder el rato: Contabilidad tiene **dos**
+familias de rutas de integración y se parecen demasiado.
+
+| Ruta | Qué es |
 | --- | --- |
-| `GET /api/salud` | `200` — `{"estado":"OK","ambiente":"homologacion","version":"7f8f57f"}` |
-| `GET /api/integraciones/eventos` | `401 NO_AUTENTICADO` — «Sesión inexistente o vencida» |
-| `GET /api/integraciones/conciliacion` | `401 NO_AUTENTICADO` |
-| `GET /api/integraciones/catalogo` | `401 NO_AUTENTICADO` |
-| `POST /api/integraciones/eventos` | **`404` — «Ruta inexistente»** |
+| `/api/v1/integraciones/eventos` | **la de publicar.** `POST`, firma HMAC en el cuerpo, sin sesión |
+| `/api/integraciones/eventos` | la de la consola. `GET`, con sesión de usuario; en `POST` contesta `404` |
 
-El servicio es el correcto —se identifica como `homologacion`— y su consola de
-integraciones existe: lista eventos, conciliación, catálogo y rechazados. Pero
-esas rutas son **de lectura y con sesión de usuario**. Un publicador
-servidor-a-servidor no tiene sesión: firma con HMAC-SHA256 y no usa cookies.
-
-Se probaron además, con cuerpo vacío, nueve rutas plausibles de ingreso
-(`…/ingresar`, `…/recibir`, `…/entrada`, `…/publicar`, `…/lotes`,
-`…/eventos/lote`, `…/compras`, `…/webhook`, `/api/integraciones`). **Las nueve
-contestaron `404`.**
-
-Conclusión, sin adornos: **no hay dónde publicar todavía.** No invento una ruta
-ni la dejo escrita como si existiera. Lo que Contabilidad tiene que definir son
-tres cosas:
-
-1. La **ruta** que recibe el sobre (`POST`), para ponerla en `CONTABILIDAD_EVENTOS_URL`.
-2. El **encabezado de la firma** HMAC-SHA256 y cómo espera el prefijo.
-3. Si acepta **un sobre por pedido o un lote**.
-
-Con esas tres, la conexión es cargar una variable y desplegar: del lado de
-Compras no queda código por escribir.
+Sin el `v1` la respuesta es `404 «Ruta inexistente»`, que se lee igual que «la
+integración no existe todavía» y no lo es.
 
 ## 1. El servicio
 
@@ -55,10 +64,7 @@ Compras no queda código por escribir.
    exactamente dos, `compras-homologacion` y `compras-homologacion-db`. Si
    aparece `compras-don-gines`, está leyendo el archivo de producción: borrar
    el Blueprint **sin sincronizar**.
-4. Render pide los cuatro valores marcados `sync: false`: los tres secretos y
-   `CONTABILIDAD_EVENTOS_URL`. Ver el punto 3. **La URL se deja vacía** hasta
-   que Contabilidad defina la ruta (punto 0); con ella vacía el servicio
-   arranca y funciona igual, sólo que sin publicar.
+4. Render pide los tres secretos marcados `sync: false`. Ver el punto 3.
 
 Todo lo de este Blueprint es plan **free**: no contrata nada pago.
 
@@ -86,7 +92,7 @@ Las que fija el Blueprint:
 
 | Variable | Valor | Por qué |
 | --- | --- | --- |
-| `CONTABILIDAD_EVENTOS_URL` | **pendiente** — el origen más la ruta que Contabilidad defina (ver punto 0) | sin ella el publicador queda apagado y Compras funciona igual |
+| `CONTABILIDAD_EVENTOS_URL` | `https://contabilidad-don-gines-homologacion.onrender.com` — **el origen, sin ruta** (ver punto 0) | sin ella el publicador queda apagado y Compras funciona igual |
 | `CONTABILIDAD_AMBIENTE` | `homologacion` | el código **verifica** este valor: con `produccion` se niega a publicar |
 | `CONTABILIDAD_CUIT_COMPRADOR` | *(vacía)* | con dos entidades, un CUIT único manda San Martín a revisión |
 | `CONTABILIDAD_ENVIO_INMEDIATO` | `1` | intenta enviar apenas se confirma, sin esperar la tarea |
@@ -110,12 +116,10 @@ disparar nuestra ruta de envío.
 ## 4. Publicar y conectar
 
 1. Sincronizar el Blueprint y esperar el primer despliegue.
-2. Cargar los tres secretos, dejar `CONTABILIDAD_EVENTOS_URL` **vacía** por
-   ahora, y **Manual Deploy → Clear build cache & deploy**, para que el
-   servicio arranque con ellos.
-2b. Cuando Contabilidad informe la ruta (punto 0): cargarla completa en
-   `CONTABILIDAD_EVENTOS_URL` y volver a desplegar. Recién ahí se enciende el
-   publicador. Es el único cambio que falta del lado de Compras.
+2. Cargar los tres secretos y **Manual Deploy → Clear build cache & deploy**,
+   para que el servicio arranque con ellos. `CONTABILIDAD_SECRETO_COMPRAS` es
+   el que falta para que el `401` del punto 0 pase a `200`: tiene que ser
+   **idéntico** al que tiene cargado Contabilidad de homologación.
 3. Comprobar que vive y qué versión corre:
    ```bash
    curl -s https://compras-homologacion.onrender.com/api/health
