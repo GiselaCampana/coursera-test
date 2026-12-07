@@ -94,10 +94,19 @@ services:
 
       # --- Contabilidad ---------------------------------------------------
       #
-      # La URL del receptor de homologación. Sin esta variable el publicador
-      # queda apagado y Compras funciona igual, sin encolar nada.
+      # La URL COMPLETA del receptor de homologación: origen + la ruta que
+      # recibe el sobre. Va `sync: false` y no con un valor fijo porque esa
+      # ruta todavía no existe: medido el 2026-12-07,
+      # `POST https://contabilidad-don-gines-homologacion.onrender.com/api/integraciones/eventos`
+      # contesta 404 «Ruta inexistente» (el servicio vive y se identifica como
+      # `homologacion`, pero sus rutas de integración son de lectura y con
+      # sesión de usuario). Ver el punto 0 de docs/CONEXION-CONTABILIDAD.md.
+      #
+      # Dejarla VACÍA hasta tener la ruta. Sin ella el publicador queda apagado
+      # y Compras funciona igual, sin encolar nada: es la opción segura, no un
+      # pendiente olvidado. Una URL inventada llenaría la bandeja de errores.
       - key: CONTABILIDAD_EVENTOS_URL
-        value: https://contabilidad-don-gines-homologacion.onrender.com
+        sync: false
 
       # El ambiente, que el código verifica: si dijera «produccion» se niega a
       # arrancar la publicación. Es una guarda, no una etiqueta.
