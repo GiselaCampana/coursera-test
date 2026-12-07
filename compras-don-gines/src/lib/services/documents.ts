@@ -353,6 +353,8 @@ export function itemToColumns(item: CostedItem) {
     pieceCount: item.pieceCount,
     totalWeightKg: item.totalWeightKg?.toString() ?? null,
     avgPieceWeightKg: item.avgPieceWeightKg?.toString() ?? null,
+    quantityFromPrint: item.quantityFromPrint,
+    suggestedWeightKg: item.suggestedWeightKg?.toString() ?? null,
     unitNetPrice: item.unitNetPrice.toString(),
     grossSubtotal: item.grossSubtotal.toString(),
     grossFromPrint: item.grossFromPrint,

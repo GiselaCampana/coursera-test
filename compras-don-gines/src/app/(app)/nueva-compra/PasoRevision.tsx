@@ -51,6 +51,10 @@ interface ArticuloEditable {
    */
   bruto: string;
   brutoImpreso: boolean;
+  /** false cuando la cantidad no se leyó del comprobante: el cero es un faltante. */
+  cantidadImpresa: boolean;
+  /** Peso estimado para confirmar. Nunca se escribe solo en la cantidad. */
+  pesoSugerido: string | null;
   descuentoPct: string;
   ivaTasa: string;
   productoId: string;
@@ -100,6 +104,17 @@ const vacio = (v: string | null | undefined) => (v === null || v === undefined ?
 const editable = (v: string | null | undefined, decimales = 2) =>
   v === null || v === undefined || v.trim() === '' ? '' : formatQty(v, decimales);
 
+/**
+ * ¿Este renglón sigue esperando que alguien lea su cantidad?
+ *
+ * Son las dos cosas a la vez: que el lector no la trajo y que todavía está en
+ * blanco. Una vez que alguien la escribe deja de estar pendiente —el control se
+ * apaga y la compra se puede confirmar— pero el renglón conserva la nota de que
+ * ese número no salió del comprobante.
+ */
+const cantidadPendiente = (a: { cantidadImpresa: boolean; cantidad: string }) =>
+  !a.cantidadImpresa && a.cantidad.trim() === '';
+
 export function PasoRevision({
   comprobante,
   proveedores,
@@ -139,7 +154,17 @@ export function PasoRevision({
       renglon: a.renglon,
       codigo: a.codigo,
       descripcion: a.descripcion,
-      cantidad: editable(a.cantidad),
+      /*
+       * Una cantidad que no se leyó arranca en blanco, no en «0,00».
+       *
+       * `editable('0')` devuelve «0,00», y eso es lo que se veía: un cero con
+       * formato de dato, en el mismo lugar donde va un kilaje leído del papel.
+       * Quien revisa no tiene con qué distinguirlo de un cero impreso, y el
+       * renglón se confirma con cantidad cero e importe entero.
+       */
+      cantidad: a.cantidadImpresa ? editable(a.cantidad) : '',
+      cantidadImpresa: a.cantidadImpresa,
+      pesoSugerido: a.pesoSugerido,
       unidad: a.unidad,
       piezas: a.piezas?.toString() ?? '',
       precioUnitario: editable(a.precioUnitario),
@@ -356,6 +381,17 @@ export function PasoRevision({
       supplierCode: a.codigo,
       description: a.descripcion,
       quantity: a.cantidad || '0',
+      /*
+       * Si sigue en blanco, la cantidad sigue pendiente.
+       *
+       * Escribirla es decir «la leí del papel», y ahí deja de estar pendiente:
+       * el control se apaga y la compra se puede confirmar. Mientras el campo
+       * esté vacío el cero que viaja es un faltante, y tiene que viajar
+       * marcado para que el informe de esta pantalla diga lo mismo que el del
+       * servidor.
+       */
+      quantityFromPrint: !cantidadPendiente(a),
+      suggestedWeightKg: a.pesoSugerido ?? undefined,
       unit: a.unidad,
       pieceCount: a.piezas ? Number(a.piezas) : null,
       unitNetPrice: a.precioUnitario || '0',
@@ -524,6 +560,17 @@ export function PasoRevision({
         codigo: null,
         descripcion: '',
         cantidad: '',
+        /*
+         * Un renglón agregado a mano no tiene nada pendiente que avisar.
+         *
+         * El aviso de cantidad pendiente habla de algo concreto: el lector vio
+         * el renglón y no pudo leer su cantidad. Acá el renglón lo está creando
+         * quien tiene el papel delante, así que poner el aviso sería ruido. Lo
+         * que igual protege es el control: cantidad cero con importe no se
+         * confirma, venga de donde venga.
+         */
+        cantidadImpresa: true,
+        pesoSugerido: null,
         bruto: '',
         brutoImpreso: false,
         unidad: 'KG',
@@ -614,6 +661,8 @@ export function PasoRevision({
           supplierCode: a.codigo,
           description: a.descripcion,
           quantity: a.cantidad || '0',
+          quantityFromPrint: !cantidadPendiente(a),
+          suggestedWeightKg: a.pesoSugerido ?? undefined,
           unit: a.unidad,
           pieceCount: a.piezas ? Number(a.piezas) : null,
           unitNetPrice: a.precioUnitario || '0',
@@ -1342,19 +1391,74 @@ export function PasoRevision({
                 </div>
 
                 <div className="fila fila-3">
+                  {/*
+                    La cantidad que el lector no pudo leer se dice, no se rellena.
+                    Es el renglón de cajas y kilos: el comprobante imprime «4
+                    cajas · 5 kg por caja · 20 kg totales» y la columna de kilos
+                    totales no se leyó. Los 5 kg por caja NO son la cantidad
+                    comprada, así que no se ponen ahí, y el cero que el dominio
+                    necesita para calcular no se muestra como si fuera un dato.
+
+                    El peso que se puede deducir del importe y el precio se
+                    ofrece aparte, como sugerencia y con un botón: confirmarlo es
+                    un acto de quien tiene el papel delante, no un valor que ya
+                    viene puesto.
+                  */}
                   <div className="campo">
                     <label htmlFor={`cant-${articulo.clave}`}>
-                      {articulo.unidad === 'KG' ? 'Kilos' : 'Unidades'}
+                      {cantidadPendiente(articulo)
+                        ? 'Cantidad pendiente'
+                        : articulo.unidad === 'KG'
+                          ? 'Kilos'
+                          : 'Unidades'}
                     </label>
                     <input
                       id={`cant-${articulo.clave}`}
                       type="text"
                       inputMode="decimal"
                       value={articulo.cantidad}
+                      placeholder={cantidadPendiente(articulo) ? 'Sin leer' : undefined}
+                      aria-invalid={cantidadPendiente(articulo) || undefined}
+                      aria-describedby={
+                        articulo.cantidadImpresa ? undefined : `cant-nota-${articulo.clave}`
+                      }
                       onChange={(e) =>
                         actualizarArticulo(articulo.clave, 'cantidad', e.target.value)
                       }
                     />
+                    {!articulo.cantidadImpresa ? (
+                      <p className="aviso-sin-producto" id={`cant-nota-${articulo.clave}`}>
+                        {cantidadPendiente(articulo) ? (
+                          <>
+                            No se leyó del comprobante.{' '}
+                            {articulo.unidad === 'KG'
+                              ? 'Son los kilos totales del renglón, no los kilos por caja.'
+                              : 'Hay que leerla del comprobante.'}{' '}
+                            {articulo.pesoSugerido ? (
+                              <>
+                                Sugerencia a confirmar:{' '}
+                                <button
+                                  type="button"
+                                  className="boton boton-secundario boton-chico"
+                                  onClick={() =>
+                                    actualizarArticulo(
+                                      articulo.clave,
+                                      'cantidad',
+                                      editable(articulo.pesoSugerido),
+                                    )
+                                  }
+                                >
+                                  {editable(articulo.pesoSugerido)}
+                                  {articulo.unidad === 'KG' ? ' kg' : ''}
+                                </button>
+                              </>
+                            ) : null}
+                          </>
+                        ) : (
+                          <>Completada a mano: el lector no la trajo del comprobante.</>
+                        )}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="campo">
                     <label htmlFor={`precio-${articulo.clave}`}>Precio unitario</label>

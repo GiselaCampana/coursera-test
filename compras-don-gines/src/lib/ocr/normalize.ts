@@ -31,7 +31,20 @@ export function toRawItems(items: OcrItem[] | null | undefined): RawItem[] {
         lineNumber: item.lineNumber ?? index + 1,
         supplierCode: item.supplierCode ?? null,
         description: item.description.trim(),
+        /*
+         * El cero que hay que poner, y la marca de que es un cero puesto.
+         *
+         * El dominio necesita un número para calcular, así que una cantidad
+         * ilegible entra como cero. Lo que NO se pierde es de dónde vino: con
+         * `quantityFromPrint` en false, el control frena la confirmación y la
+         * pantalla muestra «Cantidad pendiente» en lugar de «0 kg».
+         *
+         * Sin esto, la decisión de dejar la cantidad pendiente en el lector se
+         * deshacía acá en silencio, en esta misma línea.
+         */
         quantity: num(item.quantity) ?? '0',
+        quantityFromPrint: num(item.quantity) !== undefined,
+        suggestedWeightKg: num(item.pesoSugeridoKg),
         unit,
         pieceCount: item.pieceCount ?? null,
         totalWeightKg: num(item.totalWeightKg),

@@ -117,6 +117,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
         codigo: item.supplierCode,
         descripcion: item.description,
         cantidad: item.quantity.toString(),
+        cantidadImpresa: item.quantityFromPrint,
+        pesoSugerido: item.suggestedWeightKg?.toString() ?? null,
         unidad: item.unit,
         piezas: item.pieceCount,
         pesoTotal: item.totalWeightKg?.toString() ?? null,

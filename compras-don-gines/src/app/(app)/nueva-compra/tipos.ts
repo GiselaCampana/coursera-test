@@ -24,6 +24,17 @@ export interface ArticuloRevision {
   codigo: string | null;
   descripcion: string;
   cantidad: string;
+  /**
+   * false cuando la cantidad no se leyó del comprobante.
+   *
+   * El cero que trae `cantidad` en ese caso es un dato que falta, no un dato.
+   * La pantalla tiene que mostrar «Cantidad pendiente» y el campo vacío: un
+   * «0 kg» ahí invita a confirmarlo sin mirar el papel, y un renglón con
+   * cantidad cero e importe entero entra al stock sin costo por kilo.
+   */
+  cantidadImpresa: boolean;
+  /** Peso estimado para confirmar. Nunca reemplaza a la cantidad. */
+  pesoSugerido: string | null;
   unidad: 'KG' | 'UNIT';
   piezas: number | null;
   pesoTotal: string | null;

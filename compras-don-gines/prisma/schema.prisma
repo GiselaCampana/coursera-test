@@ -668,6 +668,21 @@ model DocumentItem {
   pieceCount       Int?
   totalWeightKg    Decimal?     @db.Decimal(14, 4)
   avgPieceWeightKg Decimal?     @db.Decimal(14, 4)
+  /// false si la cantidad NO salió del comprobante y el cero es un dato que falta.
+  ///
+  /// `quantity` no puede ser nulo: media aplicación calcula con él. Así que una
+  /// cantidad ilegible entra como cero y esta columna dice que ese cero no se
+  /// leyó. Es el mismo recurso que `grossFromPrint` para el importe, y por el
+  /// mismo motivo: un cero que falta y un cero impreso no son el mismo dato, y
+  /// sin distinguirlos la pantalla muestra «0 kg» como si alguien lo hubiera
+  /// leído del papel.
+  quantityFromPrint Boolean @default(true)
+  /// Peso estimado con datos legibles, para que alguien lo confirme.
+  ///
+  /// Existe para el renglón que trae cajas y kilos por caja pero cuya columna
+  /// de kilos totales no se pudo leer. Va aparte de `quantity` a propósito: es
+  /// una cuenta, no un dato del comprobante, y nunca ocupa su lugar.
+  suggestedWeightKg Decimal? @db.Decimal(14, 4)
 
   unitNetPrice     Decimal @db.Decimal(18, 4)
   grossSubtotal    Decimal @db.Decimal(18, 4)

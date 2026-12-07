@@ -8,9 +8,30 @@ export interface RawItem {
   supplierCode?: string | null;
   description: string;
   quantity: MoneyInput;
+  /**
+   * false cuando la cantidad NO salió del papel y hubo que poner un cero.
+   *
+   * El dominio necesita un número para calcular, así que una cantidad ilegible
+   * entra como cero; eso no se puede evitar sin volver nulo el campo en media
+   * aplicación. Lo que sí se puede es no perder de dónde vino, igual que con
+   * `grossSubtotal` y su `grossFromPrint`: un cero que el lector no leyó no es
+   * lo mismo que un cero impreso, y la pantalla tiene que decirlo en lugar de
+   * mostrar «0 kg» como si fuera un dato.
+   *
+   * Por omisión true: un renglón armado a mano o por un analizador que no
+   * distingue trae su cantidad leída.
+   */
+  quantityFromPrint?: boolean;
   unit?: Unit;
   pieceCount?: number | null;
   totalWeightKg?: MoneyInput;
+  /**
+   * Peso estimado con datos legibles, para que alguien lo confirme.
+   *
+   * Nunca es la cantidad: viaja aparte justamente para que no se lo confunda
+   * con un dato leído del comprobante.
+   */
+  suggestedWeightKg?: MoneyInput;
   unitNetPrice: MoneyInput;
   /** Si el comprobante lo imprime se respeta; si no, se calcula. */
   grossSubtotal?: MoneyInput;
@@ -31,6 +52,16 @@ export interface CostedItem {
   pieceCount: number | null;
   totalWeightKg: Decimal | null;
   avgPieceWeightKg: Decimal | null;
+  /**
+   * false cuando la cantidad no salió del papel: el cero es un dato que falta.
+   *
+   * Ver `RawItem.quantityFromPrint`. Lo usan el control que frena la
+   * confirmación y la pantalla de revisión, que con esto en false muestra
+   * «Cantidad pendiente» en lugar de un cero.
+   */
+  quantityFromPrint: boolean;
+  /** Peso estimado para confirmar, cuando la cantidad quedó pendiente. */
+  suggestedWeightKg: Decimal | null;
   unitNetPrice: Decimal;
   grossSubtotal: Decimal;
   /**
@@ -379,6 +410,11 @@ export function costItems(items: RawItem[], totals: DocumentTotals): CostedItem[
       pieceCount,
       totalWeightKg,
       avgPieceWeightKg,
+      quantityFromPrint: r.raw.quantityFromPrint !== false,
+      suggestedWeightKg:
+        r.raw.suggestedWeightKg === undefined || r.raw.suggestedWeightKg === null
+          ? null
+          : toDecimal(r.raw.suggestedWeightKg),
       unitNetPrice: r.unitNetPrice,
       grossSubtotal: r.grossSubtotal,
       grossFromPrint: r.grossFromPrint,
