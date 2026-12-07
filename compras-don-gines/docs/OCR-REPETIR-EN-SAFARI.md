@@ -33,37 +33,42 @@ después se borra.
 
 ## Armar el entorno de prueba
 
-Todo esto ya existe para las pruebas end to end; lo único que cambia es que el
-servidor tiene que ser alcanzable desde el teléfono.
+Todo en un comando, desde el repositorio:
 
-1. Base y almacenamiento aparte. `.env.e2e` ya apunta a la base
-   `compras_don_gines_e2e` y al directorio `./.storage-e2e`. **Revisar que
-   `DATABASE_URL` no sea la de producción ni la de trabajo** antes de seguir:
-   el sembrado arranca con un TRUNCATE.
+```bash
+npm run prueba:telefono
+```
 
-   ```bash
-   set -a; . ./.env.e2e; set +a
-   npx prisma migrate deploy   # el sembrado NO aplica las migraciones
-   npm run e2e:seed            # datos sembrados
-   npm run build
-   ```
+Hace lo que hace falta y en el orden que hace falta: carga `.env.e2e`, **se
+niega a seguir si la base no es de prueba**, aplica las migraciones, siembra,
+compila, y levanta el servidor escuchando en toda la red local. Al final
+imprime la dirección que hay que abrir desde el teléfono y los usuarios.
 
-   El `migrate deploy` hace falta de verdad: `npm run e2e:seed` termina
-   diciendo «Datos de prueba listos» aunque la base esté dos migraciones atrás,
-   y entonces lo que falla después es la pantalla, no la lectura.
+Dos detalles que el comando resuelve y que a mano se pasan por alto:
 
-2. Levantar el servidor escuchando en la red local. El script `e2e:server` ata
-   el servidor a `127.0.0.1`, que desde el teléfono no se alcanza, así que para
-   esta prueba se levanta a mano con el mismo entorno:
+- **`npm run e2e:seed` no aplica las migraciones.** Termina diciendo «Datos de
+  prueba listos» aunque la base esté dos migraciones atrás, y entonces lo que
+  falla después es la pantalla, no la lectura. El `prisma migrate deploy` va
+  antes.
+- **`npm run e2e:server` ata el servidor a `127.0.0.1`**, que desde el teléfono
+  no se alcanza. Este levanta en `0.0.0.0`.
 
-   ```bash
-   set -a; . ./.env.e2e; set +a
-   npx next start -p 3100 -H 0.0.0.0
-   ```
+Si ya compilaste y sólo querés volver a levantarlo:
 
-   Desde el teléfono, en la misma red Wi-Fi: `http://<IP-de-la-máquina>:3100`.
+```bash
+npm run prueba:telefono -- --sin-compilar
+```
 
-3. Entrar como el operador de la sucursal con los datos sembrados.
+Base y almacenamiento salen de `.env.e2e`: la base `compras_don_gines_e2e` y el
+directorio `./.storage-e2e`, los dos separados de todo lo demás. **Conviene
+mirar ese archivo antes de correr nada**: el sembrado arranca con un TRUNCATE.
+
+Los usuarios los siembra `tests/e2e/sembrar.ts`:
+
+| Rol | Usuario | Contraseña |
+| --- | --- | --- |
+| Administración | `admin@e2e.local` | `PruebasDonGines1` |
+| Operador de sucursal | `devoto@e2e.local` | `PruebasDonGines1` |
 
 Dos cosas esperables en HTTP y que no son el fallo que se busca: Safari no
 expone `crypto.subtle` fuera de un contexto seguro, así que la huella del
@@ -87,9 +92,10 @@ acceso a la cámara por JavaScript.
    - los avisos que aparezcan arriba: dicen si la segunda vuelta usó el archivo
      original, si la tabla se leyó mejor en bloque y si el total se tomó de la
      página completa.
-5. Al terminar, borrar el entorno: parar el servidor, `npm run db:reset` con
-   `.env.e2e` cargado y `rm -rf ./.storage-e2e`. Ahí sí no queda rastro, porque
-   no quedó nada en producción para empezar.
+5. Al terminar, borrar el entorno. El comando lo imprime al arrancar: parar el
+   servidor y, con `.env.e2e` cargado, `npx prisma migrate reset --force` y
+   `rm -rf ./.storage-e2e`. Ahí sí no queda rastro, porque no quedó nada en
+   producción para empezar.
 
 ### Lo que hay que mirar en particular
 

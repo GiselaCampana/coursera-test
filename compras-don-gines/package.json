@@ -23,6 +23,7 @@
     "test:all": "vitest run && node scripts/preparar-e2e.mjs && playwright test",
     "e2e:seed": "node scripts/sembrar-e2e.mjs",
     "e2e:server": "node scripts/servidor-e2e.mjs",
+    "prueba:telefono": "node scripts/prueba-en-telefono.mjs",
     "ocr:preparar": "node scripts/preparar-ocr.mjs"
   },
   "prisma": {
