@@ -75,8 +75,20 @@ export interface OcrItem {
   description: string;
   quantity?: string | null;
   unit?: 'KG' | 'UNIT' | null;
+  /** Cajas, bultos o bandejas: el envase, nunca la cantidad comprada. */
   pieceCount?: number | null;
   totalWeightKg?: string | null;
+  /** Kilos por caja, cuando el comprobante los imprime aparte. */
+  kilosPorCaja?: string | null;
+  /**
+   * Peso estimado a partir de datos legibles, para que alguien lo confirme.
+   *
+   * Existe para el caso en que el comprobante trae cajas y kilos por caja pero
+   * la columna de kilos totales no se pudo leer: su producto es una estimación
+   * razonable, y razonable no es lo mismo que leído. Va aparte de `quantity` a
+   * propósito, para que nadie lo tome por un dato del papel.
+   */
+  pesoSugeridoKg?: string | null;
   unitNetPrice?: string | null;
   grossSubtotal?: string | null;
   /** Porcentaje de descuento tal como está impreso ("14,00"). */
