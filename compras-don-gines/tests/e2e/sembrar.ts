@@ -15,6 +15,7 @@ import { validateDocument } from '../../src/lib/domain/validation';
 import { addDays, arToday } from '../../src/lib/datetime';
 import { sembrarLaCompraDeEzra } from '../fixtures/compra-de-ezra';
 import { exigirBaseDePruebas } from '../../src/lib/base-de-pruebas';
+import { identidadDeProveedor } from '../fixtures/identidades-de-prueba';
 
 const EPOCH = new Date(Date.UTC(2020, 0, 1));
 
@@ -122,13 +123,22 @@ async function sembrarCon(prisma: PrismaClient) {
     },
   });
 
+  /*
+   * Las identidades de los proveedores salen de `identidadDeProveedor`, que en
+   * el servicio de homologación devuelve identidades inventadas. Allá los
+   * eventos salen hacia Contabilidad y no puede viajar el CUIT de una empresa
+   * real; acá y en el entorno de lectura no cambia nada.
+   */
+  const uno = identidadDeProveedor('uno');
+  const dos = identidadDeProveedor('dos');
+
   const proveedor = await prisma.supplier.create({
     data: {
-      tradeName: 'Los Calvos',
-      legalName: 'Los Calvos S.A.',
-      cuit: '30-61234567-9',
+      tradeName: uno.tradeName,
+      legalName: uno.legalName,
+      cuit: uno.cuit,
       aliases: {
-        create: { alias: 'Los Calvos', normalized: normalizeText('Los Calvos') },
+        create: { alias: uno.tradeName, normalized: normalizeText(uno.tradeName) },
       },
       paymentTerms: {
         create: { termType: 'SAME_DAY', days: 0, paymentMethod: 'TRANSFERENCIA', validFrom: EPOCH },
@@ -139,17 +149,19 @@ async function sembrarCon(prisma: PrismaClient) {
     },
   });
 
-  // Distribución Errecalde, para la prueba de aceptación con la foto real. Se
-  // lo da de alta con su CUIT, que es por donde lo reconoce la lectura.
+  // El segundo proveedor, para la prueba de aceptación con la foto real: se lo
+  // da de alta con su CUIT, que es por donde lo reconoce la lectura. Con
+  // identidades sintéticas la lectura deja de reconocerlo, que es exactamente
+  // lo que se busca en homologación.
   const errecalde = await prisma.supplier.create({
     data: {
-      tradeName: 'Distribución Errecalde',
-      legalName: 'Distribución Errecalde S.A.',
-      cuit: '30-71780890-4',
+      tradeName: dos.tradeName,
+      legalName: dos.legalName,
+      cuit: dos.cuit,
       aliases: {
         create: {
-          alias: 'Distribución Errecalde',
-          normalized: normalizeText('Distribución Errecalde'),
+          alias: dos.tradeName,
+          normalized: normalizeText(dos.tradeName),
         },
       },
       paymentTerms: {

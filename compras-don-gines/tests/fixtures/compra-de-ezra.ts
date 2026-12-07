@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { normalizeText } from '../../src/lib/domain/matching';
 import { EZRA_ARTICULOS_IMPRESOS, EZRA_ENCABEZADO, EZRA_PIE } from './ezra';
+import { identidadDeProveedor } from './identidades-de-prueba';
 
 /**
  * **La compra de Ezra, cargada y sin confirmar, para mirarla andando.**
@@ -111,18 +112,23 @@ export async function sembrarLaCompraDeEzra(
  * exactamente el error que la vista previa tiene que hacer visible.
  */
 async function proveedorEzra(prisma: PrismaClient) {
-  const existente = await prisma.supplier.findFirst({ where: { cuit: EZRA_ENCABEZADO.cuit } });
+  // En el servicio de homologación la identidad es inventada: ver
+  // `identidades-de-prueba.ts`. El CUIT del fixture es estructuralmente
+  // válido, así que no puede viajar a Contabilidad.
+  const ezra = identidadDeProveedor('ezra');
+
+  const existente = await prisma.supplier.findFirst({ where: { cuit: ezra.cuit } });
   if (existente) return existente;
 
   return prisma.supplier.create({
     data: {
-      tradeName: EZRA_ENCABEZADO.supplierName,
-      legalName: EZRA_ENCABEZADO.legalName,
-      cuit: EZRA_ENCABEZADO.cuit,
+      tradeName: ezra.tradeName,
+      legalName: ezra.legalName,
+      cuit: ezra.cuit,
       aliases: {
         create: {
-          alias: EZRA_ENCABEZADO.supplierName,
-          normalized: normalizeText(EZRA_ENCABEZADO.supplierName),
+          alias: ezra.tradeName,
+          normalized: normalizeText(ezra.tradeName),
         },
       },
     },
@@ -218,8 +224,11 @@ export async function facturaDeEzra(
       branchId: opciones.sucursalId,
       supplierId: opciones.proveedorId,
       createdById: opciones.autorId,
-      readSupplierName: EZRA_ENCABEZADO.legalName,
-      readSupplierCuit: EZRA_ENCABEZADO.cuit,
+      // Lo «leído» tiene que coincidir con el proveedor dado de alta, así que
+      // también sale de la identidad: si no, con identidades sintéticas el
+      // documento guardaría el nombre y el CUIT reales igual.
+      readSupplierName: identidadDeProveedor('ezra').legalName,
+      readSupplierCuit: identidadDeProveedor('ezra').cuit,
       docType: 'FACTURA',
       letter: EZRA_ENCABEZADO.letter,
       pointOfSale: EZRA_ENCABEZADO.pointOfSale,

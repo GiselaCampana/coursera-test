@@ -77,7 +77,7 @@ Todo lo de este Blueprint es plan **free**: no contrata nada pago.
 | Quién la crea | el propio Blueprint, como recurso nuevo |
 | Extensiones | ninguna obligatoria para Compras |
 | Migraciones | `npx prisma migrate deploy`, en el `startCommand` |
-| Datos | los sintéticos de `tests/e2e/sembrar.ts`, en cada arranque |
+| Datos | los de `tests/e2e/sembrar.ts`, en cada arranque, con **identidades sintéticas** (ver abajo) |
 
 El nombre no es cosmético: el sembrador tiene una guarda que **se niega a
 escribir una sola fila** si la base no se llama así. Es lo que impide que un
@@ -85,6 +85,37 @@ escribir una sola fila** si la base no se llama así. Es lo que impide que un
 
 La base de producción está en Supabase y se carga a mano en el panel de
 `compras-don-gines`. Este Blueprint **no la nombra** y no puede tocarla.
+
+### Las identidades de los proveedores, que no son un detalle
+
+El sembrado habitual da de alta tres proveedores, y **dos de ellos llevan un
+CUIT con el dígito verificador correcto**: `30-71780890-4` y `30-71951960-8`.
+Un CUIT estructuralmente válido puede ser el de una empresa de verdad, y uno de
+esos dos está ahí —lo dice el comentario que lo acompaña— justamente «para que
+la lectura reconozca la foto real».
+
+En una base de prueba que sólo abre su dueña, eso es un costo acotado. Pero este
+servicio **le manda eventos a Contabilidad**, y ahí la regla es que sólo entran
+datos sintéticos. Un CUIT ajeno viajando a otro sistema ya no es un detalle del
+banco de pruebas.
+
+Por eso el Blueprint fija `SEMBRAR_IDENTIDADES_SINTETICAS=1`, y los tres
+proveedores se siembran así:
+
+| | Nombre | CUIT |
+| --- | --- | --- |
+| uno | Proveedor de Prueba Uno S.A. | `30-00000001-0` |
+| dos | Proveedor de Prueba Dos S.A. | `30-00000002-0` |
+| ezra | Proveedor de Prueba Tres S.A. | `30-00000003-0` |
+
+Los tres CUIT tienen el **dígito verificador mal a propósito**, así que no
+pueden pertenecer a nadie. `tests/unit/identidades-de-prueba.test.ts` lo
+verifica: si alguien los cambia por otros «más realistas», ese test falla. La
+garantía no depende de que alguien se acuerde.
+
+Lo buscado al encenderla es que **acá el lector no reconozca una factura real**.
+Para esa prueba está el otro entorno, el de lectura en Safari, que sigue
+sembrando como siempre. La variable está apagada por omisión.
 
 ## 3. Variables de entorno
 

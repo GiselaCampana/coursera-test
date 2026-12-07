@@ -86,6 +86,22 @@ services:
         generateValue: true
       - key: NODE_VERSION
         value: '20'
+
+      # Los dos proveedores del sembrado se dan de alta con una identidad
+      # INVENTADA, y no con la de siempre.
+      #
+      # Hace falta porque este servicio le manda eventos a Contabilidad, y ahí
+      # la regla es que sólo entran datos sintéticos. Uno de los dos
+      # proveedores del sembrado habitual —el que existe para que la lectura
+      # reconozca la foto real— tiene un CUIT con el dígito verificador
+      # correcto: es el dato de una empresa de verdad. En una base de prueba
+      # que sólo abre Gisela eso es un costo acotado; viajando a otro sistema,
+      # ya no.
+      #
+      # El efecto buscado es que acá la lectura NO reconozca una factura real.
+      # Para esa prueba está el otro servicio, el de lectura en Safari.
+      - key: SEMBRAR_IDENTIDADES_SINTETICAS
+        value: '1'
       - key: APP_URL
         fromService:
           type: web
