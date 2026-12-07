@@ -1,6 +1,7 @@
 import 'server-only';
 import { prisma, type Prisma } from '@/lib/db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { faltaLaLetra, motivoDeLetraFaltante, normalizarLetra } from '@/lib/domain/letra-del-comprobante';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { assertBranchAccess, hasPermission, type AuthUser } from '@/lib/auth/session';
 import { Decimal, aCanonico, money, parseArNumber, toDecimal } from '@/lib/money';
@@ -583,6 +584,20 @@ export async function confirmDocument(
   if (!issueDate) throw new ValidationError('La fecha de emisión no es válida.');
 
   /*
+   * La letra, en el servidor y no sólo en la pantalla.
+   *
+   * La pantalla ya marca el campo y no deja seguir, y aun así el control va
+   * acá: una pantalla vieja en caché, un script o alguien probando la API
+   * llegan por este mismo camino. Es el mismo criterio que ya se aplica a los
+   * campos de pago unas líneas más abajo.
+   *
+   * El remito no entra: no es un comprobante fiscal y no lleva letra.
+   */
+  if (faltaLaLetra(input.docType ?? 'FACTURA', input.letter)) {
+    throw new ValidationError(motivoDeLetraFaltante(input.docType ?? 'FACTURA'));
+  }
+
+  /*
    * Quién puede programar el pago, decidido acá y no en la pantalla.
    *
    * El operador de sucursal revisa el comprobante y lo guarda. Decidir cuándo
@@ -961,7 +976,7 @@ export async function confirmDocument(
       data: {
         supplierId: supplier.id,
         docType: input.docType ?? 'FACTURA',
-        letter: input.letter ?? null,
+        letter: normalizarLetra(input.letter),
         pointOfSale,
         number,
         fullNumber: `${pointOfSale}-${number}`,
@@ -1244,7 +1259,7 @@ export async function confirmDocument(
     encabezadoEnviado: {
       supplierId: input.supplierId,
       docType: input.docType ?? 'FACTURA',
-      letter: input.letter ?? null,
+      letter: normalizarLetra(input.letter),
       pointOfSale,
       number,
       issueDate: input.issueDate,

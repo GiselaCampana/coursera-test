@@ -81,6 +81,9 @@ async function comprobanteLeido(opciones: {
       pointOfSale: '0002',
       number: '00000185',
       fullNumber: 'A 0002-00000185',
+      // La letra, que el fixture ya daba por dicha en `fullNumber` y nunca
+      // escribía en su columna. Sin ella la factura no se confirma.
+      letter: 'A',
       issueDate: FECHA,
       netTotal: '10000',
       ivaTotal: '2100',

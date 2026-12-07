@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { faltaLaLetra, motivoDeLetraFaltante } from '@/lib/domain/letra-del-comprobante';
 import { consistentPerceptionLines, costItems, type RawItem } from '@/lib/domain/costing';
 import { validateDocument } from '@/lib/domain/validation';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from '@/lib/domain/payments';
@@ -603,6 +604,18 @@ export function PasoRevision({
     }
     if (!puntoDeVenta.trim() || !numero.trim()) {
       setError('Cargá el punto de venta y el número del comprobante.');
+      return;
+    }
+    /*
+     * La letra, antes de mandar nada.
+     *
+     * El servidor también la exige —ahí está la regla de verdad— pero frenar
+     * acá le ahorra el viaje a quien está con el papel delante y, sobre todo,
+     * le dice dónde mirar. El remito no lleva letra y sigue de largo.
+     */
+    if (faltaLaLetra(tipo, letra)) {
+      setError(motivoDeLetraFaltante(tipo));
+      document.getElementById('letra')?.focus();
       return;
     }
     if (!informe.canSave && !quiereForzar) {
@@ -1260,7 +1273,7 @@ export function PasoRevision({
             </select>
           </div>
           <div className="campo">
-            <label htmlFor="letra">Letra</label>
+            <label htmlFor="letra">Letra{faltaLaLetra(tipo, letra) ? ' (falta)' : ''}</label>
             <input
               id="letra"
               type="text"
@@ -1268,7 +1281,21 @@ export function PasoRevision({
               maxLength={1}
               onChange={(e) => setLetra(e.target.value.toUpperCase())}
               autoCapitalize="characters"
+              aria-invalid={faltaLaLetra(tipo, letra) || undefined}
+              aria-describedby={faltaLaLetra(tipo, letra) ? 'letra-nota' : undefined}
+              placeholder={faltaLaLetra(tipo, letra) ? 'A, B, C o M' : undefined}
             />
+            {/*
+              Se dice dónde está impresa, no sólo que falta.
+              Quien carga tiene el papel en la mano: «A, B, C o M, al lado del
+              número» resuelve el problema; «campo obligatorio» lo deja igual.
+            */}
+            {faltaLaLetra(tipo, letra) ? (
+              <p className="aviso-sin-producto" id="letra-nota">
+                Está impresa al lado del número, en grande. Hace falta para saber si el IVA viene
+                discriminado. El borrador queda guardado igual.
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -2073,7 +2100,21 @@ export function PasoRevision({
           <button
             type="button"
             className="boton"
-            onClick={() => onPaso(3)}
+            /*
+              La letra se frena acá y no recién al guardar.
+              El campo está en ESTE paso: mandar a alguien al paso del pago
+              para después devolverlo a corregir un dato que tenía delante es
+              hacerle recorrer el camino dos veces. El guardado la vuelve a
+              exigir, y el servidor también.
+            */
+            onClick={() => {
+              if (faltaLaLetra(tipo, letra)) {
+                setError(motivoDeLetraFaltante(tipo));
+                document.getElementById('letra')?.focus();
+                return;
+              }
+              onPaso(3);
+            }}
             disabled={!esNotaDeCredito && vencimiento === ''}
             title={
               !esNotaDeCredito && vencimiento === ''

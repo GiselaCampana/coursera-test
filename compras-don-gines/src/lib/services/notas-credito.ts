@@ -6,6 +6,11 @@ import { assertBranchAccess, hasPermission, type AuthUser } from '@/lib/auth/ses
 import { Decimal, toDecimal } from '@/lib/money';
 import { parseArDate } from '@/lib/datetime';
 import { costItems, consistentPerceptionLines } from '@/lib/domain/costing';
+import {
+  faltaLaLetra,
+  motivoDeLetraFaltante,
+  normalizarLetra,
+} from '@/lib/domain/letra-del-comprobante';
 import { validateDocument, type PrintedSummary, type ValidationReport } from '@/lib/domain/validation';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { getSupplierConditions } from '@/lib/services/suppliers';
@@ -206,6 +211,17 @@ export async function confirmarNotaDeCredito(
     forced = true;
   }
 
+  /*
+   * La letra, también acá.
+   *
+   * Una nota de crédito es un comprobante fiscal igual que la factura: lleva
+   * letra y genera asiento. Del otro lado, una nota sin letra se asume A y eso
+   * es peor que frenarla, porque el error queda escrito y nadie lo mira.
+   */
+  if (faltaLaLetra('NOTA_CREDITO', input.letter)) {
+    throw new ValidationError(motivoDeLetraFaltante('NOTA_CREDITO'));
+  }
+
   const total = toDecimal(input.printed.total ?? report.computed.totalCost);
 
   // --- Duplicados ----------------------------------------------------------
@@ -280,7 +296,7 @@ export async function confirmarNotaDeCredito(
         docType: 'NOTA_CREDITO',
         creditReason: input.motivo,
         relatedDocumentId: original?.id ?? null,
-        letter: input.letter ?? null,
+        letter: normalizarLetra(input.letter),
         pointOfSale,
         number,
         fullNumber: `${pointOfSale}-${number}`,
