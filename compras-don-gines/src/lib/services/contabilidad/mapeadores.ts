@@ -57,6 +57,8 @@ export interface FacturaParaContabilidad {
   }[];
   paymentSchedule: {
     id: string;
+    dueDate: Date | null;
+    dueDateProvisional: boolean;
     plannedAmount: Prisma.Decimal;
     paidAmount: Prisma.Decimal;
     events: {
@@ -174,6 +176,27 @@ export function sobreDeFactura(
       paymentSchedule: doc.paymentSchedule
         ? {
             id: doc.paymentSchedule.id,
+            /*
+             * El vencimiento impreso en la factura, y si es estimado.
+             *
+             * Son dos datos distintos y por eso viajan los dos. `dueDate` es
+             * cuándo vence la obligación; `dueDateProvisional` dice que esa
+             * fecha la dedujo el sistema de la condición del proveedor en vez
+             * de leerla del papel. Contabilidad calcula la deuda vencida sobre
+             * el saldo pendiente, y una fecha deducida presentada como leída
+             * convertiría una estimación nuestra en un vencimiento suyo.
+             *
+             * Cuando no hay fecha va null, no una inventada: del otro lado se
+             * muestra «sin vencimiento informado» y no se cuenta como cero.
+             * Es el caso de la factura guardada sin programar el pago.
+             *
+             * El contrato v1 es abierto —no tiene `additionalProperties:
+             * false`— así que agregarlos no lo cambia ni mueve su hash.
+             */
+            dueDate: doc.paymentSchedule.dueDate
+              ? toISODate(doc.paymentSchedule.dueDate)
+              : null,
+            dueDateProvisional: doc.paymentSchedule.dueDateProvisional,
             plannedAmount: textoObligatorio(doc.paymentSchedule.plannedAmount),
             paidAmount: textoObligatorio(doc.paymentSchedule.paidAmount),
             events: [],

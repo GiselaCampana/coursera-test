@@ -6,7 +6,7 @@ import path from 'node:path';
  *
  * NO es un validador de JSON Schema completo: cubre exactamente las palabras
  * que el contrato usa —`type`, `required`, `properties`, `items`, `enum`,
- * `anyOf`, `pattern`, `minLength`— y **falla ruidosamente** ante cualquier otra,
+ * `anyOf`, `pattern`, `minLength`, `maxLength`— y **falla ruidosamente** ante cualquier otra,
  * en vez de ignorarla. Ignorar en silencio una palabra desconocida es lo que
  * convierte un verificador en un sello de goma: diría «válido» sobre un sobre
  * que el receptor rechaza.
@@ -28,6 +28,7 @@ interface Esquema {
   anyOf?: Esquema[];
   pattern?: string;
   minLength?: number;
+  maxLength?: number;
   minimum?: number;
   maximum?: number;
   default?: unknown;
@@ -51,6 +52,7 @@ const PALABRAS_CONOCIDAS = new Set([
   'anyOf',
   'pattern',
   'minLength',
+  'maxLength',
   'minimum',
   'maximum',
   'default',
@@ -107,6 +109,14 @@ export function problemasContra(esquema: Esquema, valor: unknown, donde = '$'): 
   if (esquema.pattern && typeof valor === 'string' && !new RegExp(esquema.pattern).test(valor)) {
     problemas.push(`${donde}: «${valor}» no cumple el patrón ${esquema.pattern}`);
   }
+  if (
+    esquema.maxLength !== undefined &&
+    typeof valor === 'string' &&
+    valor.length > esquema.maxLength
+  ) {
+    problemas.push(`${donde}: cadena más larga que ${esquema.maxLength}`);
+  }
+
   if (
     esquema.minLength !== undefined &&
     typeof valor === 'string' &&

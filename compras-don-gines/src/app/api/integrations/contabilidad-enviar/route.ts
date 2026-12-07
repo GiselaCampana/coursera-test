@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { timingSafeEqual } from 'node:crypto';
 import { enviarPendientes, estadoDeLaBandeja } from '@/lib/services/contabilidad';
+import {
+  diasSinControl,
+  encolarControlDiario,
+} from '@/lib/services/contabilidad/control-diario';
+import { prisma } from '@/lib/db';
+import { addDays, arToday, toISODate } from '@/lib/datetime';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -50,9 +56,32 @@ function autorizado(request: Request): boolean {
 async function manejar(request: Request) {
   if (!autorizado(request)) return noAutorizado();
   try {
+    /*
+     * Primero los controles diarios de los días ya cerrados, después el envío.
+     *
+     * Van juntos y en ese orden a propósito. El control es un evento como
+     * cualquier otro: se encola y sale con los demás, así que generarlo acá
+     * hace que viaje en este mismo disparo en vez de esperar al siguiente.
+     *
+     * Sólo hasta AYER. Un control del día en curso diría que faltan las
+     * operaciones que todavía no ocurrieron, y Contabilidad lo leería como un
+     * día incompleto: el control se manda después del cierre del día.
+     */
+    const hastaAyer = toISODate(addDays(arToday(), -1));
+    const controles: { fecha: string; sucursal: string | null }[] = [];
+    for (const dia of await diasSinControl(hastaAyer)) {
+      const r = await prisma.$transaction((tx) =>
+        encolarControlDiario(tx, dia.fecha, dia.sucursal),
+      );
+      if (r.encolado) controles.push(dia);
+    }
+
     const resumen = await enviarPendientes();
     const bandeja = await estadoDeLaBandeja();
-    return NextResponse.json({ ...resumen, bandeja }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json(
+      { ...resumen, controlesGenerados: controles, bandeja },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (error) {
     /*
      * Un fallo acá no puede tumbar nada: los eventos siguen en la bandeja y el

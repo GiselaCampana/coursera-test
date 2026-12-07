@@ -1,0 +1,133 @@
+# Compras en HOMOLOGACIÓN: el servicio que se conecta con Contabilidad.
+#
+# Levanta DOS recursos nuevos y ninguno más: un servicio web y su propia base.
+# No comparte NADA con producción —ni base, ni almacenamiento, ni credenciales,
+# ni variables— y los nombres son distintos de los de producción y de los de
+# las dos vistas previas, así que este Blueprint no administra ningún recurso
+# que ya exista.
+#
+# QUÉ ES Y PARA QUÉ SIRVE
+#
+#   Es la copia de Compras contra la que Contabilidad prueba el circuito
+#   completo: una factura se carga acá, sale firmada hacia Contabilidad de
+#   homologación y genera su asiento en borrador del otro lado. Sin un servicio
+#   separado no hay forma de probar eso: el único que existe hoy,
+#   `compras-don-gines`, usa la base de producción.
+#
+# CÓMO QUEDA AISLADO DE PRODUCCIÓN, punto por punto
+#
+#   - OTRA URL: `compras-homologacion.onrender.com`, no la de producción.
+#   - OTRA BASE: `compras-homologacion-db`, un servidor Postgres distinto,
+#     creado por este Blueprint. Producción usa Supabase cargado a mano en el
+#     panel y este archivo no lo nombra.
+#   - OTRO ALMACENAMIENTO: disco local del servicio, `./.storage-homologacion`.
+#   - OTROS SECRETOS: los de Contabilidad se cargan a mano en el panel de ESTE
+#     servicio (`sync: false` más abajo). No salen del repositorio ni se
+#     comparten con producción.
+#   - SIN DATOS REALES: en cada arranque migra y siembra los datos inventados
+#     de `tests/e2e/sembrar.ts`. El sembrado tiene su propia guarda: se niega a
+#     escribir si el nombre de la base no contiene «e2e», «test» o «demo», y
+#     esta base se llama `compras_homologacion_test`.
+#   - NO HABLA CON NINGÚN SERVICIO REAL: sin variables de Control de Stock y
+#     sin la del endpoint de precios.
+#
+#   LO QUE HAY QUE VERIFICAR EN EL PANEL, y es lo único que este archivo no
+#   puede garantizar por sí solo: que el Blueprint esté leyendo ESTE archivo.
+#   En la lista de recursos tienen que aparecer exactamente dos, los dos de
+#   acá. Si aparece `compras-don-gines`, está apuntando al archivo equivocado y
+#   pasaría a administrar producción: hay que borrarlo SIN sincronizar.
+#
+# PLAN GRATUITO: el servicio se duerme tras un rato sin visitas. Al despertarse
+# vuelve a migrar y sembrar, así que la base vuelve al estado conocido. Eso
+# importa para la integración y está resuelto: ver docs/CONEXION-CONTABILIDAD.md.
+
+previews:
+  # Va entre comillas a propósito: sin ellas, YAML lee `off` como el booleano
+  # falso y Render espera la palabra.
+  generation: "off"
+
+databases:
+  # El nombre termina en "test": es lo que mira la guarda del sembrador antes
+  # de escribir una sola fila.
+  - name: compras-homologacion-db
+    databaseName: compras_homologacion_test
+    plan: free
+    region: oregon
+
+services:
+  - type: web
+    name: compras-homologacion
+    runtime: node
+    plan: free
+    region: oregon
+    branch: homologacion-contabilidad
+    rootDir: compras-don-gines
+    healthCheckPath: /api/health
+    # `--include=dev` no es decorativo: Render corre con NODE_ENV=production y
+    # ahí `npm ci` se saltea las dependencias de desarrollo. Sin ellas no hay
+    # compilador de TypeScript para `next build` ni `tsx` para sembrar.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: >-
+      npx prisma migrate deploy &&
+      npx tsx tests/e2e/sembrar.ts &&
+      npx next start -p $PORT
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: compras-homologacion-db
+          property: connectionString
+      - key: AUTH_PROVIDER
+        value: local
+      - key: STORAGE_DRIVER
+        value: local
+      - key: STORAGE_LOCAL_DIR
+        value: ./.storage-homologacion
+      - key: STORAGE_SIGNING_SECRET
+        generateValue: true
+      - key: NODE_VERSION
+        value: '20'
+      - key: APP_URL
+        fromService:
+          type: web
+          name: compras-homologacion
+          envVarKey: RENDER_EXTERNAL_URL
+
+      # --- Contabilidad ---------------------------------------------------
+      #
+      # La URL del receptor de homologación. Sin esta variable el publicador
+      # queda apagado y Compras funciona igual, sin encolar nada.
+      - key: CONTABILIDAD_EVENTOS_URL
+        value: https://contabilidad-don-gines-homologacion.onrender.com
+
+      # El ambiente, que el código verifica: si dijera «produccion» se niega a
+      # arrancar la publicación. Es una guarda, no una etiqueta.
+      - key: CONTABILIDAD_AMBIENTE
+        value: homologacion
+
+      # El CUIT del comprador va VACÍO a propósito. Con dos entidades, un CUIT
+      # único mandaría las facturas de San Martín a revisión del otro lado.
+      # Contabilidad resuelve la entidad por sucursal y fecha con sus reglas.
+      - key: CONTABILIDAD_CUIT_COMPRADOR
+        value: ''
+
+      # El envío apenas se confirma la factura, sin esperar al disparo de la
+      # tarea. Acá encendido; apagado por omisión en todos lados.
+      - key: CONTABILIDAD_ENVIO_INMEDIATO
+        value: '1'
+
+      # --- Los tres secretos: se cargan A MANO en el panel ------------------
+      #
+      # `sync: false` quiere decir que Render los pide al sincronizar el
+      # Blueprint y NO los guarda en el repositorio. Mínimo 32 caracteres: el
+      # código se niega a firmar con uno más corto.
+      #
+      #  - COMPRAS y STOCK: los comparte Gisela con Contabilidad, copiándolos
+      #    entre los dos paneles de Render. Nunca por chat ni por repositorio.
+      #  - CLAVE_DE_ENVIO: es nuestra, nueva y aleatoria. Autoriza a disparar
+      #    la ruta de envío; no la conoce Contabilidad.
+      - key: CONTABILIDAD_SECRETO_COMPRAS
+        sync: false
+      - key: CONTABILIDAD_SECRETO_STOCK
+        sync: false
+      - key: CONTABILIDAD_CLAVE_DE_ENVIO
+        sync: false

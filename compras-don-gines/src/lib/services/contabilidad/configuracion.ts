@@ -128,3 +128,27 @@ export function parametrosDePublicacion() {
     lote: numero('CONTABILIDAD_LOTE', 25),
   };
 }
+
+
+/**
+ * ¿Se intenta enviar apenas se confirma, sin esperar al disparo de la ruta?
+ *
+ * Apagado por omisión, y el motivo no es timidez: un envío en segundo plano
+ * hace **no determinista** todo lo que mire la bandeja inmediatamente después
+ * de confirmar. Las pruebas del publicador —las mismas con las que Contabilidad
+ * valida el contrato de los dos lados— confirman una factura y después llaman
+ * al envío para comprobar qué pasó; con el envío automático siempre encendido,
+ * a veces ya no queda nada que enviar y la prueba mide otra cosa cada vez.
+ *
+ * Así que es un interruptor explícito: encendido en el servicio desplegado,
+ * donde lo que importa es que la factura llegue sin que nadie la empuje;
+ * apagado donde lo que importa es poder observar la bandeja paso a paso.
+ *
+ * No reemplaza a la ruta de envío ni a su tarea programada: ésa es la que
+ * reintenta lo que falló y manda lo que quedó pendiente mientras el servicio
+ * dormía. Esto sólo acelera el caso normal.
+ */
+export function enviaAlConfirmar(): boolean {
+  const v = (process.env.CONTABILIDAD_ENVIO_INMEDIATO ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'si' || v === 'sí';
+}

@@ -37,8 +37,8 @@ import { normalizeUpload } from '@/lib/images';
 import { env } from '@/lib/env';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { findSupplierByReading, getSupplierConditions } from '@/lib/services/suppliers';
-import { encolarFacturaParaContabilidad } from '@/lib/services/contabilidad';
-import { sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
+import { encolarFacturaParaContabilidad, enviarPendientes } from '@/lib/services/contabilidad';
+import { enviaAlConfirmar, sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
 import { correccionesManuales } from '@/lib/domain/correcciones-manuales';
@@ -1243,6 +1243,37 @@ export async function confirmDocument(
 
     return { scheduleId: schedule.id, dueDate: schedule.dueDate };
   });
+
+  /*
+   * Y se intenta mandarlo YA, sin hacer esperar a quien guardó.
+   *
+   * El evento queda encolado dentro de la transacción, que es lo que garantiza
+   * que no se pierda. Pero encolado no es enviado, y hasta ahora la bandeja
+   * sólo se vaciaba cuando alguien llamaba a la ruta de envío: en un plan
+   * gratuito, donde el servicio se duerme, eso quiere decir que una factura
+   * podía quedar días sin llegar a Contabilidad sin que nada lo delatara.
+   *
+   * Tres decisiones, y las tres importan:
+   *
+   *  - va DESPUÉS del commit, no adentro: si el envío entrara en la
+   *    transacción, una red lenta alargaría el bloqueo sobre las filas de la
+   *    compra, y un fallo del receptor desharía una compra que ya está bien
+   *    guardada;
+   *  - NO se espera el resultado: quien guardó la factura no tiene por qué
+   *    mirar una pantalla girando mientras hablamos con otro sistema;
+   *  - un fallo NO se propaga. El evento se queda PENDIENTE con su próximo
+   *    intento, que es exactamente lo que la bandeja existe para hacer. Que
+   *    Contabilidad esté caída no puede volverse un error al guardar una
+   *    compra.
+   *
+   * La red de seguridad sigue siendo la ruta de envío: esto acelera el caso
+   * normal, no reemplaza al que reintenta.
+   */
+  if (sePublicaAContabilidad() && enviaAlConfirmar()) {
+    void enviarPendientes().catch(() => {
+      /* La bandeja reintenta. Un fallo acá no es asunto de quien guardó. */
+    });
+  }
 
   /*
    * Y el asiento de lo que una persona corrigió respecto de lo leído.
