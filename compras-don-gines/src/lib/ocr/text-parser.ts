@@ -202,7 +202,7 @@ function numerosDeLaLinea(linea: string): Decimal[] {
   return out;
 }
 
-function buscarTotalEnCuadro(lines: string[]): string | null {
+function buscarTotalEnCuadro(lines: string[]): { total: string; neto: string } | null {
   const TOLERANCIA = new Decimal('0.05');
 
   for (const linea of lines) {
@@ -220,7 +220,24 @@ function buscarTotalEnCuadro(lines: string[]): string | null {
     const suma = numeros.slice(0, -1).reduce((acc, n) => acc.plus(n), new Decimal(0));
     if (!suma.minus(total).abs().lte(TOLERANCIA)) continue;
 
-    return total.toString();
+    /*
+     * Y de esa misma fila sale el neto, que es su primera columna.
+     *
+     * No es una suposición sobre el orden de las columnas: es la cuenta. La
+     * fila cierra —neto más impuestos da el total— y lo que está antes de los
+     * impuestos es la base. En este cuadro el orden impreso es NETO, ABASTO,
+     * IVA, PERCEPCION, TOTAL.
+     *
+     * Hace falta de verdad. Sin el neto impreso no hay con qué contrastar la
+     * suma de los renglones, y ése es el único control de la lectura que no
+     * depende de contar líneas en la foto: el que decide si un comprobante con
+     * dos renglones bien leídos se acepta o se rechaza entero.
+     *
+     * Si el orden fuera otro y el neto saliera mal, el control de neto contra
+     * el detalle lo marca en rojo en la revisión. Es un modo de fallar visible,
+     * no silencioso.
+     */
+    return { total: total.toString(), neto: numeros[0].toString() };
   }
   return null;
 }
@@ -374,7 +391,11 @@ export function parseSummaryFromText(text: string): OcrSummary {
   }
 
   // Último recurso, y sólo si la etiqueta no vino con su valor al lado.
-  summary.total ??= buscarTotalEnCuadro(lines);
+  const cuadro = buscarTotalEnCuadro(lines);
+  if (cuadro) {
+    summary.total ??= cuadro.total;
+    summary.netTotal ??= cuadro.neto;
+  }
 
   summary.ivaTotal = sumTaxLines(summary.ivaLines);
   summary.perceptionsTotal = sumTaxLines(summary.perceptionLines);

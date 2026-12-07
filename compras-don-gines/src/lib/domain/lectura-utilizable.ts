@@ -83,6 +83,16 @@ export interface VeredictoDeLectura {
  */
 const PROPORCION_MINIMA = 0.5;
 
+/**
+ * Cuánto puede separarse la suma del detalle del neto impreso y seguir
+ * considerándose que cierra.
+ *
+ * Un milésimo: en una factura de doscientos mil pesos son doscientos pesos,
+ * que es el orden del redondeo de veinte renglones, y está lejísimos del
+ * importe de cualquier renglón que pudiera faltar.
+ */
+const TOLERANCIA_DE_REDONDEO = 0.001;
+
 export function evaluarLecturaUtilizable(senales: SenalesDeLectura): VeredictoDeLectura {
   const motivos: string[] = [];
 
@@ -106,8 +116,43 @@ export function evaluarLecturaUtilizable(senales: SenalesDeLectura): VeredictoDe
     motivos.push('No se encontró la tabla de artículos en la imagen.');
   }
 
+  /*
+   * El detalle que cierra contra el neto impreso no se veta por un conteo.
+   *
+   * El número de filas lo pone el detector de zonas, y ese detector es
+   * **generoso a propósito**: su trabajo es ubicar el recorte, y ahí una fila
+   * de más no hace daño mientras que una de menos corre el corte y borra
+   * artículos. Su propio código lo dice. El problema es que ese mismo número
+   * se usa acá como denominador, donde ser generoso sí hace daño: inventa
+   * renglones que faltan.
+   *
+   * Medido sobre la factura que falló en Safari: el detector cuenta cinco
+   * filas —dos renglones de verdad, una línea de sucursales con teléfonos, la
+   * de condiciones de pago y la fila de importes del pie— y la lectura entiende
+   * los dos renglones correctos. Dos de cinco es menos de la mitad, así que el
+   * comprobante se rechazaba entero… con los dos únicos renglones que tiene
+   * bien leídos y sumando exactamente el neto impreso.
+   *
+   * Cuando la suma de lo interpretado **cierra** contra el neto que trae el
+   * papel, no falta ningún renglón: lo que falla es el conteo. La aritmética
+   * del comprobante es un dato y el conteo de líneas es una estimación de
+   * disposición, así que gana el dato.
+   *
+   * «Cierra» es estricto a propósito: no alcanza con llegar a la mitad —eso ya
+   * lo mira la regla de abajo— sino con dar el neto completo, salvo el
+   * redondeo. Si falta un renglón, falta su importe, y entonces no cierra y el
+   * conteo vuelve a tener la palabra.
+   */
+  const sumaInterpretada = aNumero(senales.sumaDeRenglones);
+  const netoDelPie = aNumero(senales.netoImpreso);
+  const detalleCierraConElPie =
+    sumaInterpretada !== null &&
+    netoDelPie !== null &&
+    netoDelPie > 0 &&
+    Math.abs(sumaInterpretada - netoDelPie) <= Math.max(0.05, netoDelPie * TOLERANCIA_DE_REDONDEO);
+
   const filas = senales.filasEnLaImagen ?? null;
-  if (filas !== null && filas > 0 && senales.articulos > 0) {
+  if (filas !== null && filas > 0 && senales.articulos > 0 && !detalleCierraConElPie) {
     if (senales.articulos < filas * PROPORCION_MINIMA) {
       motivos.push(
         `En la imagen se ven ${filas} filas y se entendieron ${senales.articulos}: ` +

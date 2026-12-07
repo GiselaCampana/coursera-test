@@ -216,3 +216,72 @@ describe('¿la lectura sirve para revisar?', () => {
     expect(MENSAJE_LECTURA_INSUFICIENTE).toContain('sin movimiento');
   });
 });
+
+describe('el detalle que cierra contra el pie le gana al conteo de filas', () => {
+  /*
+   * El caso de la factura que falló en Safari. El detector cuenta cinco filas
+   * —dos renglones de verdad, una línea de sucursales con teléfonos, la de
+   * condiciones de pago y la fila de importes del pie— y la lectura entiende
+   * los dos renglones, que suman exactamente el neto impreso.
+   *
+   * Dos de cinco es menos de la mitad, así que el comprobante se rechazaba
+   * entero con los dos únicos renglones que tiene bien leídos.
+   */
+  const base = {
+    analizador: 'generico',
+    articulos: 2,
+    filasEnLaImagen: 5,
+    encabezadoReconocido: true,
+    zonasPorProporcion: false,
+  };
+
+  it('no se rechaza cuando la suma de los renglones da el neto impreso', () => {
+    const v = evaluarLecturaUtilizable({
+      ...base,
+      sumaDeRenglones: '205882.40',
+      netoImpreso: '205882.40',
+    });
+    expect(v.utilizable).toBe(true);
+    expect(v.motivos).toEqual([]);
+  });
+
+  it('el redondeo de los renglones no lo rompe', () => {
+    const v = evaluarLecturaUtilizable({
+      ...base,
+      sumaDeRenglones: '205882.33',
+      netoImpreso: '205882.40',
+    });
+    expect(v.utilizable).toBe(true);
+  });
+
+  it('pero si falta un renglón no cierra, y el conteo vuelve a mandar', () => {
+    /*
+     * Acá sí falta mercadería: el detalle da la mitad del neto. Falta su
+     * importe, que es justamente lo que delata al renglón que no está.
+     */
+    const v = evaluarLecturaUtilizable({
+      ...base,
+      sumaDeRenglones: '102941.20',
+      netoImpreso: '205882.40',
+    });
+    expect(v.utilizable).toBe(false);
+    expect(v.motivos.join(' ')).toContain('se ven 5 filas');
+  });
+
+  it('sin neto impreso no hay con qué ganarle al conteo', () => {
+    const v = evaluarLecturaUtilizable({ ...base, sumaDeRenglones: '205882.40', netoImpreso: null });
+    expect(v.utilizable).toBe(false);
+    expect(v.motivos.join(' ')).toContain('falta más de la mitad de la tabla');
+  });
+
+  it('y un detalle que cierra no tapa que no se entendió ningún renglón', () => {
+    const v = evaluarLecturaUtilizable({
+      ...base,
+      articulos: 0,
+      sumaDeRenglones: '0',
+      netoImpreso: '205882.40',
+    });
+    expect(v.utilizable).toBe(false);
+    expect(v.motivos.join(' ')).toContain('ningún renglón');
+  });
+});

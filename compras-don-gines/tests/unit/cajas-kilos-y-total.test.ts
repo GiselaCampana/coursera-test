@@ -253,3 +253,37 @@ describe('Los Calvos sigue leyendo su bonificación', () => {
     }
   });
 });
+
+describe('del mismo cuadro sale el neto, que es lo que vuelve usable la lectura', () => {
+  /*
+   * Sin el neto impreso no hay con qué contrastar la suma de los renglones, y
+   * ése es el único control de calidad de la lectura que no depende de contar
+   * líneas en la foto. En esta factura el detector cuenta diez filas donde hay
+   * dos, así que el conteo rechaza el comprobante; lo único que puede
+   * desmentirlo es la aritmética del pie.
+   */
+  const RECORTE = [
+    '[     NETO    |   ABASTO   1Y.A. Resp. Insc.   %  |  PERCEPCION |. BRUTOS —_',
+    '| $ 66,666.00 |  $ 0.00    $ 6,999.93  |  3,999.96 CABA  )  $ 77,665.89  |',
+  ].join('\n');
+
+  it('el neto es la primera columna de la fila que cierra', () => {
+    expect(parseSummaryFromText(RECORTE).netTotal).toBe('66666');
+  });
+
+  it('y el total sigue siendo la última', () => {
+    expect(parseSummaryFromText(RECORTE).total).toBe('77665.89');
+  });
+
+  it('una etiqueta de neto a la vista le gana al cuadro', () => {
+    const conEtiqueta = `Neto Gravado: 11.111,00\n${RECORTE}`;
+    expect(parseSummaryFromText(conEtiqueta).netTotal).toBe('11111');
+  });
+
+  it('si la fila no cierra, no se toma ni el total ni el neto', () => {
+    const roto = '| $ 66,666.00 |  $ 0.00    $ 6,999.93  |  3,999.96 CABA  )  $ 88,888.88  |';
+    const s = parseSummaryFromText(roto);
+    expect(s.total).toBeNull();
+    expect(s.netTotal).toBeNull();
+  });
+});
