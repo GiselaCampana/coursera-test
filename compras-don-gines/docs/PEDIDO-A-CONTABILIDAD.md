@@ -140,10 +140,44 @@ byte y la misma firma. Ningún 422, o sea que nunca llegó la misma clave con ot
 contenido. Lo que no puedo probar desde acá es que el Contabilidad **real**
 deduplique: eso necesita el secreto compartido.
 
-## Lo que NO va a llegar todavía
+## Stock ERP ya publica también
 
-- **Stock ERP.** El publicador no existe. Su rama (`49e1dba`) está 54 commits
-  divergente de la línea de Compras: no es un merge, es trabajo aparte, y va
-  después de que este circuito funcione.
+Por `contabilidad.stock`, firmado con `CONTABILIDAD_SECRETO_STOCK`. Dos tipos:
+
+| Evento | Clave | Cuándo |
+| --- | --- | --- |
+| `RECEPCION_APLICADA` | `stock:recepcion:<documentId>:0` | al confirmar una compra |
+| `SALIDA_VENTA` | `stock:salida-venta:<movimientoId>:0` | al registrar la salida |
+
+Tres cosas que conviene que mires de tu lado:
+
+**1. Vas a recibir DOS eventos por cada compra confirmada**, y no es una
+duplicación: la factura por `contabilidad.compras` (la obligación con el
+proveedor) y la recepción por `contabilidad.stock` (la mercadería que entró).
+Son dos hechos distintos, con claves distintas y firmas distintas. La división
+es de Gisela: Ventas y Caja pide la salida, Stock registra el movimiento físico
+y Compras informa facturas, obligaciones, notas de crédito y pagos.
+
+**2. La recepción declara `dependeDe: ["compras:doc:<id>:0"]`.** Los dos eventos
+salen de la misma transacción pero se envían por separado y nada garantiza el
+orden: si te llega la recepción antes que su factura, es eso.
+
+**3. `SALIDA_VENTA.costo` llega `null`, siempre, a propósito.** El evento trae
+además `valuacion: "PENDIENTE"` y `valuacionMotivo` explicando por qué —campos
+extra que el contrato abierto admite—. No es un dato que se perdió en el camino:
+es una valuación que todavía no se decidió. El método no está definido y el
+último precio de compra no se usa como costo definitivo. Mostralo como Pendiente
+y no como cero.
+
+Por la misma razón **no vas a recibir `VALUACION_PERIODO`**: tu esquema exige el
+`valor` de cada existencia y no admite nulo, así que publicarlo nos obligaría a
+inventar la valuación del inventario entero. Queda afuera hasta que el promedio
+ponderado móvil se valide en homologación.
+
+Stock manda **su propio `CONTROL_CONCILIACION`**, con contrato
+`contabilidad.stock` y clave propia. Los dos controles del mismo día y la misma
+sucursal son dos eventos, no uno repetido.
+
+## Lo que NO va a llegar todavía
 - `conceptoGasto` más allá de FLETE; el resto llega como OTRO.
 - Remitos, notas de débito, anticipos y saldo.

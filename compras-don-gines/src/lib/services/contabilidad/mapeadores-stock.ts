@@ -1,0 +1,222 @@
+import 'server-only';
+import type { Prisma } from '@prisma/client';
+import { CONTRATO_STOCK } from './configuracion';
+import { clave, type Sobre } from './sobre';
+
+/**
+ * De nuestras filas a los sobres de `contabilidad.stock`. Funciones puras.
+ *
+ * Mismo criterio que `mapeadores.ts`: no leen la base, no escriben, no tocan la
+ * red, y todo importe y toda cantidad viajan como **cadena**, que es la única
+ * forma de conservar los decimales tal como se guardaron.
+ *
+ * QUÉ PUBLICA STOCK Y QUÉ NO, Y POR QUÉ IMPORTA
+ *
+ *   La división es de Gisela: Ventas y Caja pide la salida, **Stock registra el
+ *   movimiento físico** y Compras informa las facturas, obligaciones, notas de
+ *   crédito y pagos. Así una misma operación no le llega a Contabilidad desde
+ *   dos módulos.
+ *
+ *   Por eso la recepción de una compra la publica Stock y no Compras, aunque el
+ *   hecho nazca al confirmar una factura en Compras: lo que viaja no es la
+ *   factura —esa va en `FACTURA_PROVEEDOR`, por su lado— sino la mercadería que
+ *   entró.
+ *
+ * EL COSTO VA NULO, Y ES UNA DECISIÓN, NO UN HUECO
+ *
+ *   `SALIDA_VENTA.costo` admite nulo en el contrato y acá va nulo siempre.
+ *   Gisela lo pidió con todas las letras: si falta costo unitario, valor, origen
+ *   de valuación o CUIT, esos campos van vacíos y la valuación queda Pendiente;
+ *   y **el último precio de compra no se usa como costo definitivo**.
+ *
+ *   Tenemos el precio de la última compra y sería fácil ponerlo ahí. Sería
+ *   también la peor clase de error: un número plausible, que nadie revisa
+ *   porque parece bien, decidiendo el resultado del período. Un nulo se ve;
+ *   un costo inventado no.
+ *
+ *   Por la misma razón no se publica `VALUACION_PERIODO`: el contrato exige
+ *   `valor` en cada existencia y no lo admite nulo, así que publicarlo
+ *   obligaría a inventar la valuación de todo el inventario. Queda afuera hasta
+ *   que el promedio ponderado móvil se valide en homologación.
+ */
+
+const texto = (d: Prisma.Decimal): string => d.toString();
+
+/** La sucursal como la identifican los otros sistemas, con nuestro código como respaldo. */
+function sucursalDe(branch: { stockKey: string | null; code: string }): string {
+  return branch.stockKey ?? branch.code;
+}
+
+/** Un movimiento de compra, ya consultado. */
+export interface MovimientoDeCompraParaStock {
+  id: string;
+  documentId: string;
+  documentItemId: string;
+  productId: string | null;
+  quantity: Prisma.Decimal;
+  date: Date;
+}
+
+/** Lo que el mapeador de recepción necesita tener ya consultado. */
+export interface RecepcionParaStock {
+  documentId: string;
+  docType: string;
+  branch: { stockKey: string | null; code: string };
+  receivedAt: Date;
+  movimientos: MovimientoDeCompraParaStock[];
+}
+
+/**
+ * El sobre de una recepción aplicada: la mercadería que entró con una compra.
+ *
+ * `operationId` es el documento y no un identificador nuevo: la recepción de un
+ * comprobante es un solo hecho, aunque mueva veinte renglones. Eso es lo que
+ * hace que la clave sea estable y que reenviarla no genere un asiento más.
+ *
+ * `resolution` va siempre `APLICADA`. Las otras dos que admite el contrato
+ * —`INCLUIDA_EN_APERTURA` y `EXCLUIDA`— dependen de un corte de apertura de
+ * inventario que este sistema todavía no tiene; mandarlas sería afirmar una
+ * decisión que nadie tomó.
+ *
+ * Tira si algún movimiento no tiene producto. El contrato exige `productId` en
+ * cada movimiento y no lo admite nulo, y la alternativa —saltear ese renglón—
+ * haría que entrara mercadería que Contabilidad nunca ve: un faltante
+ * silencioso, que es justo lo que el control diario existe para evitar.
+ */
+export function sobreDeRecepcion(
+  r: RecepcionParaStock,
+  opciones: { ambiente: string; sintetico: boolean; emitidoEn: Date; fechaEconomica: string },
+): Sobre {
+  if (r.movimientos.length === 0) {
+    throw new Error(
+      `La recepción de ${r.documentId} no tiene movimientos: no hay mercadería que informar.`,
+    );
+  }
+
+  const sinProducto = r.movimientos.filter((m) => !m.productId);
+  if (sinProducto.length > 0) {
+    throw new Error(
+      `La recepción de ${r.documentId} tiene ${sinProducto.length} movimiento(s) sin producto ` +
+        `(${sinProducto.map((m) => m.documentItemId).join(', ')}). El contrato exige el producto ` +
+        'en cada movimiento, y saltearlos haría entrar mercadería que Contabilidad nunca ve.',
+    );
+  }
+
+  return {
+    contrato: CONTRATO_STOCK.nombre,
+    version: CONTRATO_STOCK.version,
+    ambiente: opciones.ambiente,
+    sintetico: opciones.sintetico,
+    clave: clave('stock', 'recepcion', r.documentId, 0),
+    tipo: 'RECEPCION_APLICADA',
+    emitidoEn: opciones.emitidoEn.toISOString(),
+    metadatos: {
+      sistemaOrigen: 'STOCK',
+      operacion: { tipo: 'APLICAR_RECEPCION', id: r.documentId },
+      comprobante: { tipo: r.docType, numero: null, id: r.documentId },
+      sucursal: sucursalDe(r.branch),
+      /*
+       * Nulo, como en Compras: guardamos el CUIT del proveedor y ningún dato
+       * fiscal propio. Contabilidad resuelve la entidad por sucursal y fecha.
+       */
+      entidadCuit: null,
+      fechaEconomica: opciones.fechaEconomica,
+      fechaRegistro: opciones.emitidoEn.toISOString(),
+      /*
+       * La recepción depende de que su comprobante haya llegado antes.
+       *
+       * Sin esto, Contabilidad podría recibir la mercadería de una factura que
+       * todavía no conoce. Los dos eventos salen de la misma transacción pero
+       * se envían por separado, y nada garantiza el orden.
+       */
+      dependeDe: [clave('compras', 'doc', r.documentId, 0)],
+    },
+    contenido: {
+      operationId: r.documentId,
+      documentId: r.documentId,
+      branchStockKey: sucursalDe(r.branch),
+      receivedAt: r.receivedAt.toISOString(),
+      resolution: 'APLICADA',
+      movimientos: r.movimientos.map((m) => ({
+        id: m.id,
+        productId: m.productId as string,
+        quantity: texto(m.quantity),
+        type: 'COMPRA',
+        direction: 'IN' as const,
+        documentItemId: m.documentItemId,
+      })),
+    },
+  };
+}
+
+/** Un movimiento de venta, ya consultado. */
+export interface SalidaDeVentaParaStock {
+  id: string;
+  productId: string;
+  quantity: Prisma.Decimal;
+  date: Date;
+  branch: { stockKey: string | null; code: string };
+  /** De dónde vino el dato: MAXIREST, MANUAL, OTRO. */
+  source: string;
+  /** El identificador de la venta en el sistema que la originó, si lo trajo. */
+  externalId: string | null;
+}
+
+/**
+ * El sobre de una salida por venta: la mercadería que salió.
+ *
+ * `saleId` sale del identificador externo cuando lo hay, porque es el que
+ * permite encontrar la venta en Ventas y Caja. Cuando no lo hay —una carga
+ * manual— se usa el id del movimiento, con el prefijo de su origen para que no
+ * se confunda con un identificador de otro sistema.
+ *
+ * `costo` va **nulo**: ver el comentario de arriba. No es un dato que falte por
+ * un error; es un dato que todavía no está decidido.
+ */
+export function sobreDeSalidaDeVenta(
+  s: SalidaDeVentaParaStock,
+  opciones: { ambiente: string; sintetico: boolean; emitidoEn: Date; fechaEconomica: string },
+): Sobre {
+  const saleId = s.externalId ? s.externalId : `${s.source.toLowerCase()}:${s.id}`;
+
+  return {
+    contrato: CONTRATO_STOCK.nombre,
+    version: CONTRATO_STOCK.version,
+    ambiente: opciones.ambiente,
+    sintetico: opciones.sintetico,
+    clave: clave('stock', 'salida-venta', s.id, 0),
+    tipo: 'SALIDA_VENTA',
+    emitidoEn: opciones.emitidoEn.toISOString(),
+    metadatos: {
+      sistemaOrigen: 'STOCK',
+      operacion: { tipo: 'REGISTRAR_SALIDA_DE_VENTA', id: s.id },
+      /* Una salida de stock no tiene comprobante de compra. */
+      comprobante: null,
+      sucursal: sucursalDe(s.branch),
+      entidadCuit: null,
+      fechaEconomica: opciones.fechaEconomica,
+      fechaRegistro: opciones.emitidoEn.toISOString(),
+    },
+    contenido: {
+      saleId,
+      lineId: s.id,
+      productoId: s.productId,
+      sucursal: sucursalDe(s.branch),
+      cantidad: texto(s.quantity),
+      costo: null,
+      /*
+       * Por qué el costo va nulo, dicho dentro del propio evento.
+       *
+       * El contrato es abierto, así que este campo extra no lo cambia. Y sirve:
+       * del otro lado, un costo nulo sin explicación se lee como un dato que se
+       * perdió en el camino. Con esto se lee como lo que es, una valuación que
+       * todavía no se decidió, y Contabilidad puede mostrarla como Pendiente en
+       * vez de como cero.
+       */
+      valuacion: 'PENDIENTE',
+      valuacionMotivo:
+        'El método de valuación no está definido todavía. El último precio de compra no se ' +
+        'usa como costo definitivo.',
+    },
+  };
+}

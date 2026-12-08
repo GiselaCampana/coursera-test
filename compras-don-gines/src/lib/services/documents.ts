@@ -38,6 +38,10 @@ import { env } from '@/lib/env';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { findSupplierByReading, getSupplierConditions } from '@/lib/services/suppliers';
 import { encolarFacturaParaContabilidad, enviarPendientes } from '@/lib/services/contabilidad';
+import {
+  encolarRecepcionParaStock,
+  sePublicaStockAContabilidad,
+} from '@/lib/services/contabilidad/stock';
 import { enviaAlConfirmar, sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
@@ -1239,6 +1243,27 @@ export async function confirmDocument(
      */
     if (sePublicaAContabilidad()) {
       await encolarFacturaParaContabilidad(tx, document.id);
+
+      /*
+       * Y la recepción, que es un evento de STOCK y no de Compras.
+       *
+       * Son dos hechos distintos y van por contratos distintos: la factura es
+       * la obligación con el proveedor (`contabilidad.compras`) y la recepción
+       * es la mercadería que entró (`contabilidad.stock`). Es la división que
+       * puso Gisela, y es lo que evita que Contabilidad reciba la misma entrada
+       * informada dos veces.
+       *
+       * Dentro de la misma transacción a propósito: un movimiento de stock
+       * aplicado sin su evento es un faltante que no se ve hasta que la
+       * conciliación no cierra.
+       *
+       * Si Stock no está configurado —falta su secreto— esto devuelve el motivo
+       * y no lanza: la factura se guarda igual. Que la integración de stock no
+       * esté lista no puede dejar a una sucursal sin poder cargar una compra.
+       */
+      if (sePublicaStockAContabilidad()) {
+        await encolarRecepcionParaStock(tx, document.id);
+      }
     }
 
     return { scheduleId: schedule.id, dueDate: schedule.dueDate };

@@ -102,8 +102,42 @@ export interface ResumenDeEnvio {
 export async function enviarPendientes(
   opciones: { hacerFetch?: typeof fetch; now?: Date } = {},
 ): Promise<ResumenDeEnvio> {
-  const destino = destinoDeContabilidad('COMPRAS');
-  if (!destino) return { enviados: 0, reintentar: 0, revision: 0, agotados: 0, apagado: true };
+  /*
+   * Los dos destinos, porque la bandeja es una sola y los sistemas son dos.
+   *
+   * Cada sobre se firma con el secreto del sistema que lo originó: Compras con
+   * `CONTABILIDAD_SECRETO_COMPRAS`, Stock con `CONTABILIDAD_SECRETO_STOCK`.
+   * Acá había uno solo, el de Compras, para todas las filas. Con un único
+   * publicador eso no se notaba; con el de Stock, cada evento suyo habría
+   * salido firmado con la clave de Compras y Contabilidad lo habría rechazado
+   * con «Firma inválida para STOCK» —un 401, que el publicador trata como
+   * definitivo y no reintenta—. El síntoma habría sido «Stock no publica nada»
+   * y la causa habría estado acá, a dos archivos de distancia.
+   *
+   * Se resuelven los dos acá, una vez, y no dentro del bucle.
+   *
+   * El de Stock, **sin dejar que su ausencia frene a Compras**. Falta el
+   * secreto de Stock en cuanto alguien enciende la integración de Compras sola,
+   * que es el orden natural de la puesta en marcha y el de la mayoría de las
+   * pruebas. Resolverlo sin atajar el error dejaba a Compras sin publicar nada
+   * por un secreto que Compras no usa: lo intenté así y rompió siete pruebas de
+   * una sola vez, lo que fue una manera rápida de que el error se viera.
+   *
+   * Si una fila de Stock aparece sin su secreto, esa fila —y sólo ésa— va a
+   * REVISION con el motivo dicho.
+   */
+  const destinoDeCompras = destinoDeContabilidad('COMPRAS');
+  if (!destinoDeCompras) {
+    return { enviados: 0, reintentar: 0, revision: 0, agotados: 0, apagado: true };
+  }
+  let destinoDeStock: DestinoContabilidad | null = null;
+  let motivoSinStock = 'la publicación de Stock está apagada';
+  try {
+    destinoDeStock = destinoDeContabilidad('STOCK');
+  } catch (err) {
+    motivoSinStock = err instanceof Error ? err.message : String(err);
+  }
+  const destinos = { COMPRAS: destinoDeCompras, STOCK: destinoDeStock };
 
   const p = parametrosDePublicacion();
   const hacerFetch = opciones.hacerFetch ?? fetch;
@@ -128,6 +162,34 @@ export async function enviarPendientes(
 
   for (const fila of pendientes) {
     const sobre = fila.sobre as unknown as Sobre;
+
+    /*
+     * El destino sale del sobre, no de un valor fijo.
+     *
+     * `sistemaOrigen` es parte del sobre firmado, así que no se puede cambiar
+     * sin invalidar la firma: es la fuente correcta para elegir con qué secreto
+     * firmarlo. Un sistema que no sea COMPRAS ni STOCK no tiene secreto, y eso
+     * no es un error para reintentar: va a REVISION con el motivo dicho.
+     */
+    const sistema = sobre.metadatos?.sistemaOrigen;
+    const destino = sistema === 'STOCK' ? destinos.STOCK : destinos.COMPRAS;
+    if (!destino || (sistema !== 'COMPRAS' && sistema !== 'STOCK')) {
+      await prisma.integrationOutbox.update({
+        where: { id: fila.id },
+        data: {
+          estado: 'REVISION',
+          intentos: fila.intentos + 1,
+          ultimoError:
+            `No hay destino configurado para sistemaOrigen=${String(sistema)}: ` +
+            `${sistema === 'STOCK' ? motivoSinStock : 'sistema desconocido'}. ` +
+            'Sin secreto la firma saldría vacía y el receptor contestaría 401.',
+          lastTriedAt: now,
+        },
+      });
+      resumen.revision++;
+      continue;
+    }
+
     const r = await enviarUno(sobre, destino, p, hacerFetch);
     const intentos = fila.intentos + 1;
 

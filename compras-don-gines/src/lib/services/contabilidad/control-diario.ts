@@ -74,6 +74,43 @@ const TIPOS_DE_COMPRAS = [
 ] as const;
 
 /**
+ * Los tipos de Stock que entran en SU control.
+ *
+ * Stock lleva su propio control diario, con su propio contrato, su propia clave
+ * y su propio secreto. No es una copia por prolijidad: si los dos sistemas
+ * compartieran un control, el de Compras informaría operaciones que Compras no
+ * generó, y ninguno de los dos podría usarse para contestar «¿falta algo de lo
+ * tuyo?», que es la única pregunta que un control diario sirve para contestar.
+ *
+ * `VALUACION_PERIODO` no está, y no por olvido: no se publica. El contrato
+ * exige el `valor` de cada existencia y no lo admite nulo, así que publicarlo
+ * obligaría a inventar la valuación de todo el inventario. Queda afuera hasta
+ * que el promedio ponderado móvil se valide en homologación.
+ */
+const TIPOS_DE_STOCK = [
+  'RECEPCION_APLICADA',
+  'SALIDA_VENTA',
+  'DEVOLUCION_PROVEEDOR',
+  'VINCULO_REMITO_FACTURA',
+] as const;
+
+/** Lo que cambia entre el control de Compras y el de Stock. */
+const POR_SISTEMA = {
+  COMPRAS: {
+    tipos: TIPOS_DE_COMPRAS as readonly string[],
+    contrato: 'contabilidad.compras',
+    prefijoDeClave: 'compras' as const,
+  },
+  STOCK: {
+    tipos: TIPOS_DE_STOCK as readonly string[],
+    contrato: 'contabilidad.stock',
+    prefijoDeClave: 'stock' as const,
+  },
+} as const;
+
+export type SistemaDelControl = keyof typeof POR_SISTEMA;
+
+/**
  * Nuestros estados de bandeja, dichos en el vocabulario del contrato.
  *
  * No coinciden, y eso no es un detalle de nombres. El contrato admite
@@ -143,8 +180,21 @@ export async function encolarControlDiario(
   fecha: string,
   sucursal: string | null,
   generacion = 1,
+  sistema: SistemaDelControl = 'COMPRAS',
 ): Promise<{ encolado: boolean; motivo?: string; operaciones: number }> {
-  const destino = destinoDeContabilidad('COMPRAS');
+  const cfg = POR_SISTEMA[sistema];
+  let destino;
+  try {
+    destino = destinoDeContabilidad(sistema);
+  } catch (err) {
+    // Falta el secreto de ese sistema, o el ambiente es producción. No es un
+    // error del control: es que ese sistema no está configurado para publicar.
+    return {
+      encolado: false,
+      motivo: err instanceof Error ? err.message : String(err),
+      operaciones: 0,
+    };
+  }
   if (!destino) return { encolado: false, motivo: 'la publicación está apagada', operaciones: 0 };
 
   /*
@@ -162,7 +212,7 @@ export async function encolarControlDiario(
    * quedado pendiente, se usa una generación mayor: ésa sí es otra clave.
    */
   const claveDelControl = clave(
-    'compras',
+    cfg.prefijoDeClave,
     'control-conciliacion',
     `${fecha}|${sucursal ?? 'sin-sucursal'}`,
     generacion,
@@ -188,7 +238,7 @@ export async function encolarControlDiario(
   const filas = await tx.integrationOutbox.findMany({
     where: {
       destino: 'CONTABILIDAD',
-      tipo: { in: [...TIPOS_DE_COMPRAS] },
+      tipo: { in: [...cfg.tipos] },
       sobre: { path: ['metadatos', 'fechaEconomica'], equals: fecha },
     },
     orderBy: { createdAt: 'asc' },
@@ -223,7 +273,7 @@ export async function encolarControlDiario(
     return op;
   });
 
-  const porTipo = [...TIPOS_DE_COMPRAS]
+  const porTipo = [...cfg.tipos]
     .map((tipo) => {
       const suyas = operaciones.filter((o) => o.tipo === tipo);
       const importe = suyas.reduce((acc, o) => acc.plus(o.importe ?? '0'), new Decimal(0));
@@ -244,7 +294,7 @@ export async function encolarControlDiario(
   }
 
   const sobre: Sobre = {
-    contrato: 'contabilidad.compras',
+    contrato: cfg.contrato,
     version: 1,
     ambiente: destino.ambiente,
     sintetico: destino.sintetico,
@@ -252,7 +302,7 @@ export async function encolarControlDiario(
     tipo: 'CONTROL_CONCILIACION',
     emitidoEn: new Date().toISOString(),
     metadatos: {
-      sistemaOrigen: 'COMPRAS',
+      sistemaOrigen: sistema,
       operacion: { tipo: 'CONTROL_CONCILIACION', id: `${fecha}|${sucursal ?? 'sin-sucursal'}` },
       // Un control diario no tiene comprobante: no es un hecho económico.
       comprobante: null,
@@ -282,9 +332,27 @@ export async function encolarControlDiario(
  * Es lo que usa la ruta de envío para no depender de que alguien se acuerde:
  * se pregunta qué días con movimiento quedaron sin control y se los manda.
  */
-export async function diasSinControl(hasta: string): Promise<{ fecha: string; sucursal: string | null }[]> {
+export async function diasSinControl(
+  hasta: string,
+  sistema: SistemaDelControl = 'COMPRAS',
+): Promise<{ fecha: string; sucursal: string | null }[]> {
+  const cfg = POR_SISTEMA[sistema];
+
+  /*
+   * Los controles que ya existen, **de este sistema**.
+   *
+   * El filtro por contrato no es cosmética. Los dos sistemas usan el mismo tipo
+   * `CONTROL_CONCILIACION` en la misma bandeja: sin filtrar, el control de
+   * Compras del martes contaría como si Stock también lo hubiera hecho, y el de
+   * Stock nunca se generaría. El síntoma del otro lado sería «Stock nunca manda
+   * su control», que es justo lo que el control existe para detectar.
+   */
   const generados = await prisma.integrationOutbox.findMany({
-    where: { destino: 'CONTABILIDAD', tipo: 'CONTROL_CONCILIACION' },
+    where: {
+      destino: 'CONTABILIDAD',
+      tipo: 'CONTROL_CONCILIACION',
+      contrato: cfg.contrato,
+    },
     select: { sobre: true },
   });
   const yaHechos = new Set(
@@ -295,7 +363,7 @@ export async function diasSinControl(hasta: string): Promise<{ fecha: string; su
   );
 
   const conMovimiento = await prisma.integrationOutbox.findMany({
-    where: { destino: 'CONTABILIDAD', tipo: { in: [...TIPOS_DE_COMPRAS] } },
+    where: { destino: 'CONTABILIDAD', tipo: { in: [...cfg.tipos] } },
     select: { sobre: true },
   });
 

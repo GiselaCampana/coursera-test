@@ -307,11 +307,85 @@ pueda afirmar, y afirmar la de emisión sería inventarse un acuerdo que no exis
 El contrato v1 es abierto —no tiene `additionalProperties: false`, y no define
 ningún campo de vencimiento— así que agregarlos **no lo cambia ni mueve su hash**.
 
-## 7. Lo que NO entra todavía
+## 7. El publicador de Stock ERP
 
-- **El publicador de Stock ERP.** No existe. La rama de Stock ERP (`49e1dba`)
-  está 54 commits divergente de la línea de Compras, así que no es un merge:
-  es trabajo aparte, y va después de que este circuito funcione.
+Ya está, y publica por **su propio contrato**: `contabilidad.stock`, firmado con
+`CONTABILIDAD_SECRETO_STOCK`. El Blueprint ya pide ese secreto, así que no hay
+nada nuevo que crear en Render.
+
+### Qué publica
+
+| Evento | De dónde sale | Cuándo |
+| --- | --- | --- |
+| `RECEPCION_APLICADA` | los `PurchaseMovement` del comprobante | al confirmar una compra, en la misma transacción |
+| `SALIDA_VENTA` | un `SalesMovement` | al registrar la salida |
+
+Un evento de recepción **por comprobante**, no por renglón: la recepción de una
+factura es un solo hecho aunque mueva veinte renglones. La clave es
+`stock:recepcion:<documentId>:0` y no lleva reloj, así que reenviarla no agrega
+un asiento.
+
+### La frontera entre los dos módulos
+
+La factura y la mercadería son **dos hechos distintos** y viajan por contratos
+distintos: la obligación con el proveedor en `contabilidad.compras`, la entrada
+de mercadería en `contabilidad.stock`. Es la división que pediste, y es lo que
+evita que Contabilidad reciba la misma entrada informada dos veces.
+
+Por eso la recepción la publica Stock aunque el hecho nazca al confirmar una
+factura en Compras. Y por eso `RECEPCION_APLICADA` salió del control diario de
+Compras: el contrato lo pone en `contabilidad.stock`.
+
+La recepción declara `dependeDe: ["compras:doc:<id>:0"]`. Los dos eventos salen
+de la misma transacción pero se envían por separado, y nada garantiza el orden:
+sin eso, Contabilidad podría recibir la mercadería de una factura que todavía no
+conoce.
+
+### El costo va nulo, y es una decisión
+
+`SALIDA_VENTA.costo` viaja **`null`**, con `valuacion: "PENDIENTE"` y el motivo
+escrito dentro del propio evento. Es lo que pediste: si falta costo unitario,
+valor u origen de valuación, esos campos van vacíos y la valuación queda
+Pendiente, y **el último precio de compra no se usa como costo definitivo**.
+
+Tenemos el precio de la última compra y sería fácil ponerlo ahí. Sería también
+la peor clase de error: un número plausible, que nadie revisa porque parece
+bien, decidiendo el resultado del período. Un nulo se ve; un costo inventado no.
+
+Por la misma razón **no se publica `VALUACION_PERIODO`**: el contrato exige el
+`valor` de cada existencia y no admite nulo, así que publicarlo obligaría a
+inventar la valuación de todo el inventario. Queda afuera hasta que el promedio
+ponderado móvil se valide en homologación.
+
+### Su propio control diario
+
+Stock lleva control diario aparte, con su contrato y su clave. Los dos sistemas
+usan el mismo tipo `CONTROL_CONCILIACION` en la misma bandeja, así que había que
+separarlos por contrato: sin eso, el control de Compras del martes contaba como
+si Stock también lo hubiera hecho y el de Stock nunca se generaba. El síntoma
+del otro lado habría sido «Stock nunca manda su control» — justo lo que el
+control existe para detectar.
+
+### Dos cosas que hubo que arreglar para que esto funcionara
+
+1. **El publicador firmaba todo con el secreto de Compras.** Con un solo
+   publicador no se notaba. Con el de Stock, cada evento suyo habría salido
+   firmado con la clave equivocada y Contabilidad lo habría rechazado con 401
+   —que el publicador trata como definitivo y no reintenta—. El síntoma habría
+   sido «Stock no publica nada» y la causa habría estado a dos archivos de
+   distancia. Ahora el secreto sale de `sistemaOrigen`, que es parte del sobre
+   firmado y por lo tanto no se puede falsear.
+2. **El verificador del contrato buscaba el evento sólo por tipo.** Con
+   `CONTROL_CONCILIACION` tres veces en el catálogo, el control de Stock se
+   habría validado contra el esquema de Compras. Un verificador que mira el
+   esquema equivocado es peor que no tener verificador.
+
+Si falta el secreto de Stock, **la compra se guarda igual**, su evento de
+Compras sale, y lo único que no hay es el de Stock. Probado: que la integración
+de stock no esté lista no puede dejar a una sucursal sin poder cargar una
+compra.
+
+## 8. Lo que NO entra todavía
 - **`conceptoGasto`** (FLETE / SEGURO / ACARREO / OTRO). Hoy sólo FLETE se
   distingue; el resto llega como OTRO.
 - **Pagos, remitos, notas de débito, anticipos y saldo.**

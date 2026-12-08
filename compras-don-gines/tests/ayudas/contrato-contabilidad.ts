@@ -142,12 +142,33 @@ export function problemasContra(esquema: Esquema, valor: unknown, donde = '$'): 
   return problemas;
 }
 
-/** Valida el sobre completo, y además su contenido contra el esquema de su tipo. */
+/**
+ * Valida el sobre completo, y además su contenido contra el esquema de su tipo.
+ *
+ * Busca el evento por **contrato y tipo**, no sólo por tipo. No es una
+ * precaución abstracta: `CONTROL_CONCILIACION` está tres veces en el catálogo
+ * —una por `contabilidad.compras`, `contabilidad.stock` y `contabilidad.ventas`—
+ * y buscar sólo por tipo devolvía siempre el primero. Mientras el único
+ * publicador era Compras eso acertaba por casualidad; con el de Stock, su
+ * control diario se habría validado contra el esquema de Compras, y un
+ * verificador que mira el esquema equivocado es peor que no tener verificador.
+ */
 export function problemasDelSobre(sobre: unknown): string[] {
   const problemas = problemasContra(CONTRATO.sobre, sobre, 'sobre');
-  const s = sobre as { tipo?: string; contenido?: unknown };
-  const evento = CONTRATO.eventos.find((e) => e.tipo === s.tipo);
+  const s = sobre as { tipo?: string; contrato?: string; contenido?: unknown };
+  const candidatos = CONTRATO.eventos.filter((e) => e.tipo === s.tipo);
+  const evento =
+    candidatos.find((e) => e.contrato === s.contrato) ??
+    (candidatos.length === 1 ? candidatos[0] : undefined);
   if (!evento) {
+    if (candidatos.length > 1) {
+      problemas.push(
+        `sobre: «${s.tipo}» existe en ${candidatos.length} contratos ` +
+          `(${candidatos.map((e) => e.contrato).join(', ')}) y el sobre dice «${s.contrato}», ` +
+          'que no es ninguno de ellos. Sin eso no se sabe contra qué esquema validarlo.',
+      );
+      return problemas;
+    }
     problemas.push(`sobre.tipo: «${s.tipo}» no está en el catálogo de eventos del contrato`);
     return problemas;
   }

@@ -4,6 +4,7 @@ import { enviarPendientes, estadoDeLaBandeja } from '@/lib/services/contabilidad
 import {
   diasSinControl,
   encolarControlDiario,
+  type SistemaDelControl,
 } from '@/lib/services/contabilidad/control-diario';
 import { prisma } from '@/lib/db';
 import { addDays, arToday, toISODate } from '@/lib/datetime';
@@ -68,12 +69,23 @@ async function manejar(request: Request) {
      * día incompleto: el control se manda después del cierre del día.
      */
     const hastaAyer = toISODate(addDays(arToday(), -1));
-    const controles: { fecha: string; sucursal: string | null }[] = [];
-    for (const dia of await diasSinControl(hastaAyer)) {
-      const r = await prisma.$transaction((tx) =>
-        encolarControlDiario(tx, dia.fecha, dia.sucursal),
-      );
-      if (r.encolado) controles.push(dia);
+
+    /*
+     * Un control por sistema, porque son dos contratos y dos bandejas lógicas.
+     *
+     * El de Stock no se puede deducir del de Compras: informan tipos distintos
+     * y Contabilidad los controla por separado. Si Stock no está configurado
+     * —falta su secreto— `encolarControlDiario` devuelve el motivo y no lanza,
+     * así que el control de Compras se genera igual.
+     */
+    const controles: { sistema: SistemaDelControl; fecha: string; sucursal: string | null }[] = [];
+    for (const sistema of ['COMPRAS', 'STOCK'] as const) {
+      for (const dia of await diasSinControl(hastaAyer, sistema)) {
+        const r = await prisma.$transaction((tx) =>
+          encolarControlDiario(tx, dia.fecha, dia.sucursal, 1, sistema),
+        );
+        if (r.encolado) controles.push({ sistema, ...dia });
+      }
     }
 
     const resumen = await enviarPendientes();
