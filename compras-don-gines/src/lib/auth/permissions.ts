@@ -33,6 +33,181 @@ export const PERMISSIONS = {
    * stock del local, y quien lo toca tiene que estar nombrado.
    */
   STOCK_SINCRONIZAR: 'stock.sincronizar',
+
+  /* ---------------------------------------------------------------------- *
+   * Stock ERP. Módulo propio de Compras, con sus propias tablas. Nada de
+   * esto habla con Control de Stock, que sigue siendo otra aplicación.
+   * ---------------------------------------------------------------------- */
+
+  /** Entrar al módulo y mirar. No aprueba ni cambia nada. */
+  STOCKERP_VER: 'stockerp.ver',
+  /**
+   * Aprobar la unidad de existencia de un artículo, y administrar sus
+   * presentaciones de compra.
+   *
+   * Es la decisión que fija qué significa «uno» para ese artículo en el libro
+   * de existencias. Una vez que haya movimientos, cambiarla reinterpretaría el
+   * pasado, así que no cuelga de «administrar productos»: se otorga a dedo.
+   */
+  STOCKERP_UNIDADES_CONFIGURAR: 'stockerp.unidades.configurar',
+  /** Ver el historial y la auditoría del módulo. */
+  STOCKERP_AUDITORIA_VER: 'stockerp.auditoria.ver',
+
+  /**
+   * Consultar el libro de existencias: movimientos, saldos y su recorrido.
+   *
+   * Separado de `stockerp.ver` porque son dos cosas distintas. `stockerp.ver`
+   * deja entrar al módulo y mirar configuración; esto deja leer CUÁNTO hay y
+   * cuánto hubo, que en una fiambrería es información comercial: revela
+   * volúmenes de compra, qué se mueve y qué no.
+   *
+   * Es de LECTURA y no otorga ninguna capacidad de modificación. Eso no es una
+   * promesa del nombre: ninguna función que lo exige escribe una fila de
+   * existencias, y hay una prueba que lo comprueba.
+   */
+  STOCKERP_MOVIMIENTOS_VER: 'stockerp.movimientos.ver',
+
+  /**
+   * Ver el diagnóstico de integridad.
+   *
+   * Aparte de los movimientos porque contesta otra pregunta y la contesta de
+   * otra manera: compara la proyección contra el libro y expone divergencias.
+   * Una divergencia es información delicada —dice que algo no cierra— y
+   * conviene que quien la mire sepa qué está mirando.
+   *
+   * También de lectura. El diagnóstico DETECTA y jamás repara: no hay botón, no
+   * hay función y no hay camino.
+   */
+  STOCKERP_INTEGRIDAD_VER: 'stockerp.integridad.ver',
+
+  /**
+   * Preparar una apertura y cargar conteos.
+   *
+   * Separado de confirmarla a propósito: contar es el trabajo de recorrer la
+   * góndola con el teléfono, y lo hace quien está ahí. Confirmar es el acto que
+   * escribe el libro, y ése lo firma otra persona. Que sean el mismo permiso
+   * haría que cualquiera que cuenta pueda también inaugurar el inventario.
+   */
+  STOCKERP_APERTURA_PREPARAR: 'stockerp.apertura.preparar',
+
+  /**
+   * Encender o apagar el interruptor de aperturas reales.
+   *
+   * Es el permiso más sensible del módulo: gobierna si una apertura con datos
+   * de verdad puede asentarse en el libro.
+   */
+  STOCKERP_MODULO_CONFIGURAR: 'stockerp.modulo.configurar',
+
+  /**
+   * Confirmar la apertura de existencias de una sucursal.
+   *
+   * En la fase 2 era una capacidad declarada y vacía; la fase 3 la implementa.
+   * Escribe el libro, fija el corte y deja la sucursal operativa, así que se
+   * otorga a dedo y nunca por ser administrador.
+   */
+  STOCKERP_APERTURA_CONFIRMAR: 'stockerp.apertura.confirmar',
+
+  /** Marcar que una sucursal no maneja un artículo, o habilitarlo. */
+  STOCKERP_ACTIVACION_HABILITAR: 'stockerp.activacion.habilitar',
+
+  /**
+   * Preparar la recepción de una compra: abrir la vista previa, ver qué
+   * renglones impactarían y con qué conversiones, cargar la fecha y hora en que
+   * llegó la mercadería.
+   *
+   * NO es sensible, y la razón es la misma que en la apertura: mirar y preparar
+   * no escribe el libro. Quien recibe el camión tiene que poder ver qué va a
+   * entrar antes de que entre; si eso exigiera el permiso sensible, en la
+   * práctica nadie revisaría nada y se confirmaría a ciegas.
+   */
+  STOCKERP_RECEPCION_PREPARAR: 'stockerp.recepcion.preparar',
+
+  /**
+   * Confirmar la recepción: el acto que asienta los movimientos de mercadería,
+   * o que registra que el comprobante ya estaba comprendido en la apertura.
+   *
+   * Sensible. Es la única puerta por la que entra mercadería al libro, y una
+   * recepción de más no se ve hasta el siguiente recuento.
+   */
+  STOCKERP_RECEPCION_CONFIRMAR: 'stockerp.recepcion.confirmar',
+
+  /**
+   * Documentar una decisión sobre mercadería anterior o igual al corte.
+   *
+   * ES LO QUE **NO** HABILITA lo que su nombre sugiere. No deja registrar un
+   * movimiento con fecha efectiva anterior al corte: eso sumaría historia vieja
+   * sobre un saldo de apertura que ya la contiene, y duplicaría existencias. El
+   * disparador `stock_ingreso_posterior_al_corte` lo frena en la base y no
+   * tiene puerta de escape, ni para quien tenga este permiso.
+   *
+   * Lo único que habilita es dejar constancia auditada de la decisión —con
+   * motivo, sin movimientos— sobre un comprobante que llegó antes del corte.
+   * Si alguien sostiene que esa mercadería no se contó, la recepción se bloquea
+   * y se resuelve con un `INVENTORY_CORRECTION` en una fase futura, que todavía
+   * no existe.
+   */
+  STOCKERP_EXCEPCION_HISTORICA: 'stockerp.excepcion.historica',
+
+  /**
+   * Preparar un traslado: armar el borrador, elegir origen y destino, agregar
+   * renglones, mirar la revisión previa y cancelar un borrador.
+   *
+   * NO es sensible, por lo mismo que preparar una apertura o una recepción: un
+   * borrador no escribe el libro y no mueve una sola existencia. Quien arma el
+   * pedido para la otra sucursal tiene que poder verlo entero antes de que
+   * alguien lo despache.
+   */
+  STOCKERP_TRASLADO_PREPARAR: 'stockerp.traslado.preparar',
+
+  /**
+   * Despachar: el acto que saca la mercadería del origen.
+   *
+   * Sensible. Baja el saldo de una sucursal de verdad, y la mercadería queda en
+   * tránsito hasta que alguien la reciba: un despacho de más deja faltante en
+   * origen y nada en destino, que es la forma más incómoda de perder existencias.
+   */
+  STOCKERP_TRASLADO_DESPACHAR: 'stockerp.traslado.despachar',
+
+  /**
+   * Recibir: el acto que ingresa la mercadería al destino y cierra el traslado.
+   *
+   * Sensible, y separado del despacho a propósito. Son dos personas en dos
+   * sucursales distintas, y que la misma pueda hacer las dos cosas es una
+   * decisión de la cadena, no un detalle técnico: acá lo que corresponde es que
+   * el permiso lo permita nombrar por separado.
+   */
+  STOCKERP_TRASLADO_RECIBIR: 'stockerp.traslado.recibir',
+
+  /*
+   * Los dos de abajo siguen nombrando capacidades que TODAVÍA NO EXISTEN: no
+   * hay ajustes ni reversiones. Se declaran por una sola razón, y es la que
+   * importa: la lista de permisos sensibles que NO entran en el rol
+   * administrador tiene que poder nombrarlos, y una prueba tiene que poder
+   * comprobar que no entran. Un permiso que no existe no se puede dejar afuera,
+   * y el día que la capacidad llegue nadie se acordaría de excluirlo.
+   */
+  /**
+   * Abrir un recuento correctivo y cargar las cantidades físicas contadas.
+   *
+   * NO es sensible, por lo mismo que preparar una apertura, una recepción o un
+   * traslado: contar no escribe el libro. Quien recorre la góndola con el
+   * teléfono tiene que poder anotar lo que ve; confirmar el ajuste que surge de
+   * esa cuenta es otro acto, con otro permiso.
+   */
+  STOCKERP_RECUENTO_PREPARAR: 'stockerp.recuento.preparar',
+
+  /**
+   * Registrar una merma: mercadería que se perdió, con su causa.
+   *
+   * Sensible. Baja el saldo de una sucursal real sin ningún comprobante detrás, y
+   * una merma de más es indistinguible de un faltante no declarado.
+   */
+  STOCKERP_MERMA: 'stockerp.merma',
+
+  /** Ajustar existencias sin un comprobante que lo respalde. */
+  STOCKERP_AJUSTE: 'stockerp.ajuste',
+  /** Reversar un movimiento ya asentado en el libro. */
+  STOCKERP_REVERSAR: 'stockerp.reversar',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -58,10 +233,69 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   'auditoria.ver': 'Consultar la auditoría',
   'almacenamiento.gestionar': 'Archivar comprobantes y liberar espacio',
   'stock.sincronizar': 'Enviar movimientos de mercadería a Control de Stock',
+  'stockerp.ver': 'Ver el módulo Stock ERP',
+  'stockerp.unidades.configurar': 'Aprobar unidades de existencia y presentaciones de compra',
+  'stockerp.auditoria.ver': 'Ver el historial y la auditoría de Stock ERP',
+  'stockerp.movimientos.ver': 'Consultar saldos y movimientos del libro de existencias',
+  'stockerp.integridad.ver': 'Ver el diagnóstico de integridad del libro (sólo lectura)',
+  'stockerp.apertura.preparar': 'Preparar aperturas de Stock ERP y cargar conteos',
+  'stockerp.apertura.confirmar': 'Confirmar la apertura de existencias de una sucursal',
+  'stockerp.activacion.habilitar': 'Decidir qué artículos maneja cada sucursal',
+  'stockerp.modulo.configurar':
+    'Encender o apagar las aperturas y recepciones reales de Stock ERP',
+  'stockerp.recepcion.preparar': 'Preparar recepciones de compras y ver su vista previa',
+  'stockerp.recepcion.confirmar': 'Confirmar la recepción de mercadería de una compra',
+  'stockerp.excepcion.historica':
+    'Documentar una decisión sobre mercadería anterior al corte (sin movimientos)',
+  'stockerp.traslado.preparar': 'Preparar traslados entre sucursales y ver su revisión previa',
+  'stockerp.traslado.despachar': 'Despachar un traslado: sacar la mercadería del origen',
+  'stockerp.traslado.recibir': 'Recibir un traslado en destino y cerrarlo',
+  'stockerp.recuento.preparar': 'Abrir recuentos correctivos y cargar cantidades contadas',
+  'stockerp.merma': 'Registrar mermas de mercadería, con su causa',
+  'stockerp.ajuste': 'Confirmar recuentos correctivos y sus ajustes de existencias',
+  'stockerp.reversar': 'Reversar una merma, un ajuste o el despacho de un traslado',
 };
 
-/** Permisos de los dos roles iniciales. Se siembran; después se editan en la app. */
-export const ADMIN_PERMISSIONS: Permission[] = [...ALL_PERMISSIONS];
+/**
+ * Los permisos que NO entran solos en el rol administrador.
+ *
+ * HALLAZGO que obligó a escribir esto: `ADMIN_PERMISSIONS` era
+ * `[...ALL_PERMISSIONS]`, así que **todo permiso nuevo caía en el rol
+ * administrador por el solo hecho de existir**. Para Compras eso era discutible
+ * pero inofensivo; para Stock ERP no lo es. Aprobar la unidad de existencia de
+ * un artículo fija qué significa «uno» en el libro, y un ajuste o una reversión
+ * cambian existencias sin un papel detrás. Capacidades así se otorgan a una
+ * persona por su nombre, no se heredan por ser administrador.
+ *
+ * Quien las necesite las recibe desde Configuración → Roles, que es una
+ * decisión con autor y fecha. Lo que se pierde es comodidad; lo que se gana es
+ * que nadie pueda reinterpretar un inventario sin que alguien lo haya decidido.
+ */
+export const PERMISOS_SENSIBLES_DE_STOCK_ERP: Permission[] = [
+  PERMISSIONS.STOCKERP_UNIDADES_CONFIGURAR,
+  PERMISSIONS.STOCKERP_APERTURA_CONFIRMAR,
+  PERMISSIONS.STOCKERP_ACTIVACION_HABILITAR,
+  PERMISSIONS.STOCKERP_MODULO_CONFIGURAR,
+  PERMISSIONS.STOCKERP_RECEPCION_CONFIRMAR,
+  PERMISSIONS.STOCKERP_TRASLADO_DESPACHAR,
+  PERMISSIONS.STOCKERP_TRASLADO_RECIBIR,
+  PERMISSIONS.STOCKERP_EXCEPCION_HISTORICA,
+  PERMISSIONS.STOCKERP_MERMA,
+  PERMISSIONS.STOCKERP_AJUSTE,
+  PERMISSIONS.STOCKERP_REVERSAR,
+];
+
+/**
+ * Permisos de los dos roles iniciales. Se siembran; después se editan en la app.
+ *
+ * `stock.sincronizar` sigue acá y no se toca: pertenece al transporte externo
+ * retirado y queda congelado hasta que ese código se elimine en otra etapa.
+ * Sacarlo ahora cambiaría el significado de un permiso que alguien pudo haber
+ * asignado, y eso no es asunto de esta ronda.
+ */
+export const ADMIN_PERMISSIONS: Permission[] = ALL_PERMISSIONS.filter(
+  (p) => !PERMISOS_SENSIBLES_DE_STOCK_ERP.includes(p),
+);
 
 export const OPERADOR_PERMISSIONS: Permission[] = [
   PERMISSIONS.COMPROBANTES_CARGAR,

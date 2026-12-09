@@ -47,58 +47,84 @@ function sucursalDe(branch: { stockKey: string | null; code: string }): string {
   return branch.stockKey ?? branch.code;
 }
 
-/** Un movimiento de compra, ya consultado. */
-export interface MovimientoDeCompraParaStock {
+/**
+ * Un asiento del libro de existencias, ya consultado.
+ *
+ * Viene de `StockLedger`, que es donde la recepción quedó registrada de verdad.
+ * Antes esto venía de `PurchaseMovement` y ésa era la causa del doble conteo:
+ * un remito deja movimientos de compra y la factura que lo cubre deja los
+ * suyos, así que la misma mercadería salía informada dos veces. El libro, en
+ * cambio, asienta la entrada UNA vez, y el vínculo remito-factura es lo que
+ * permite saber que lo de la factura ya entró.
+ */
+export interface AsientoDelLibro {
   id: string;
-  documentId: string;
-  documentItemId: string;
-  productId: string | null;
+  productId: string;
   quantity: Prisma.Decimal;
-  date: Date;
+  unit: string;
+  /** El tipo del libro: `PURCHASE_IN` en una recepción de compra. */
+  type: string;
+  direction: 'IN' | 'OUT';
+  documentItemId: string | null;
+}
+
+/** Un vínculo remito-factura, ya consultado. */
+export interface VinculoDeEntrega {
+  remitoItemId: string;
+  facturaItemId: string;
+  cantidad: Prisma.Decimal;
 }
 
 /** Lo que el mapeador de recepción necesita tener ya consultado. */
 export interface RecepcionParaStock {
   documentId: string;
   docType: string;
+  /** La operación de stock que la aplicó. Es el hecho operativo. */
+  operationId: string;
   branch: { stockKey: string | null; code: string };
   receivedAt: Date;
-  movimientos: MovimientoDeCompraParaStock[];
+  /** `APLICADA`, `INCLUIDA_EN_APERTURA` o `EXCLUIDA`, como la decidió Stock. */
+  resolution: string;
+  asientos: AsientoDelLibro[];
+  vinculos: VinculoDeEntrega[];
 }
 
 /**
- * El sobre de una recepción aplicada: la mercadería que entró con una compra.
+ * El sobre de una recepción, armado desde el libro de existencias.
  *
- * `operationId` es el documento y no un identificador nuevo: la recepción de un
- * comprobante es un solo hecho, aunque mueva veinte renglones. Eso es lo que
- * hace que la clave sea estable y que reenviarla no genere un asiento más.
+ * `operationId` es la operación de stock y no el documento: es el hecho
+ * operativo que Contabilidad necesita para rastrear la entrada, y es lo que
+ * pidió el contrato. La clave del evento sigue siendo por documento
+ * —`stock:recepcion:<documentId>:0`— porque un documento tiene una sola
+ * recepción (`StockReceipt.documentId` es único), así que la clave es estable y
+ * reenviarla no genera otro asiento.
  *
- * `resolution` va siempre `APLICADA`. Las otras dos que admite el contrato
- * —`INCLUIDA_EN_APERTURA` y `EXCLUIDA`— dependen de un corte de apertura de
- * inventario que este sistema todavía no tiene; mandarlas sería afirmar una
- * decisión que nadie tomó.
+ * `resolution` sale de la decisión de Stock y no se fuerza a `APLICADA`. Las
+ * otras dos existen y significan cosas distintas: `INCLUIDA_EN_APERTURA` es
+ * mercadería que ya estaba contada en el conteo inicial, y `EXCLUIDA` es un
+ * comprobante que no movió existencias. Informarlas como aplicadas sumaría dos
+ * veces lo que la apertura ya contó.
  *
- * Tira si algún movimiento no tiene producto. El contrato exige `productId` en
- * cada movimiento y no lo admite nulo, y la alternativa —saltear ese renglón—
- * haría que entrara mercadería que Contabilidad nunca ve: un faltante
- * silencioso, que es justo lo que el control diario existe para evitar.
+ * `vinculos` lleva los vínculos remito-factura de `StockDeliveryLink`: es lo que
+ * le permite a Contabilidad ver que los renglones de una factura corresponden a
+ * mercadería que entró con un remito, con la cantidad cubierta de cada uno —o
+ * sea, las entregas parciales—.
+ *
+ * **No se filtra por tipo de comprobante.** Un remito y una factura pueden ser
+ * los dos la entrada física, según cuál llegó primero; decidir por el tipo
+ * sería acertar en un orden y equivocarse en el otro. Lo que evita el duplicado
+ * es que el libro asienta una vez, no un filtro sobre el papel.
  */
 export function sobreDeRecepcion(
   r: RecepcionParaStock,
   opciones: { ambiente: string; sintetico: boolean; emitidoEn: Date; fechaEconomica: string },
 ): Sobre {
-  if (r.movimientos.length === 0) {
-    throw new Error(
-      `La recepción de ${r.documentId} no tiene movimientos: no hay mercadería que informar.`,
-    );
-  }
-
-  const sinProducto = r.movimientos.filter((m) => !m.productId);
+  const sinProducto = r.asientos.filter((a) => !a.productId);
   if (sinProducto.length > 0) {
     throw new Error(
-      `La recepción de ${r.documentId} tiene ${sinProducto.length} movimiento(s) sin producto ` +
-        `(${sinProducto.map((m) => m.documentItemId).join(', ')}). El contrato exige el producto ` +
-        'en cada movimiento, y saltearlos haría entrar mercadería que Contabilidad nunca ve.',
+      `La recepción de ${r.documentId} tiene ${sinProducto.length} asiento(s) sin producto. El ` +
+        'contrato exige el producto en cada movimiento, y saltearlos haría entrar mercadería ' +
+        'que Contabilidad nunca ve.',
     );
   }
 
@@ -112,39 +138,44 @@ export function sobreDeRecepcion(
     emitidoEn: opciones.emitidoEn.toISOString(),
     metadatos: {
       sistemaOrigen: 'STOCK',
-      operacion: { tipo: 'APLICAR_RECEPCION', id: r.documentId },
+      operacion: { tipo: 'APLICAR_RECEPCION', id: r.operationId },
       comprobante: { tipo: r.docType, numero: null, id: r.documentId },
       sucursal: sucursalDe(r.branch),
-      /*
-       * Nulo, como en Compras: guardamos el CUIT del proveedor y ningún dato
-       * fiscal propio. Contabilidad resuelve la entidad por sucursal y fecha.
-       */
       entidadCuit: null,
       fechaEconomica: opciones.fechaEconomica,
       fechaRegistro: opciones.emitidoEn.toISOString(),
       /*
        * La recepción depende de que su comprobante haya llegado antes.
        *
-       * Sin esto, Contabilidad podría recibir la mercadería de una factura que
-       * todavía no conoce. Los dos eventos salen de la misma transacción pero
-       * se envían por separado, y nada garantiza el orden.
+       * Los dos eventos se envían por separado y nada garantiza el orden: sin
+       * esto, Contabilidad podría recibir la mercadería de un comprobante que
+       * todavía no conoce.
        */
       dependeDe: [clave('compras', 'doc', r.documentId, 0)],
     },
     contenido: {
-      operationId: r.documentId,
+      operationId: r.operationId,
       documentId: r.documentId,
       branchStockKey: sucursalDe(r.branch),
       receivedAt: r.receivedAt.toISOString(),
-      resolution: 'APLICADA',
-      movimientos: r.movimientos.map((m) => ({
-        id: m.id,
-        productId: m.productId as string,
-        quantity: texto(m.quantity),
-        type: 'COMPRA',
-        direction: 'IN' as const,
-        documentItemId: m.documentItemId,
+      resolution: r.resolution,
+      movimientos: r.asientos.map((a) => ({
+        id: a.id,
+        productId: a.productId,
+        quantity: texto(a.quantity),
+        type: a.type,
+        direction: a.direction,
+        documentItemId: a.documentItemId,
       })),
+      ...(r.vinculos.length > 0
+        ? {
+            vinculos: r.vinculos.map((v) => ({
+              remitoItemId: v.remitoItemId,
+              facturaItemId: v.facturaItemId,
+              cantidad: texto(v.cantidad),
+            })),
+          }
+        : {}),
     },
   };
 }
@@ -253,7 +284,7 @@ export function sobreDeDevolucionAProveedor(
         id: r.id,
         productId: r.productId as string,
         quantity: texto(r.quantity),
-        type: 'DEVOLUCION',
+        type: 'SUPPLIER_RETURN_OUT',
         direction: 'OUT' as const,
         documentItemId: r.id,
       })),

@@ -38,10 +38,6 @@ import { env } from '@/lib/env';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { findSupplierByReading, getSupplierConditions } from '@/lib/services/suppliers';
 import { encolarFacturaParaContabilidad, enviarPendientes } from '@/lib/services/contabilidad';
-import {
-  encolarRecepcionParaStock,
-  sePublicaStockAContabilidad,
-} from '@/lib/services/contabilidad/stock';
 import { enviaAlConfirmar, sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
@@ -489,8 +485,16 @@ export interface ConfirmDocumentInput {
 export interface ConfirmResult {
   documentId: string;
   report: ValidationReport;
-  paymentScheduleId: string;
-  /** La fecha de pago decidida, o `null` si la factura quedó sin programar. */
+  /** Null en un REMITO: no genera agenda, la deuda nace de la factura. */
+  paymentScheduleId: string | null;
+  /**
+   * La fecha de pago decidida.
+   *
+   * Null por dos motivos distintos, los dos legítimos: no hay agenda (remito),
+   * o hay agenda y nadie programó todavía la fecha
+   * (PENDIENTE_DE_PROGRAMACION). Quien lea esto tiene que mirar también
+   * `paymentScheduleId` para saber cuál de los dos es.
+   */
   dueDate: Date | null;
   forced: boolean;
 }
@@ -507,6 +511,20 @@ export interface ConfirmResult {
  * y la agenda de pago se escriben en una única transacción: o queda todo o no
  * queda nada.
  */
+/*
+ * Una FACTURA siempre agenda su pago; un REMITO no agenda ninguno. Las firmas lo
+ * dicen para que quien confirma una factura siga recibiendo el id de la agenda
+ * sin tener que comprobar un nulo que en su caso no puede pasar.
+ */
+export async function confirmDocument(
+  user: AuthUser,
+  input: ConfirmDocumentInput & { docType: 'REMITO' },
+): Promise<ConfirmResult & { paymentScheduleId: null }>;
+export async function confirmDocument(
+  user: AuthUser,
+  input: ConfirmDocumentInput & { docType?: 'FACTURA' },
+): Promise<ConfirmResult & { paymentScheduleId: string }>;
+export async function confirmDocument(user: AuthUser, input: ConfirmDocumentInput): Promise<ConfirmResult>;
 export async function confirmDocument(
   user: AuthUser,
   input: ConfirmDocumentInput,
@@ -794,6 +812,7 @@ export async function confirmDocument(
     perceptionLines: percepcionesDiscriminadas,
   });
   const report = validateDocument({
+    docType: input.docType ?? 'FACTURA',
     items: costed,
     printed: input.printed,
     supplierRules: conditions.tax
@@ -1199,7 +1218,16 @@ export async function confirmDocument(
           status,
         };
 
-    const schedule = await tx.paymentSchedule.upsert({
+    /*
+     * UN REMITO NO SE PAGA. La deuda nace de la factura.
+     *
+     * Antes se agendaba el pago de cualquier comprobante, y un remito con
+     * importes más la factura de la misma mercadería dejaban la deuda duplicada:
+     * dos agendas y el doble en el saldo del proveedor. El remito documenta que
+     * llegó mercadería; lo que se debe lo dice la factura.
+     */
+    const esRemito = (input.docType ?? 'FACTURA') === 'REMITO';
+    const schedule = esRemito ? null : await tx.paymentSchedule.upsert({
       where: { documentId: document.id },
       update: {
         ...agenda,
@@ -1226,7 +1254,13 @@ export async function confirmDocument(
      * signifique no guardar nada. Guardar y avisar después dejaría exactamente
      * el estado que esto viene a impedir.
      */
-    await verificarDerivados(tx, document.id, costed.length, toDecimal(report.computed.totalCost));
+    await verificarDerivados(
+      tx,
+      document.id,
+      costed.length,
+      toDecimal(report.computed.totalCost),
+      esRemito ? { agendasEsperadas: 0 } : {},
+    );
 
     /*
      * Y el evento para Contabilidad, en esta misma transacción.
@@ -1240,33 +1274,25 @@ export async function confirmDocument(
      *
      * Apagado por omisión: sin `CONTABILIDAD_EVENTOS_URL` no se encola nada y
      * esto no cambia en nada lo que hace el servicio.
+     *
+     * ACÁ VA SÓLO EL EVENTO DE COMPRAS: la obligación con el proveedor.
+     *
+     * La recepción de mercadería NO se emite desde acá. Se emitía, leyendo
+     * `PurchaseMovement`, y estaba mal: un remito deja movimientos y la factura
+     * que lo cubre deja los suyos, así que la misma mercadería salía informada
+     * dos veces. Medido: un remito dejaba 1 PurchaseMovement y emitía su
+     * RECEPCION_APLICADA, y después la factura emitía otra.
+     *
+     * Ahora la recepción se emite donde se registra de verdad, en
+     * `stock-erp-recepcion.ts`, desde el libro de Stock ERP. Un remito y su
+     * factura aplican UNA recepción, y el vínculo `StockDeliveryLink` es lo que
+     * permite saber que la mercadería de la factura ya entró.
      */
     if (sePublicaAContabilidad()) {
       await encolarFacturaParaContabilidad(tx, document.id);
-
-      /*
-       * Y la recepción, que es un evento de STOCK y no de Compras.
-       *
-       * Son dos hechos distintos y van por contratos distintos: la factura es
-       * la obligación con el proveedor (`contabilidad.compras`) y la recepción
-       * es la mercadería que entró (`contabilidad.stock`). Es la división que
-       * puso Gisela, y es lo que evita que Contabilidad reciba la misma entrada
-       * informada dos veces.
-       *
-       * Dentro de la misma transacción a propósito: un movimiento de stock
-       * aplicado sin su evento es un faltante que no se ve hasta que la
-       * conciliación no cierra.
-       *
-       * Si Stock no está configurado —falta su secreto— esto devuelve el motivo
-       * y no lanza: la factura se guarda igual. Que la integración de stock no
-       * esté lista no puede dejar a una sucursal sin poder cargar una compra.
-       */
-      if (sePublicaStockAContabilidad()) {
-        await encolarRecepcionParaStock(tx, document.id);
-      }
     }
 
-    return { scheduleId: schedule.id, dueDate: schedule.dueDate };
+    return { scheduleId: schedule?.id ?? null, dueDate: schedule?.dueDate ?? null };
   });
 
   /*

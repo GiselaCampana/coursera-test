@@ -405,3 +405,83 @@ tampoco aparece en ningún control, así que no ven un faltante, no ven nada.
 
 Los dos primeros son trabajo chico y no dependen del merge; el tercero sí.
 El orden lo decide Gisela.
+
+---
+
+# Candidata conjunta: lo acordado y lo medido (09/12)
+
+Gisela autorizó la candidata conjunta. Esto es lo que cambió del lado de Compras
+y Stock, y lo que necesito confirmado de ustedes.
+
+## El vocabulario de `movimientos[].type` para esta tanda
+
+**Lo tomo del libro de existencias de Stock ERP**, no de nombres propios.
+Ustedes dijeron que su receptor leía `PURCHASE_IN`, así que el libro ya era el
+vocabulario común y yo estaba mandando otro.
+
+| Evento | `type` | `direction` |
+| --- | --- | --- |
+| `RECEPCION_APLICADA` | `PURCHASE_IN` | `IN` |
+| `DEVOLUCION_PROVEEDOR` | `SUPPLIER_RETURN_OUT` | `OUT` |
+
+**`DEVOLUCION` ya no se emite.** Era un nombre nuestro; quedó reemplazado por el
+del libro. Nunca llegó a un receptor real, así que no hay nada que migrar.
+
+Para esta tanda son **esos dos y nada más**. El libro tiene además
+`OPENING_BALANCE`, `SALE_OUT`, `CUSTOMER_RETURN_IN`, `TRANSFER_OUT`,
+`TRANSFER_IN`, `WASTE_OUT`, `INTERNAL_USE_OUT`, `ADJUSTMENT_IN`,
+`ADJUSTMENT_OUT` e `INVENTORY_CORRECTION`, y **ninguno va a llegar todavía**:
+traslados, mermas, recuentos y ajustes quedan para cuando se integren esos
+movimientos, por decisión de Gisela. Si rechazan un `type` que no esté en la
+lista de dos, mejor: así nos enteramos el día que uno se escape.
+
+## La recepción ahora sale del libro, no de `PurchaseMovement`
+
+Era lo que ustedes pidieron primero, y es lo que se hizo. `RECEPCION_APLICADA`
+se emite desde `stock-erp-recepcion.ts`, dentro de la transacción que escribe el
+libro. Tres consecuencias para ustedes:
+
+1. **`operationId` ahora es la operación de stock**, no el documento. El hecho
+   operativo que pueden rastrear. La clave del evento sigue siendo por documento
+   (`stock:recepcion:<documentId>:0`), que es estable.
+2. **`resolution` ya no es siempre `APLICADA`.** Sale de la decisión de Stock y
+   puede ser `INCLUIDA_EN_APERTURA` —mercadería ya contada en el conteo
+   inicial— o `EXCLUIDA` —el comprobante no movió existencias, por ejemplo
+   porque su mercadería ya entró con el papel vinculado—. Informarlas como
+   aplicadas sumaría dos veces lo que la apertura ya contó.
+3. **Van a recibir una recepción por cada papel, pero los asientos no se
+   duplican.** En el circuito remito→factura llegan dos `RECEPCION_APLICADA`:
+   la del remito con `resolution: APLICADA` y sus movimientos, y la de la
+   factura con `resolution: EXCLUIDA` y **sin** movimientos. La segunda no es
+   una duplicación: es la constancia de que esa factura se resolvió.
+
+**No hay filtro por tipo de comprobante**, y es a propósito: un remito y una
+factura pueden ser los dos la entrada física según cuál llegó primero, así que
+filtrar por el papel sería acertar en un orden y equivocarse en el otro.
+
+## `vinculos`: las entregas parciales
+
+Cuando hay vínculo remito-factura, el evento trae `contenido.vinculos`, de
+`StockDeliveryLink`:
+
+```json
+"vinculos": [{ "remitoItemId": "...", "facturaItemId": "...", "cantidad": "4" }]
+```
+
+El campo **no viaja** cuando no hay vínculos, en vez de viajar como lista vacía.
+
+## Lo medido, con los cuatro escenarios
+
+| Escenario | Unidades que entraron | Asientos de compra | `RECEPCION_APLICADA` | Agendas de pago |
+| --- | --- | --- | --- | --- |
+| 1. remito y después factura | 10 | **1** | 2 (`APLICADA` + `EXCLUIDA`) | sólo la factura |
+| 2. factura y después remito | 10 | **1** | 2 | sólo la factura |
+| 3. entrega parcial, 4 de 10 | 10 | 2 (4 + 6) | 2 | sólo la factura |
+| 4. factura sin remito | 7 | **1** | 1 (`APLICADA`) | sólo la factura |
+
+En el escenario 3 los asientos son dos porque son dos entradas distintas: 4 kg
+entraron con el remito y los 6 que faltaban entraron con la factura. Lo que **no**
+pasa es que entren 14.
+
+Y en los cuatro, **ninguna agenda de pago creada por el remito**: la deuda nace
+de la factura.

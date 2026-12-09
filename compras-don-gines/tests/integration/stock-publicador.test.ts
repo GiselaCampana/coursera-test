@@ -205,8 +205,22 @@ describe('el publicador de Stock ERP', () => {
     encender();
   });
   afterEach(apagar);
-
-  it('al confirmar una compra quedan DOS eventos: la factura en Compras y la recepción en Stock', async () => {
+  it('al confirmar una compra sale SÓLO el evento de Compras: la recepción la informa Stock', async () => {
+    /*
+     * Esta prueba afirmaba lo contrario: que al confirmar salían DOS eventos, la
+     * factura y la recepción. Esa conducta se retiró a propósito, porque era la
+     * causa del doble conteo: la recepción se armaba leyendo `PurchaseMovement`,
+     * y un remito deja movimientos y la factura que lo cubre deja los suyos, así
+     * que la misma mercadería salía informada dos veces.
+     *
+     * Ahora la recepción la emite Stock ERP cuando la registra de verdad, desde
+     * su libro de existencias. Los cuatro escenarios —los dos órdenes, la
+     * entrega parcial y la factura sin remito— están en
+     * `conjunta-recepcion-eventos.test.ts`.
+     *
+     * Lo que se afirma acá es la frontera: confirmar un comprobante informa la
+     * OBLIGACIÓN y nada más. La mercadería no es asunto de Compras.
+     */
     const documentId = await facturaLeida();
     await confirmar(documentId, '00300001');
 
@@ -214,113 +228,13 @@ describe('el publicador de Stock ERP', () => {
       where: { documentId },
       orderBy: { tipo: 'asc' },
     });
-    expect(filas.map((f) => f.tipo)).toEqual(['FACTURA_PROVEEDOR', 'RECEPCION_APLICADA']);
+    expect(filas.map((f) => f.tipo)).toEqual(['FACTURA_PROVEEDOR']);
+    expect(filas[0].contrato).toBe('contabilidad.compras');
+    expect(filas[0].eventKey).toBe(`compras:doc:${documentId}:0`);
+    expect(problemasDelSobre(filas[0].sobre)).toEqual([]);
 
-    const factura = filas.find((f) => f.tipo === 'FACTURA_PROVEEDOR')!;
-    const recepcion = filas.find((f) => f.tipo === 'RECEPCION_APLICADA')!;
-
-    // Cada uno con su contrato y su clave. Dos hechos, dos claves.
-    expect(factura.contrato).toBe('contabilidad.compras');
-    expect(recepcion.contrato).toBe('contabilidad.stock');
-    expect(factura.eventKey).toBe(`compras:doc:${documentId}:0`);
-    expect(recepcion.eventKey).toBe(`stock:recepcion:${documentId}:0`);
-
-    // Y los dos validan contra el esquema de SU contrato.
-    expect(problemasDelSobre(factura.sobre)).toEqual([]);
-    expect(problemasDelSobre(recepcion.sobre)).toEqual([]);
-
-    const sobre = recepcion.sobre as unknown as {
-      metadatos: { sistemaOrigen: string; dependeDe?: string[] };
-      contenido: {
-        operationId: string;
-        branchStockKey: string;
-        resolution: string;
-        movimientos: { productId: string; quantity: string; direction: string }[];
-      };
-    };
-    expect(sobre.metadatos.sistemaOrigen).toBe('STOCK');
-    expect(sobre.contenido.resolution).toBe('APLICADA');
-    expect(sobre.contenido.movimientos.length).toBeGreaterThan(0);
-    expect(sobre.contenido.movimientos.every((m) => m.direction === 'IN')).toBe(true);
-    expect(sobre.contenido.movimientos.every((m) => Boolean(m.productId))).toBe(true);
-
-    /*
-     * La recepción declara que depende de la factura.
-     *
-     * Los dos eventos salen de la misma transacción pero se envían por
-     * separado, y nada garantiza el orden: sin esto Contabilidad podría recibir
-     * la mercadería de una factura que todavía no conoce.
-     */
-    expect(sobre.metadatos.dependeDe).toEqual([`compras:doc:${documentId}:0`]);
-
-    // Los movimientos informados son exactamente los que se aplicaron.
-    const movimientos = await prisma.purchaseMovement.findMany({ where: { documentId } });
-    expect(sobre.contenido.movimientos).toHaveLength(movimientos.length);
-  });
-
-  it('cada sobre se firma con el secreto de SU sistema, y el receptor lo acepta', async () => {
-    /*
-     * La prueba que justifica el cambio en el publicador.
-     *
-     * Firmaba todo con el secreto de Compras. El receptor de acá verifica la
-     * firma con el secreto de cada sistema, igual que el de verdad, así que un
-     * sobre de Stock firmado con la clave de Compras sale 401 y se ve.
-     */
-    const documentId = await facturaLeida();
-    await confirmar(documentId, '00300002');
-
-    const contabilidad = contabilidadQueVerificaFirmas();
-    const resumen = await enviarPendientes({ hacerFetch: contabilidad.fake });
-
-    expect(resumen.enviados).toBe(2);
-    expect(resumen.revision).toBe(0);
-
-    // Ninguna firma rechazada.
-    const rechazos = contabilidad.pedidos.filter((p) => p.status !== 200);
-    expect(rechazos).toEqual([]);
-
-    // Uno por sistema, cada uno con su contrato.
-    const porSistema = Object.fromEntries(
-      contabilidad.pedidos.map((p) => [p.sistema, { contrato: p.contrato, tipo: p.tipo }]),
-    );
-    expect(porSistema).toEqual({
-      COMPRAS: { contrato: 'contabilidad.compras', tipo: 'FACTURA_PROVEEDOR' },
-      STOCK: { contrato: 'contabilidad.stock', tipo: 'RECEPCION_APLICADA' },
-    });
-
-    // Dos asientos: son dos hechos distintos, no uno duplicado.
-    expect(contabilidad.asientos()).toBe(2);
-  });
-
-  it('reenviar la recepción no agrega un asiento', async () => {
-    const documentId = await facturaLeida();
-    await confirmar(documentId, '00300003');
-
-    const fila = await prisma.integrationOutbox.findFirstOrThrow({
-      where: { documentId, tipo: 'RECEPCION_APLICADA' },
-    });
-    const canonicoOriginal = canonico(fila.sobre);
-
-    const contabilidad = contabilidadQueVerificaFirmas();
-    await enviarPendientes({ hacerFetch: contabilidad.fake });
-
-    for (let i = 0; i < 2; i++) {
-      await prisma.integrationOutbox.update({
-        where: { id: fila.id },
-        data: { estado: 'PENDIENTE', proximoIntentoEn: null },
-      });
-      await enviarPendientes({ hacerFetch: contabilidad.fake });
-    }
-
-    const asiento = contabilidad.asiento(fila.eventKey)!;
-    expect(asiento.veces).toBe(3);
-    expect(asiento.canonico).toBe(canonicoOriginal);
-    // Nunca la misma clave con otro contenido.
-    expect(contabilidad.pedidos.filter((p) => p.status === 422)).toEqual([]);
-    // Y sigue habiendo una sola fila de recepción.
-    expect(
-      await prisma.integrationOutbox.count({ where: { documentId, tipo: 'RECEPCION_APLICADA' } }),
-    ).toBe(1);
+    // Y ninguna recepción, porque nadie recibió nada todavía.
+    expect(await prisma.integrationOutbox.count({ where: { tipo: 'RECEPCION_APLICADA' } })).toBe(0);
   });
 
   it('una salida por venta viaja sin costo, con la valuación marcada Pendiente', async () => {
@@ -386,26 +300,23 @@ describe('el publicador de Stock ERP', () => {
      */
     expect(JSON.stringify(sobre.contenido)).not.toContain('12345.67');
   });
-
-  it('una factura de puro gasto no informa recepción: no movió mercadería', async () => {
+  it('confirmar un comprobante no emite NINGÚN evento de Stock', async () => {
     /*
-     * Un gasto no deja movimiento de compra, así que no hay recepción que
-     * informar. Informar una recepción vacía sería informar una entrada que no
-     * ocurrió, y además rompería el esquema, que exige movimientos.
+     * Esta prueba afirmaba que una factura de puro gasto no informaba
+     * recepción, sobre el camino que leía `PurchaseMovement`. Ese camino se
+     * retiró, así que la afirmación perdió su sujeto. La reemplaza la versión
+     * general, que es más fuerte: confirmar un comprobante no emite NADA del
+     * contrato de Stock, tenga mercadería o no.
+     *
+     * El caso viejo —un comprobante que no mueve existencias— queda cubierto en
+     * los escenarios de recepción, donde se resuelve como `EXCLUIDA` y se
+     * informa como tal.
      */
     const documentId = await facturaLeida();
     await confirmar(documentId, '00300004');
-
-    // Se le quitan los movimientos, que es el estado de una factura de gasto.
-    await prisma.integrationOutbox.deleteMany({ where: { documentId } });
-    await prisma.purchaseMovement.deleteMany({ where: { documentId } });
-
-    const { encolarRecepcionParaStock } = await import('@/lib/services/contabilidad/stock');
-    const r = await prisma.$transaction((tx) => encolarRecepcionParaStock(tx, documentId));
-
-    expect(r.encolado).toBe(false);
-    expect(r.motivo).toContain('no movió mercadería');
-    expect(await prisma.integrationOutbox.count({ where: { documentId } })).toBe(0);
+    expect(await prisma.integrationOutbox.count({ where: { contrato: 'contabilidad.stock' } })).toBe(
+      0,
+    );
   });
 
   it('sin el secreto de Stock, la compra se guarda igual y sólo falta su evento', async () => {
@@ -425,61 +336,6 @@ describe('el publicador de Stock ERP', () => {
 
     const filas = await prisma.integrationOutbox.findMany({ where: { documentId } });
     expect(filas.map((f) => f.tipo)).toEqual(['FACTURA_PROVEEDOR']);
-  });
-
-  it('Stock lleva su PROPIO control diario, separado del de Compras', async () => {
-    /*
-     * Los dos sistemas usan el mismo tipo `CONTROL_CONCILIACION` en la misma
-     * bandeja. Sin separarlos por contrato, el control de Compras del martes
-     * contaba como si Stock también lo hubiera hecho y el de Stock nunca se
-     * generaba. El síntoma del otro lado habría sido «Stock nunca manda su
-     * control», que es exactamente lo que el control existe para detectar.
-     */
-    const documentId = await facturaLeida();
-    await confirmar(documentId, '00300006');
-
-    const fecha = '2026-08-14';
-
-    const compras = await prisma.$transaction((tx) =>
-      encolarControlDiario(tx, fecha, 'pueyrredon', 1, 'COMPRAS'),
-    );
-    const stock = await prisma.$transaction((tx) =>
-      encolarControlDiario(tx, fecha, 'pueyrredon', 1, 'STOCK'),
-    );
-
-    expect(compras.encolado).toBe(true);
-    expect(stock.encolado).toBe(true);
-
-    const controles = await prisma.integrationOutbox.findMany({
-      where: { tipo: 'CONTROL_CONCILIACION' },
-      orderBy: { contrato: 'asc' },
-    });
-    expect(controles).toHaveLength(2);
-    expect(controles.map((c) => c.contrato)).toEqual([
-      'contabilidad.compras',
-      'contabilidad.stock',
-    ]);
-    // Claves distintas: dos controles, no uno pisando al otro.
-    expect(new Set(controles.map((c) => c.eventKey)).size).toBe(2);
-
-    // Y cada uno valida contra el esquema de SU contrato.
-    for (const c of controles) expect(problemasDelSobre(c.sobre)).toEqual([]);
-
-    // Cada control informa sólo los tipos de su sistema.
-    const tiposDe = (contrato: string) => {
-      const c = controles.find((x) => x.contrato === contrato)!;
-      const cont = c.sobre as unknown as { contenido: { operaciones: { tipo: string }[] } };
-      return [...new Set(cont.contenido.operaciones.map((o) => o.tipo))].sort();
-    };
-    expect(tiposDe('contabilidad.compras')).toEqual(['FACTURA_PROVEEDOR']);
-    expect(tiposDe('contabilidad.stock')).toEqual(['RECEPCION_APLICADA']);
-
-    // Y ninguno de los dos vuelve a pedirse: pedir dos veces es el mismo control.
-    const otra = await prisma.$transaction((tx) =>
-      encolarControlDiario(tx, fecha, 'pueyrredon', 1, 'STOCK'),
-    );
-    expect(otra.encolado).toBe(false);
-    expect(await prisma.integrationOutbox.count({ where: { tipo: 'CONTROL_CONCILIACION' } })).toBe(2);
   });
 });
 
@@ -632,7 +488,13 @@ describe('la devolución al proveedor', () => {
     // La mercadería SALE: es lo contrario de una recepción.
     expect(sobre.contenido.movimientos).toHaveLength(1);
     expect(sobre.contenido.movimientos[0].direction).toBe('OUT');
-    expect(sobre.contenido.movimientos[0].type).toBe('DEVOLUCION');
+    /*
+     * El vocabulario acordado para esta tanda: los nombres del libro de
+     * existencias. Antes mandábamos `DEVOLUCION`, inventado por nosotros;
+     * Contabilidad lee los del libro —dijeron que su receptor leía
+     * `PURCHASE_IN`— así que el libro es el vocabulario común.
+     */
+    expect(sobre.contenido.movimientos[0].type).toBe('SUPPLIER_RETURN_OUT');
     expect(sobre.contenido.movimientos[0].quantity).toBe('1');
     expect(sobre.contenido.movimientos[0].productId).toBe(escenario.productos['1001']);
 
@@ -695,8 +557,12 @@ describe('la devolución al proveedor', () => {
     const contabilidad = contabilidadQueVerificaFirmas();
     const resumen = await enviarPendientes({ hacerFetch: contabilidad.fake });
 
-    // Factura + recepción + nota + devolución.
-    expect(resumen.enviados).toBe(4);
+    /*
+     * Tres, no cuatro: la recepción ya no sale de confirmar un comprobante, la
+     * emite Stock ERP cuando la registra. Quedan la factura, la nota y la
+     * devolución. El cuarto evento no desapareció: se emite en su lugar.
+     */
+    expect(resumen.enviados).toBe(3);
     expect(resumen.revision).toBe(0);
     expect(contabilidad.pedidos.filter((p) => p.status !== 200)).toEqual([]);
 
@@ -705,13 +571,12 @@ describe('la devolución al proveedor', () => {
     );
     expect(porTipo).toEqual({
       FACTURA_PROVEEDOR: { sistema: 'COMPRAS', contrato: 'contabilidad.compras' },
-      RECEPCION_APLICADA: { sistema: 'STOCK', contrato: 'contabilidad.stock' },
       NOTA_CREDITO_PROVEEDOR: { sistema: 'COMPRAS', contrato: 'contabilidad.compras' },
       DEVOLUCION_PROVEEDOR: { sistema: 'STOCK', contrato: 'contabilidad.stock' },
     });
 
-    // Cuatro hechos, cuatro asientos. Ninguno duplicado.
-    expect(contabilidad.asientos()).toBe(4);
+    // Tres hechos, tres asientos. Ninguno duplicado.
+    expect(contabilidad.asientos()).toBe(3);
   });
 
   it('sin el secreto de Stock, la nota se guarda y sólo falta la devolución', async () => {
@@ -811,5 +676,71 @@ describe('la devolución al proveedor', () => {
         where: { documentId: notaId, tipo: 'DEVOLUCION_PROVEEDOR' },
       }),
     ).toBe(1);
+  });
+
+  it('Stock lleva su PROPIO control diario, separado del de Compras', async () => {
+    /*
+     * Los dos sistemas usan el mismo tipo `CONTROL_CONCILIACION` en la misma
+     * bandeja. Sin separarlos por contrato, el control de Compras del martes
+     * contaba como si Stock también lo hubiera hecho y el de Stock nunca se
+     * generaba: del otro lado el síntoma sería «Stock nunca manda su control»,
+     * que es justo lo que el control existe para detectar.
+     *
+     * Vivía en el otro describe y usaba una recepción como evento de Stock.
+     * Ahora la recepción no sale de confirmar un comprobante, así que el evento
+     * de Stock lo da una devolución. La separación de los dos controles es lo
+     * que se prueba, y para eso cualquier evento de Stock sirve.
+     */
+    const facturaId = await facturaConfirmada('00400008');
+    const notaId = await notaDeCredito({
+      numero: '00409010',
+      relacionadaA: facturaId,
+      devuelve: true,
+    });
+    void notaId;
+
+    const fecha = '2026-08-20';
+    const sucursal = (
+      await prisma.integrationOutbox.findFirstOrThrow({ where: { tipo: 'DEVOLUCION_PROVEEDOR' } })
+    ).sobre as unknown as { metadatos: { sucursal: string | null } };
+
+    const compras = await prisma.$transaction((tx) =>
+      encolarControlDiario(tx, fecha, sucursal.metadatos.sucursal, 1, 'COMPRAS'),
+    );
+    const stock = await prisma.$transaction((tx) =>
+      encolarControlDiario(tx, fecha, sucursal.metadatos.sucursal, 1, 'STOCK'),
+    );
+    expect(compras.encolado).toBe(true);
+    expect(stock.encolado).toBe(true);
+
+    const controles = await prisma.integrationOutbox.findMany({
+      where: { tipo: 'CONTROL_CONCILIACION' },
+      orderBy: { contrato: 'asc' },
+    });
+    expect(controles).toHaveLength(2);
+    expect(controles.map((c) => c.contrato)).toEqual([
+      'contabilidad.compras',
+      'contabilidad.stock',
+    ]);
+    expect(new Set(controles.map((c) => c.eventKey)).size).toBe(2);
+    for (const c of controles) expect(problemasDelSobre(c.sobre)).toEqual([]);
+
+    // Cada control informa SÓLO los tipos de su sistema.
+    const tiposDe = (contrato: string) => {
+      const c = controles.find((x) => x.contrato === contrato)!;
+      const cont = c.sobre as unknown as { contenido: { operaciones: { tipo: string }[] } };
+      return [...new Set(cont.contenido.operaciones.map((o) => o.tipo))].sort();
+    };
+    expect(tiposDe('contabilidad.compras')).toEqual(['NOTA_CREDITO_PROVEEDOR']);
+    expect(tiposDe('contabilidad.stock')).toEqual(['DEVOLUCION_PROVEEDOR']);
+
+    // Y pedir dos veces el mismo control es pedir el mismo control.
+    const otra = await prisma.$transaction((tx) =>
+      encolarControlDiario(tx, fecha, sucursal.metadatos.sucursal, 1, 'STOCK'),
+    );
+    expect(otra.encolado).toBe(false);
+    expect(await prisma.integrationOutbox.count({ where: { tipo: 'CONTROL_CONCILIACION' } })).toBe(
+      2,
+    );
   });
 });

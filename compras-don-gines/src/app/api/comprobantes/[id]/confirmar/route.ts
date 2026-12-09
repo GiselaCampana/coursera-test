@@ -54,14 +54,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       documentId: result.documentId,
       estado: result.report.state,
       forzado: result.forced,
-      tipo: 'FACTURA',
+      tipo: result.paymentScheduleId ? 'FACTURA' : 'REMITO',
       credito: null,
       renglonesConDevolucion: 0,
-      pago: {
-        id: result.paymentScheduleId,
-        // Nula cuando la factura quedó guardada y pendiente de programación.
-        fechaDePago: result.dueDate ? toISODate(result.dueDate) : null,
-      },
+      /*
+       * Dos nulos distintos, y los dos son reales.
+       *
+       * `pago` entero va nulo en un REMITO: no genera agenda, porque la deuda
+       * nace de la factura. Y `fechaDePago` va nula cuando la factura se guardó
+       * sin programar el pago, que es un estado legítimo —PENDIENTE_DE_PROGRAMACION—
+       * y no un dato que falte.
+       *
+       * Las dos ramas traían uno de los dos casos. Quedarse con cualquiera de
+       * las dos versiones perdía el otro, y los dos están probados.
+       */
+      pago: result.paymentScheduleId
+        ? {
+            id: result.paymentScheduleId,
+            fechaDePago: result.dueDate ? toISODate(result.dueDate) : null,
+          }
+        : null,
     });
   });
 }

@@ -7,7 +7,6 @@ import {
   sobreDeDevolucionAProveedor,
   sobreDeRecepcion,
   sobreDeSalidaDeVenta,
-  type MovimientoDeCompraParaStock,
 } from './mapeadores-stock';
 
 /**
@@ -39,18 +38,25 @@ export function sePublicaStockAContabilidad(): boolean {
 }
 
 /**
- * La recepción de una compra: la mercadería que entró.
+ * La recepción, **desde el libro de existencias de Stock ERP**.
  *
- * Un evento por comprobante, no uno por renglón. La recepción de un
- * comprobante es un solo hecho aunque mueva veinte renglones, y así la clave es
- * estable: `stock:recepcion:<documentId>:0`.
+ * Se llama desde `aplicarIngresoDeCompra`, dentro de su transacción: el asiento
+ * del libro y su evento son el mismo hecho, y un asiento sin evento es un
+ * faltante que no se ve hasta que la conciliación no cierra.
  *
- * Devuelve el motivo en vez de lanzar cuando la publicación está apagada o
- * cuando no hay movimientos: ninguna de las dos cosas es un error de la compra,
- * y hacer fallar la confirmación de una factura por un problema de integración
- * sería dejar a una sucursal sin poder cargar una compra.
+ * POR QUÉ NO LEE `PurchaseMovement`, QUE ES LO QUE HACÍA
+ *
+ *   Un remito deja movimientos de compra, y la factura que lo cubre deja los
+ *   suyos. Leyendo de ahí, la misma mercadería salía informada dos veces: lo
+ *   medí y un remito emitía su RECEPCION_APLICADA y después la factura emitía
+ *   otra. El libro de existencias asienta la entrada UNA vez, y eso es lo que
+ *   evita el duplicado: no un filtro por tipo de comprobante.
+ *
+ *   El filtro por tipo tampoco servía, y por eso no está: un remito y una
+ *   factura pueden ser los dos la entrada física, según cuál llegó primero.
+ *   Filtrar por el papel sería acertar en un orden y equivocarse en el otro.
  */
-export async function encolarRecepcionParaStock(
+export async function encolarRecepcionDesdeStock(
   tx: Prisma.TransactionClient,
   documentId: string,
 ): Promise<{ encolado: boolean; motivo?: string }> {
@@ -62,55 +68,98 @@ export async function encolarRecepcionParaStock(
   }
   if (!destino) return { encolado: false, motivo: 'la publicación está apagada' };
 
-  const doc = await tx.document.findUnique({
-    where: { id: documentId },
+  const recibo = await tx.stockReceipt.findUnique({
+    where: { documentId },
     select: {
-      id: true,
-      docType: true,
-      issueDate: true,
-      branch: { select: { stockKey: true, code: true } },
+      documentId: true,
+      operationId: true,
+      resolution: true,
+      receivedAt: true,
+      document: {
+        select: { docType: true, branch: { select: { stockKey: true, code: true } } },
+      },
     },
   });
-  if (!doc) {
-    throw new Error(`No se puede encolar la recepción de ${documentId}: el comprobante no existe.`);
+  if (!recibo) {
+    return { encolado: false, motivo: 'el comprobante todavía no tiene recepción registrada' };
   }
-  if (!doc.issueDate) {
-    throw new Error(
-      `El comprobante ${documentId} no tiene fecha de emisión, así que su recepción no tiene ` +
-        'fecha económica: no se puede armar su evento de stock.',
-    );
+  if (!recibo.operationId) {
+    /*
+     * Sin operación no hay hecho operativo que informar, y el contrato exige
+     * `operationId`. Pasa con una recepción vieja cuya operación se borró:
+     * informarla con un identificador inventado sería peor que no informarla.
+     */
+    return { encolado: false, motivo: 'la recepción no tiene operación asociada' };
   }
 
-  const movimientos = (await tx.purchaseMovement.findMany({
-    where: { documentId },
-    select: { id: true, documentId: true, documentItemId: true, productId: true, quantity: true, date: true },
-    orderBy: { documentItemId: 'asc' },
-  })) as MovimientoDeCompraParaStock[];
+  const asientos = await tx.stockLedger.findMany({
+    where: { operationId: recibo.operationId },
+    select: {
+      id: true,
+      productId: true,
+      quantity: true,
+      unit: true,
+      type: true,
+      direction: true,
+      documentItemId: true,
+    },
+    orderBy: { seq: 'asc' },
+  });
 
   /*
-   * Sin movimientos no hay recepción, y no es un error.
-   *
-   * Pasa de verdad y es legítimo: una factura de puro gasto —flete, acarreo— no
-   * mueve mercadería, así que no deja movimientos de compra. Informar una
-   * recepción vacía sería informar una entrada que no ocurrió.
+   * Una recepción sin asientos no es un error: es el caso de la mercadería que
+   * ya entró por el papel vinculado, o del comprobante que no mueve
+   * existencias. Igual se informa, porque la DECISIÓN es el dato: `resolution`
+   * dice `INCLUIDA_EN_APERTURA` o `EXCLUIDA` y Contabilidad necesita saber que
+   * la recepción se resolvió y no que se perdió.
    */
-  if (movimientos.length === 0) {
-    return { encolado: false, motivo: 'el comprobante no movió mercadería' };
-  }
+
+  /*
+   * Los vínculos remito-factura de este comprobante, en los dos sentidos.
+   *
+   * Es lo que le permite a Contabilidad ver que los renglones de una factura
+   * corresponden a mercadería que ya entró con un remito, y con qué cantidad
+   * cubierta: las entregas parciales.
+   */
+  const vinculos = await tx.stockDeliveryLink.findMany({
+    where: {
+      OR: [
+        { invoiceItem: { documentId } },
+        { deliveryItem: { documentId } },
+      ],
+    },
+    select: { invoiceItemId: true, deliveryItemId: true, quantity: true },
+    orderBy: { createdAt: 'asc' },
+  });
 
   const sobre = sobreDeRecepcion(
     {
-      documentId: doc.id,
-      docType: doc.docType,
-      branch: doc.branch,
-      receivedAt: doc.issueDate,
-      movimientos,
+      documentId: recibo.documentId,
+      docType: recibo.document.docType,
+      operationId: recibo.operationId,
+      branch: recibo.document.branch,
+      receivedAt: recibo.receivedAt,
+      resolution: recibo.resolution,
+      asientos: asientos.map((a) => ({
+        id: a.id,
+        productId: a.productId,
+        quantity: a.quantity,
+        unit: String(a.unit),
+        type: String(a.type),
+        direction: a.direction === 'OUT' ? 'OUT' : 'IN',
+        documentItemId: a.documentItemId,
+      })),
+      vinculos: vinculos.map((v) => ({
+        remitoItemId: v.deliveryItemId,
+        facturaItemId: v.invoiceItemId,
+        cantidad: v.quantity,
+      })),
     },
     {
       ambiente: destino.ambiente,
       sintetico: destino.sintetico,
       emitidoEn: ahora(),
-      fechaEconomica: toISODate(doc.issueDate),
+      fechaEconomica: toISODate(recibo.receivedAt),
     },
   );
 

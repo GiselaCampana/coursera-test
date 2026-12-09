@@ -575,7 +575,7 @@ async function ajustarCostoPorNotaDeCredito(
 
 export interface SaldoDeProveedor {
   supplierId: string;
-  /** Suma de las facturas y remitos confirmados. */
+  /** Suma de las facturas confirmadas. Los remitos no son deuda. */
   facturas: string;
   /** Suma de las notas de crédito confirmadas. */
   notasDeCredito: string;
@@ -587,6 +587,11 @@ export interface SaldoDeProveedor {
 
 /**
  * Lo que se le debe a un proveedor: facturas − notas de crédito − pagos.
+ *
+ * Los REMITOS no suman: documentan mercadería, y la deuda de esa mercadería la
+ * trae su factura. Sumarlos duplicaba el saldo cuando llegaban remito y factura
+ * de la misma compra. Lo que ya se haya pagado contra un remito (datos
+ * anteriores a esta corrección) sí descuenta: es plata que salió.
  *
  * Las tres cosas cuentan y ninguna se puede omitir. Sin las notas de crédito el
  * saldo queda inflado y se le termina pagando de más; sin los pagos, al revés.
@@ -612,7 +617,7 @@ export async function saldoDeProveedor(supplierId: string): Promise<SaldoDeProve
   for (const c of comprobantes) {
     const importe = toDecimal(c.total?.toString() ?? '0');
     if (c.docType === 'NOTA_CREDITO') notas = notas.plus(importe);
-    else facturas = facturas.plus(importe);
+    else if (c.docType === 'FACTURA') facturas = facturas.plus(importe);
   }
   const pagos = toDecimal(pagados._sum.paidAmount?.toString() ?? '0');
 

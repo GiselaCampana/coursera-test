@@ -51,6 +51,23 @@ export interface SupplierTaxExpectation {
 
 export interface ValidationInput {
   items: CostedItem[];
+  /**
+   * Qué comprobante es: `FACTURA`, `REMITO` o `NOTA_CREDITO`.
+   *
+   * Hace falta para un solo control, `MERCADERIA_SIN_IMPORTE`, y por una razón
+   * que el propio mensaje de ese control dice: un remito **no trae importes**,
+   * la mercadería entra con el comprobante que los trae. Sin este dato el
+   * control rechazaba todo remito sin precios, que es la forma normal de un
+   * remito.
+   *
+   * Apareció al unir las dos ramas: el control es de la línea de Compras y la
+   * recepción de Stock ERP se apoya en remitos sin importes, así que las dos
+   * conductas eran correctas por separado y se contradecían juntas.
+   *
+   * Opcional porque los demás controles no lo usan y no quiero obligar a todos
+   * los llamadores a declararlo: sin él, el control se aplica como antes.
+   */
+  docType?: string;
   printed: PrintedSummary;
   supplierRules?: SupplierTaxExpectation;
   /** Cantidad de lecturas que hizo falta. >1 y sin errores => amarillo. */
@@ -599,7 +616,16 @@ export function validateDocument(input: ValidationInput): ValidationReport {
    * comparan el detalle contra el pie: con los renglones en cero y el pie en
    * cero, **todo cierra**. Cierra perfecto y está perfectamente mal.
    */
-  if (items.length > 0 && sums.netAmount.lte(0)) {
+  /*
+   * El remito queda afuera de este control a propósito.
+   *
+   * Un remito sin importes no es un error: es un remito. Lo que el control
+   * evita es cargar una FACTURA con el detalle en cero, que haría entrar la
+   * mercadería a costo cero. En un remito la mercadería entra sin costo porque
+   * el costo llega con la factura, y eso es el diseño, no una falla.
+   */
+  const esRemito = input.docType === 'REMITO';
+  if (items.length > 0 && sums.netAmount.lte(0) && !esRemito) {
     checks.push({
       code: 'MERCADERIA_SIN_IMPORTE',
       label: 'Importe de la mercadería',
