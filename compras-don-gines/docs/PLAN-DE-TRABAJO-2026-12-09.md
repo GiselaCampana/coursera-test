@@ -274,14 +274,62 @@ obligatoria ni el guardado sin programar el pago.
 | Commit | CI |
 | --- | --- |
 | `2ea95d0` | **verde** |
-| `ddb4b1f` | **verde** |
-| `16be1d0`, `6ccb7d6` | sin corrida registrada hoy, pero **son ancestros de `ddb4b1f`**: su contenido está cubierto por el verde de la candidata |
-| `49e1dba` | **sin ninguna corrida registrada** |
+| `73b4909` (candidata, este plan) | **verde** |
+| `16be1d0`, `6ccb7d6` | sin corrida registrada hoy, pero **son ancestros de la candidata**: su contenido está cubierto |
+| `49e1dba` | **rojo, pero no por el código.** Ver abajo. |
 
-El de `49e1dba` es un hueco real: 54 commits y 16 modelos sin una corrida de CI
-que yo pueda mostrar. Su último commit dice que la rama «entra en el CI
-bloqueante», así que puede haber corrido y haberse limpiado el registro. Antes
-de meterla en la conjunta conviene correrle el CI, y eso lo puedo hacer yo.
+### Le corrí el CI a `49e1dba` y el resultado es buena noticia
+
+Era el hueco del inventario, así que lo cerré. El resultado:
+
+| Paso | Resultado |
+| --- | --- |
+| TypeScript | **pasa** |
+| Vitest | **pasa: 2113 pruebas, 0 fallan**, 103 archivos, 6 salteadas |
+| Chromium | **falla** |
+| los dos pasos de Playwright | salteados, porque el anterior falló |
+
+El motivo del rojo, textual:
+
+```
+Error: ERROR: Playwright does not support chromium on ubuntu26.04-x64
+```
+
+No es el código: es que el runner de GitHub se movió. La diferencia entre las
+dos ramas es una línea:
+
+| Rama | `runs-on` |
+| --- | --- |
+| `49e1dba` | `ubuntu-latest` ← rodó a 26.04 y su Playwright no lo soporta |
+| la candidata | `ubuntu-24.04` ← fijado |
+
+Y lo verifiqué: **el merge conserva `ubuntu-24.04`**, porque la base común
+también decía `ubuntu-latest` y sólo nuestro lado la cambió. Así que la conjunta
+no hereda el problema. Lo comprobé con un merge en memoria, no de memoria.
+
+Resumiendo: el código de Stock ERP está sano —2113 pruebas en verde— y su CI
+rojo es deriva de infraestructura que la conjunta ya tiene resuelta. Eso cambia
+el riesgo del merge de «rama sin verificar» a «rama verificada».
+
+### Y un problema nuestro que ya pasó dos veces
+
+La primera corrida de este mismo plan —un commit que **sólo toca documentación**—
+dio rojo, con esto:
+
+```
+src/app/layout.tsx
+An error occurred in `next/font`.
+```
+
+`layout.tsx` carga Fraunces y Source Sans con `next/font/google`, que **baja las
+fuentes de Google al compilar**. Si la red del CI falla, la compilación falla, y
+un commit de documentación aparece como si hubiera roto algo. Repetí la corrida
+y quedó verde, pero ya es la segunda vez (pasó también en `092ae77`).
+
+No es un detalle: hace que el CI mienta, y un CI que miente se empieza a
+ignorar. La solución es dejar de depender de la red al compilar —servir las dos
+fuentes desde el repositorio con `next/font/local`—. No lo hice porque toca
+cómo se ve la aplicación, y eso lo decidís vos: ver el punto 9.
 
 ---
 
@@ -308,25 +356,35 @@ integración.
 
 En orden de urgencia.
 
-1. **Subo `c31c376` a una rama?** Es lo único que se pierde si esta sesión se
-   cierra. Es un sí o un no.
-2. **Arranco la `candidata-conjunta`** con el merge de `49e1dba`, con el plan
+Dos cosas las hice sin esperar respuesta, y digo por qué:
+
+- **`c31c376` ya está a salvo**, en la rama `respaldo-existencias-iniciales-c31c376`.
+  Esperar una respuesta mientras el único lugar donde existe es un disco efímero
+  era el riesgo peor, y deshacerlo es borrar una rama.
+- **Le corré el CI a `49e1dba`.** No modifica la rama: sólo dispara el workflow,
+  y cerraba el único hueco del inventario. El resultado está en el punto 7 y
+  cambió la evaluación del merge.
+
+Lo que sí espera tu respuesta:
+
+1. **Arranco la `candidata-conjunta`** con el merge de `49e1dba`, con el plan
    del punto 4? Es el trabajo grande y quiero tu confirmación antes de empezar,
    porque toca el diseño de dónde sale `RECEPCION_APLICADA`.
-3. **Le corro el CI a `49e1dba`** para cerrar el hueco del punto 7? No modifica
-   la rama, sólo dispara el workflow.
-4. **Creás el servicio de homologación en Render?** Es lo que desbloquea el
+2. **Las fuentes del CI.** ¿Sirvo Fraunces y Source Sans desde el repositorio en
+   vez de bajarlas de Google al compilar? Arregla el CI que miente, y es un
+   cambio en cómo se carga la tipografía de la aplicación.
+3. **Creás el servicio de homologación en Render?** Es lo que desbloquea el
    punto 2 (OCR desde el iPhone), el 7 (recepción efectiva de eventos entre
    servidores) y la parte de homologación del 8. Los pasos exactos están en
    `docs/CONEXION-CONTABILIDAD.md`, puntos 1 a 4.
-5. **El control diario automático necesita que la conjunta llegue a `master`.**
+4. **El control diario automático necesita que la conjunta llegue a `master`.**
    `schedule` de GitHub Actions sólo dispara en la rama por omisión. Hasta
    entonces se dispara a mano. No hay forma de esquivarlo desde una rama, y la
    alternativa —un cron de terceros, o el de Render que es pago— es una decisión
    tuya.
-6. **Mabelherdi y el vencimiento impreso.** ¿Querés que el lector aprenda a leer
+5. **Mabelherdi y el vencimiento impreso.** ¿Querés que el lector aprenda a leer
    el vencimiento del papel? Es trabajo nuevo en el OCR, no configuración. Y
    para Mabelherdi necesito una factura, en el entorno privado.
-7. **Los dos contratos de Ventas y Caja.** Pegámelos o dame acceso al repo.
+6. **Los dos contratos de Ventas y Caja.** Pegámelos o dame acceso al repo.
 
 Nada de esto toca producción ni contrata nada.
