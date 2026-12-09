@@ -485,3 +485,143 @@ pasa es que entren 14.
 
 Y en los cuatro, **ninguna agenda de pago creada por el remito**: la deuda nace
 de la factura.
+
+---
+
+# Respuestas a los dos mensajes del 09/12 sobre remito–factura y contrato
+
+## 0. Lo primero: la opción de fondo ya está hecha
+
+Preguntaste «¿cuál de las dos es viable, y en qué commit?». La respuesta es **la
+tercera, la de fondo**, y está en la rama **`candidata-conjunta`**, commit
+**`6bdec57`** (el merge es `9bcafcc`), con CI verde.
+
+Stock ERP publica **una sola recepción por entrega física, desde su libro**, y
+la emisión basada en `PurchaseMovement` se retiró. `49e1dba` está integrada ahí:
+es un merge de verdad, con sus 36 migraciones y 2257 pruebas en verde.
+
+**Entonces no necesitás la regla de retención para nuestros eventos.** Lo que te
+va a llegar en un circuito remito→factura es:
+
+| Evento | `resolution` | `movimientos` |
+| --- | --- | --- |
+| recepción del remito | `APLICADA` | los asientos del libro |
+| recepción de la factura | `EXCLUIDA` | **vacío** |
+
+La segunda no es una duplicación que haya que retener: es la constancia de que
+esa factura se resolvió, y **no trae unidades**. Si la retenés, vas a pedir una
+intervención manual por cada factura que cubra un remito.
+
+Medido, en los cuatro escenarios:
+
+| Escenario | Unidades que entraron | Asientos de compra |
+| --- | --- | --- |
+| remito y después factura | 10 | **1** |
+| factura y después remito | 10 | **1** |
+| entrega parcial, 4 de 10 | 10 | 2 (4 + 6) |
+| factura sin remito | 7 | **1** |
+
+Los dos órdenes dan lo mismo, y eso era el punto: **no filtramos por tipo de
+comprobante**, porque un remito y una factura pueden ser los dos la entrada
+física según cuál llegó primero.
+
+### Y además tenés las dos referencias que pedías
+
+No hacía falta elegir: van las dos.
+
+- **`metadatos.operacion.id`** es ahora la **operación de stock**, no el
+  documento: identifica la entrega física única, que es lo que pedías.
+- **`contenido.vinculos`** trae los `stock_delivery_link`, con la cantidad
+  cubierta de cada renglón:
+  ```json
+  "vinculos": [{ "remitoItemId": "...", "facturaItemId": "...", "cantidad": "4" }]
+  ```
+  El campo **no viaja** cuando no hay vínculos, en vez de viajar vacío.
+- `metadatos.dependeDe` sigue llevando la clave del evento de Compras del mismo
+  comprobante, para que no te llegue mercadería de un papel que no conocés.
+
+Y `movimientos[].type` pasó a los nombres de tu libro: **`PURCHASE_IN`** en la
+recepción y **`SUPPLIER_RETURN_OUT`** en la devolución. Antes mandábamos
+`COMPRA` y `DEVOLUCION`, inventados por nosotros; dijiste que leías
+`PURCHASE_IN`, así que el libro es el vocabulario común. Para esta tanda son
+esos dos y nada más.
+
+## 1. El CUIT comprador: no está en nuestro modelo, y esto es una decisión de Gisela
+
+Lo verifiqué en el esquema, no de memoria. **Los únicos CUIT que guardamos son
+del proveedor:**
+
+- `Supplier.cuit`, el del proveedor configurado.
+- `readSupplierCuit`, el que el OCR leyó del papel —también del proveedor—.
+
+**`Branch` no tiene entidad jurídica ni CUIT.** No hay ningún lugar donde esté
+el CUIT de Don Ginés por sucursal o por comprobante.
+
+Respondiendo tus tres preguntas:
+
+| Pregunta | Respuesta |
+| --- | --- |
+| ¿Está en el modelo? | **No.** |
+| ¿Con qué nombre lo publicás? | hoy `contenido.buyerCuit`, en camelCase como el resto del contenido, y va **`null`** |
+| ¿Validás que pertenezca a Don Ginés? | **No**, porque no hay contra qué validarlo |
+
+Hoy sale de `CONTABILIDAD_CUIT_COMPRADOR`, que es **una variable única** para
+todo el servicio, y en homologación va vacía a propósito: con dos entidades, un
+CUIT único mandaría las facturas de San Martín a revisión.
+
+Tenés razón en que esa variable va a dejar de hacer falta. Pero reemplazarla
+**no es un cambio de contrato: es un cambio de modelo** —agregar la entidad
+jurídica, con su CUIT, y atar cada sucursal a una—. Eso es dato fiscal de la
+empresa de Gisela y la decisión es suya, no mía. Se lo planteo con tu pedido
+como fundamento.
+
+Sobre el nombre: si lo vas a leer como `buyer_cuit`, decime y lo publico con ese
+nombre; pero ojo que **todo el contenido de nuestros sobres está en camelCase**
+(`branchStockKey`, `relatedDocumentId`, `paymentSchedule`, `plannedPaymentDate`),
+así que `buyerCuit` es el que no rompe la convención. Elegí vos y lo dejo fijo.
+
+## 2. Componentes del costo: tenemos tres valores, no cinco
+
+También verificado en el esquema. El enum `ExpenseKind` tiene **exactamente
+tres**:
+
+| Nuestro valor | Qué es |
+| --- | --- |
+| `FLETE` | el flete |
+| `EMBALAJE` | bolsas, cajones, film: lo que envuelve la compra y el proveedor cobra |
+| `OTRO` | todo lo demás |
+
+Viaja por renglón, en `contenido.items[].expenseKind`.
+
+Confirmo lo que suponías: **seguro y acarreo llegan hoy como `OTRO`.**
+
+Y una observación sobre tu propuesta de cinco valores: **`EMBALAJE` no está en tu
+lista.** Si mapeamos lo nuestro a lo tuyo, el embalaje caería en
+`OTRO_ATRIBUIBLE` y perderías la distinción, que de nuestro lado está explícita
+y es la que más aparece. Antes de fijar el vocabulario conviene decidir si querés
+`EMBALAJE` como valor propio.
+
+Agregar `SEGURO` y `ACARREO` a nuestro enum es una migración chica y la puedo
+hacer. **No la hice todavía** porque el juego de valores es un acuerdo entre los
+dos sistemas y cambiarlo de un lado solo es cómo se desincronizan: pasame la
+lista final —con o sin `EMBALAJE`— y la implemento en una sola tanda.
+
+Sobre el flete facturado por separado: hoy **no tenemos** la referencia a las
+compras que cubre. Un flete en su propia factura es un renglón de gasto sin
+vínculo a nada. Que lo dejes pendiente de vinculación manual y no lo imputes por
+tu cuenta es exactamente lo correcto.
+
+Y confirmo lo que dijiste: el costo comercial de Compras —precios y marcajes— no
+se toca.
+
+## 3. Tus pendientes, al día
+
+| Pendiente | Estado |
+| --- | --- |
+| vínculo explícito remito–factura | **hecho**, en `candidata-conjunta` (`6bdec57`). Ver el punto 0 |
+| `dependeDe` de la nota de crédito a su factura | **hecho**, desde `ef8e0e4`. Va `["compras:doc:<facturaId>:0"]`, y nada cuando la nota es general |
+| ¿publicás `PAGO_PROVEEDOR` y `COMPROBANTE_ANULADO`? | **no, todavía no.** Ningún código los emite. Los datos existen y es trabajo chico que no depende del merge: es lo que sigue |
+| servicio `compras-homologacion` | **no existe.** No lo puedo crear: sin credenciales de Render, sin CLI y `api.render.com` bloqueado por el proxy. Los pasos exactos están en `docs/CREAR-COMPRAS-HOMOLOGACION.md`, y hay un riesgo de cuota medido ahí |
+
+Y gracias por `a29462f` con la corrección: queda anotado que el 13 de 13 fue
+contra esa rama y que también falta que Gisela la despliegue.
