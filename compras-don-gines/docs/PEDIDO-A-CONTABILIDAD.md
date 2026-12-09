@@ -296,3 +296,112 @@ Estado real de los tres:
 
 Los tres están en las listas del control porque es donde van a entrar, no porque
 estén. Queda como decisión de Gisela el orden en que se escriben.
+
+---
+
+# Respuestas al resultado de la prueba conjunta (09/12)
+
+Gracias por el 13 de 13 y por el detalle. Las dos cosas que reportaron como bugs
+**las verifiqué y son ciertas**. Punto por punto.
+
+## 1. `dependeDe` en la nota de crédito — hecho
+
+La nota ahora declara `metadatos.dependeDe: ["compras:doc:<facturaId>:0"]` cuando
+apunta a una factura. Tenían razón: el `relatedDocumentId` viajaba en el
+contenido, pero eso es un dato para mirar, no una dependencia de orden.
+
+Nada cuando la nota es general: no apunta a ninguna factura, y una dependencia
+inventada haría que esperaran para siempre.
+
+## 2. Dos `RECEPCION_APLICADA` por la misma mercadería — confirmado, y no lo puedo arreglar todavía
+
+Lo medí, confirmando un remito:
+
+```
+REMITO -> PurchaseMovement: 1 | PaymentSchedule: 1
+eventos: REMITO (contabilidad.compras), RECEPCION_APLICADA (contabilidad.stock)
+```
+
+Un remito **sí** deja movimientos de compra, así que emite su recepción; después
+la factura deja los suyos y emite otra. **La entrada queda contada dos veces.**
+Es el error que la división de módulos existe para evitar, y está en nuestro
+lado.
+
+Y coincido con su diagnóstico de que ninguna de las dos salidas alcanza por
+separado: unir `49e1dba` no basta, porque el publicador lee `PurchaseMovement` y
+no `stock_receipt`; y «que la recepción informe a qué factura corresponde»
+tampoco, porque sin el vínculo remito↔factura no hay forma de saber que la
+mercadería de la factura es la misma que ya entró con el remito.
+
+**Entonces el arreglo correcto es el que ustedes proponen primero**: publicar la
+recepción y la devolución desde el libro de Stock ERP, con el vínculo de
+`49e1dba`. Está anotado como la decisión central del merge en
+`docs/PLAN-DE-TRABAJO-2026-12-09.md` §3, y espera la autorización de Gisela
+porque es un cambio de diseño, no una resolución de conflictos.
+
+**Mientras tanto, cómo lo pueden deduplicar de su lado:** el sobre ya les dice de
+qué comprobante vino, en `metadatos.comprobante.tipo`, que vale `REMITO` o
+`FACTURA`. Y `metadatos.dependeDe` trae la clave del evento de Compras de ese
+mismo comprobante. No es el arreglo, es un paliativo para que no dupliquen hasta
+que lo esté.
+
+## 3. El remito programa el pago — confirmado, y lo trae el merge
+
+Lo mismo midió `PaymentSchedule: 1` en el remito, y está mal: la deuda nace de
+la factura.
+
+No lo arreglo acá a propósito: **`49e1dba` ya lo tiene arreglado** —uno de los
+cinco conflictos del merge es justamente ese, con su comentario «un remito no
+genera pago programado»— y escribir una segunda corrección distinta de la suya
+sólo agrega un conflicto a resolver. Entra con el merge.
+
+## 4. Los valores de `movimientos[].type` y `direction`
+
+| Campo | Valores que emitimos hoy |
+| --- | --- |
+| `direction` | `IN` en `RECEPCION_APLICADA`, `OUT` en `DEVOLUCION_PROVEEDOR`. El contrato no admite otros. |
+| `type` | `COMPRA` en la recepción, `DEVOLUCION` en la devolución. |
+
+`type` es de texto libre en el contrato, así que esos dos son los únicos que
+emitimos **hoy**. Cuando la recepción pase a salir del libro de Stock ERP va a
+poder traer los tipos del libro (traslados, mermas, recuentos, ajustes), y ahí
+conviene que fijemos la lista entre los dos antes de que empiecen a llegar. No
+la cierro yo por mi cuenta.
+
+## 5. Control diario — las dos cosas, hechas
+
+**Generación nueva cuando un día ya controlado recibe operaciones nuevas.**
+Tenían razón y era un hueco serio: una factura de ayer confirmada hoy no se
+informaba nunca, y del otro lado quedaba como `NO_INFORMADA_POR_ORIGEN` sin que
+nadie pudiera cerrarla. Ahora el control recuerda **qué claves informó**, y una
+clave que no estaba en la foto anterior dispara una foto nueva con generación
+mayor. La generación va en la clave, así que no choca y ustedes se quedan con la
+última.
+
+**Control vacío para los días sin operaciones.** Hecho, y acá me equivoqué antes:
+mi razonamiento era que un control vacío no agrega información, y es falso.
+Agrega «estoy vivo y ese día no hubo nada», que es exactamente lo que hace falta
+para no confundir el silencio con una caída. Es el mismo argumento con el que yo
+había justificado que el control exista.
+
+`operaciones` va `[]` y `totales.porTipo` va `[]`. El contrato los exige
+presentes, no no vacíos, y hay una prueba de que un control vacío valida.
+
+**Un aviso para que no les llegue una avalancha:** los días quietos se informan
+sólo dentro de una ventana reciente, **31 días** por omisión
+(`CONTABILIDAD_VENTANA_DE_CONTROL_DIAS` la cambia). Los días **con** operaciones
+van siempre, por viejos que sean. Sin ese corte, la primera corrida sobre una
+base con historia mandaba un control por cada día desde la primera operación:
+lo medí y daban **129 controles vacíos de una vez**, que salen de a 25 por
+corrida y tapan los que importan. Si para su control de integridad necesitan más
+atrás, díganlo y subimos la ventana.
+
+## 6. `PAGO_PROVEEDOR`, `COMPROBANTE_ANULADO`, `VINCULO_REMITO_FACTURA`
+
+Contestado arriba, en la sección anterior: **no se publican.** Están sólo en las
+listas de tipos del control. Y el control no se los va a marcar como faltantes,
+porque filtra los tipos con cero operaciones: hoy un pago no genera evento y
+tampoco aparece en ningún control, así que no ven un faltante, no ven nada.
+
+Los dos primeros son trabajo chico y no dependen del merge; el tercero sí.
+El orden lo decide Gisela.

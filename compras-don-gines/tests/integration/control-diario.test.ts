@@ -179,30 +179,93 @@ describe('qué informa, que es lo que lo hace útil', () => {
     expect(totales.porTipo[0].importe).toBe('24200.00');
   });
 
-  it('un día sin operaciones no genera control', async () => {
+  it('un día sin operaciones SÍ genera control, y va vacío', async () => {
     /*
-     * Un control vacío dice lo mismo que no decir nada y ocupa lugar en algo
-     * que se lee para encontrar lo que falta.
+     * Esta prueba decía lo contrario, y la decisión que fijaba estaba mal.
+     *
+     * Mi razonamiento era que un control vacío no agrega información. Es falso:
+     * agrega «estoy vivo y ese día no hubo nada», que es exactamente lo que un
+     * control de integridad necesita para no confundir «no hubo movimiento» con
+     * «el origen se cayó». Lo pidió Contabilidad después de la prueba conjunta,
+     * con el mismo argumento con el que yo había justificado que el control
+     * exista.
      */
     const r = await prisma.$transaction((tx) => encolarControlDiario(tx, '2026-01-01', null));
-    expect(r.encolado).toBe(false);
+    expect(r.encolado).toBe(true);
     expect(r.operaciones).toBe(0);
+
+    const fila = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { tipo: 'CONTROL_CONCILIACION' },
+    });
+    const c = (
+      fila.sobre as unknown as {
+        contenido: { operaciones: unknown[]; totales: { porTipo: unknown[] } };
+      }
+    ).contenido;
+    expect(c.operaciones).toEqual([]);
+    expect(c.totales.porTipo).toEqual([]);
+    // Y vacío igual tiene que validar contra el contrato.
+    expect(problemasDelSobre(fila.sobre)).toEqual([]);
   });
 });
 
 describe('qué días quedaron sin control', () => {
-  it('los lista para que el envío no dependa de que alguien se acuerde', async () => {
+  it('incluye el día con operaciones y los días quietos de la ventana', async () => {
+    /*
+     * Antes esta prueba esperaba UN día: el de la factura. Ahora también vienen
+     * los días quietos, porque un día sin operaciones manda control vacío.
+     *
+     * Lo que sí está acotado es cuántos: los días quietos se informan sólo
+     * dentro de la ventana reciente —31 días por omisión—, mientras los días
+     * CON operaciones van siempre, por viejos que sean. Sin ese corte, la
+     * primera corrida sobre una base con historia mandaba un control por cada
+     * día desde la primera operación: lo medí y daban 129.
+     */
     await facturaConfirmada('00099107');
     const pendientes = await diasSinControl('2026-12-31');
-    expect(pendientes).toHaveLength(1);
-    expect(pendientes[0].fecha).toBe(FECHA);
+
+    // El día de la factura está, aunque quede fuera de la ventana.
+    expect(pendientes.map((p) => p.fecha)).toContain(FECHA);
+    // Todos arrancan en la generación 1.
+    expect(pendientes.every((p) => p.generacion === 1)).toBe(true);
+    // Y la cantidad está acotada por la ventana, no por la historia.
+    expect(pendientes.length).toBeLessThanOrEqual(33);
+    expect(pendientes.length).toBeGreaterThan(1);
   });
 
-  it('y deja de listarlos una vez mandados', async () => {
+  it('un día ya controlado no se repite', async () => {
     await facturaConfirmada('00099108');
     const sucursal = await sucursalDeLosSobres();
     await prisma.$transaction((tx) => encolarControlDiario(tx, FECHA, sucursal));
-    expect(await diasSinControl('2026-12-31')).toHaveLength(0);
+
+    const pendientes = await diasSinControl('2026-12-31');
+    expect(pendientes.map((p) => p.fecha)).not.toContain(FECHA);
+  });
+
+  it('un día ya controlado VUELVE con generación 2 si aparece una operación nueva', async () => {
+    /*
+     * El hueco que encontró Contabilidad en la prueba conjunta. Una factura de
+     * ayer confirmada hoy, sobre un día ya controlado, no se informaba nunca:
+     * del otro lado quedaba como NO_INFORMADA_POR_ORIGEN y nadie podía
+     * cerrarla.
+     *
+     * Ahora el control recuerda QUÉ CLAVES informó, así que una clave que no
+     * estaba en la foto anterior dispara una foto nueva, con generación mayor.
+     * La generación va en la clave del control, así que no choca con la
+     * anterior y Contabilidad se queda con la última.
+     */
+    await facturaConfirmada('00099109');
+    const sucursal = await sucursalDeLosSobres();
+    await prisma.$transaction((tx) => encolarControlDiario(tx, FECHA, sucursal));
+    expect((await diasSinControl('2026-12-31')).map((p) => p.fecha)).not.toContain(FECHA);
+
+    // Y ahora llega una operación del mismo día, después del control.
+    await facturaConfirmada('00099110');
+
+    const pendientes = await diasSinControl('2026-12-31');
+    const delDia = pendientes.filter((p) => p.fecha === FECHA);
+    expect(delDia).toHaveLength(1);
+    expect(delDia[0].generacion).toBe(2);
   });
 });
 

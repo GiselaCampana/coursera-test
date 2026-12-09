@@ -112,6 +112,23 @@ export async function encolarNotaDeCreditoParaContabilidad(
   });
 
   /*
+   * La nota depende de la factura que corrige, cuando apunta a una.
+   *
+   * Lo pidió Contabilidad después de la prueba conjunta, y tienen razón: una
+   * nota de crédito que baja el pasivo de una factura que el receptor todavía
+   * no conoce no se puede aplicar contra nada. El `relatedDocumentId` ya viajaba
+   * en el contenido, pero eso es un dato para mirar, no una dependencia de
+   * orden: `dependeDe` es lo que el receptor usa para esperar.
+   *
+   * Nada cuando la nota es general —una bonificación trimestral, una corrección
+   * de cuenta—: no apunta a ninguna factura y una dependencia inventada haría
+   * que el receptor esperara para siempre.
+   */
+  if (doc.relatedDocumentId) {
+    sobre.metadatos.dependeDe = [clave('compras', 'doc', doc.relatedDocumentId, 0)];
+  }
+
+  /*
    * Que el rótulo sea el correcto se comprueba acá, no se confía.
    *
    * El mapeador lo deduce del `docType`. Si alguien pasara por acá un

@@ -78,11 +78,16 @@ async function manejar(request: Request) {
      * —falta su secreto— `encolarControlDiario` devuelve el motivo y no lanza,
      * así que el control de Compras se genera igual.
      */
-    const controles: { sistema: SistemaDelControl; fecha: string; sucursal: string | null }[] = [];
+    const controles: {
+      sistema: SistemaDelControl;
+      fecha: string;
+      sucursal: string | null;
+      generacion: number;
+    }[] = [];
     for (const sistema of ['COMPRAS', 'STOCK'] as const) {
       for (const dia of await diasSinControl(hastaAyer, sistema)) {
         const r = await prisma.$transaction((tx) =>
-          encolarControlDiario(tx, dia.fecha, dia.sucursal, 1, sistema),
+          encolarControlDiario(tx, dia.fecha, dia.sucursal, dia.generacion, sistema),
         );
         if (r.encolado) controles.push({ sistema, ...dia });
       }

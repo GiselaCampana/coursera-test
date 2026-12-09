@@ -4,6 +4,7 @@ import { Decimal } from '@/lib/money';
 import { clave, type Sobre } from '@/lib/services/contabilidad/sobre';
 import { destinoDeContabilidad, cuitDelComprador } from '@/lib/services/contabilidad/configuracion';
 import { encolar } from '@/lib/services/contabilidad/bandeja';
+import { addDays, toISODate } from '@/lib/datetime';
 
 /**
  * El control diario de conciliación de Compras.
@@ -284,15 +285,26 @@ export async function encolarControlDiario(
      *
      * Un «PAGO_PROVEEDOR: 0 operaciones, $ 0,00» no dice que no hubo pagos:
      * dice lo mismo que no decir nada, y encima ocupa lugar en un control que
-     * se lee para encontrar lo que falta. Si un día no hubo eventos de ningún
-     * tipo, no se manda el control.
+     * se lee para encontrar lo que falta.
      */
     .filter((t) => t.operaciones > 0);
 
-  if (operaciones.length === 0) {
-    return { encolado: false, motivo: 'no hubo operaciones ese día en esa sucursal', operaciones: 0 };
-  }
-
+  /*
+   * UN DÍA SIN OPERACIONES SÍ MANDA CONTROL, Y ACÁ ME EQUIVOQUÉ ANTES.
+   *
+   * Esto decía que un día sin eventos no manda control. Lo pidió al revés
+   * Contabilidad después de la prueba conjunta, y tienen razón con el mismo
+   * argumento con el que yo justifiqué que el control exista: sin control, «no
+   * hubo movimiento» y «el origen se cayó» se ven idénticos del otro lado.
+   *
+   * Mi razonamiento viejo era que un control vacío no agrega información. Es
+   * falso: la información que agrega es «estoy vivo y ese día no hubo nada»,
+   * que es exactamente lo que un control de integridad necesita para no
+   * reclamar un hueco que no existe —ni para pasar por alto uno que sí—.
+   *
+   * `operaciones` va vacío y `totales.porTipo` también. El contrato los exige
+   * presentes, no no vacíos.
+   */
   const sobre: Sobre = {
     contrato: cfg.contrato,
     version: 1,
@@ -335,7 +347,7 @@ export async function encolarControlDiario(
 export async function diasSinControl(
   hasta: string,
   sistema: SistemaDelControl = 'COMPRAS',
-): Promise<{ fecha: string; sucursal: string | null }[]> {
+): Promise<{ fecha: string; sucursal: string | null; generacion: number }[]> {
   const cfg = POR_SISTEMA[sistema];
 
   /*
@@ -355,28 +367,148 @@ export async function diasSinControl(
     },
     select: { sobre: true },
   });
-  const yaHechos = new Set(
-    generados.map((g) => {
-      const c = (g.sobre as { contenido?: { fecha?: string; sucursal?: string | null } })?.contenido;
-      return `${c?.fecha}|${c?.sucursal ?? 'sin-sucursal'}`;
-    }),
-  );
+
+  /**
+   * Por cada día y sucursal ya controlado: la generación más alta y QUÉ CLAVES
+   * informó.
+   *
+   * Las claves son lo que permite contestar «¿apareció algo nuevo después?».
+   * Sin eso, un día ya controlado quedaba cerrado para siempre y una operación
+   * cargada tarde —una factura de ayer confirmada hoy— no se informaba nunca.
+   * Del otro lado quedaba como `NO_INFORMADA_POR_ORIGEN`, que es un hueco que
+   * nadie podía cerrar. Lo encontró Contabilidad en la prueba conjunta.
+   */
+  const hechos = new Map<string, { generacion: number; claves: Set<string> }>();
+  for (const g of generados) {
+    const c = (
+      g.sobre as {
+        contenido?: {
+          fecha?: string;
+          sucursal?: string | null;
+          generacion?: number;
+          operaciones?: { clave?: string }[];
+        };
+      }
+    )?.contenido;
+    if (!c?.fecha) continue;
+    const id = `${c.fecha}|${c.sucursal ?? 'sin-sucursal'}`;
+    const generacion = c.generacion ?? 1;
+    const previo = hechos.get(id);
+    const claves = new Set((c.operaciones ?? []).map((o) => String(o.clave)));
+    if (!previo || generacion >= previo.generacion) {
+      hechos.set(id, { generacion, claves });
+    }
+  }
 
   const conMovimiento = await prisma.integrationOutbox.findMany({
     where: { destino: 'CONTABILIDAD', tipo: { in: [...cfg.tipos] } },
-    select: { sobre: true },
+    select: { sobre: true, eventKey: true },
   });
 
-  const pendientes = new Map<string, { fecha: string; sucursal: string | null }>();
+  /** Las operaciones que hay, por día y sucursal. */
+  const operacionesPorDia = new Map<
+    string,
+    { fecha: string; sucursal: string | null; claves: Set<string> }
+  >();
+  /** La primera fecha con actividad de cada sucursal: desde ahí se controla. */
+  const desdeCuando = new Map<string, { fecha: string; sucursal: string | null }>();
+
   for (const f of conMovimiento) {
     const meta = (f.sobre as { metadatos?: { fechaEconomica?: string; sucursal?: string | null } })
       ?.metadatos;
     const fecha = meta?.fechaEconomica;
-    if (!fecha || fecha > hasta) continue;
+    if (!fecha) continue;
     const sucursal = meta?.sucursal ?? null;
-    const id = `${fecha}|${sucursal ?? 'sin-sucursal'}`;
-    if (yaHechos.has(id)) continue;
-    pendientes.set(id, { fecha, sucursal });
+    const sucId = sucursal ?? 'sin-sucursal';
+
+    const primera = desdeCuando.get(sucId);
+    if (!primera || fecha < primera.fecha) desdeCuando.set(sucId, { fecha, sucursal });
+
+    if (fecha > hasta) continue;
+    const id = `${fecha}|${sucId}`;
+    const previo = operacionesPorDia.get(id);
+    if (previo) previo.claves.add(f.eventKey);
+    else operacionesPorDia.set(id, { fecha, sucursal, claves: new Set([f.eventKey]) });
   }
-  return [...pendientes.values()].sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+  const pendientes: { fecha: string; sucursal: string | null; generacion: number }[] = [];
+
+  /**
+   * Desde cuándo se informan los días quietos. Por omisión, 31 días.
+   *
+   * `CONTABILIDAD_VENTANA_DE_CONTROL_DIAS` lo cambia sin tocar el código, para
+   * poder ampliarla en una homologación donde haga falta recorrer más atrás.
+   */
+  const ventanaDias = Math.max(
+    1,
+    Number(process.env.CONTABILIDAD_VENTANA_DE_CONTROL_DIAS ?? '31') || 31,
+  );
+  const inicioDeLaVentana = toISODate(
+    addDays(new Date(`${hasta}T12:00:00Z`), -(ventanaDias - 1)),
+  );
+
+  /*
+   * Todos los días de cada sucursal desde su primera actividad hasta el corte,
+   * **incluidos los que no tuvieron ni una operación**.
+   *
+   * Un día quieto manda un control vacío, y eso no es ruido: es la única forma
+   * de que del otro lado «no hubo movimiento» no se confunda con «el origen se
+   * cayó». Lo pidió Contabilidad y tienen razón; antes acá no se mandaba nada.
+   *
+   * El rango empieza en la primera actividad de esa sucursal y no en una fecha
+   * fija: controlar días anteriores a que la sucursal existiera sería informar
+   * silencio sobre algo que no estaba.
+   */
+  for (const [sucId, primera] of desdeCuando) {
+    for (let d = primera.fecha; d <= hasta; d = toISODate(addDays(new Date(`${d}T12:00:00Z`), 1))) {
+      const id = `${d}|${sucId}`;
+      const hay = operacionesPorDia.get(id);
+      const hecho = hechos.get(id);
+
+      if (!hecho) {
+        /*
+         * Nunca se controló. Va siempre si tuvo operaciones; si fue un día
+         * quieto, sólo dentro de la ventana reciente.
+         *
+         * La distinción tiene un motivo, no es un número al azar. Un control
+         * vacío sirve para que «no hubo movimiento» no se confunda con «el
+         * origen se cayó», y eso sólo importa para los días recientes: de un
+         * día de hace cuatro meses, que ya está cerrado, el silencio no informa
+         * nada que alguien vaya a mirar.
+         *
+         * Sin este corte, la primera corrida sobre una base con historia manda
+         * un control por cada día desde la primera operación. Lo medí: con los
+         * datos de prueba daban 129 controles vacíos de una sola vez, que
+         * salen de a 25 por corrida y tapan los que sí importan.
+         *
+         * Los días CON operaciones nunca se acotan: ésos hay que informarlos
+         * siempre, por viejos que sean.
+         */
+        const dentroDeLaVentana = d >= inicioDeLaVentana;
+        if (hay || dentroDeLaVentana) {
+          pendientes.push({ fecha: d, sucursal: primera.sucursal, generacion: 1 });
+        }
+        continue;
+      }
+
+      /*
+       * Ya se controló. Va de nuevo sólo si apareció una operación que ese
+       * control no informó, y con una generación mayor: la clave de un control
+       * lleva la generación, así que una generación nueva es una clave nueva y
+       * no choca con la anterior. Contabilidad se queda con la última.
+       */
+      const nuevas = [...(hay?.claves ?? [])].filter((k) => !hecho.claves.has(k));
+      if (nuevas.length > 0) {
+        pendientes.push({
+          fecha: d,
+          sucursal: primera.sucursal,
+          generacion: hecho.generacion + 1,
+        });
+      }
+    }
+  }
+
+  return pendientes.sort(
+    (a, b) => a.fecha.localeCompare(b.fecha) || (a.sucursal ?? '').localeCompare(b.sucursal ?? ''),
+  );
 }
