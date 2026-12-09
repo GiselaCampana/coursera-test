@@ -148,6 +148,24 @@ Por `contabilidad.stock`, firmado con `CONTABILIDAD_SECRETO_STOCK`. Dos tipos:
 | --- | --- | --- |
 | `RECEPCION_APLICADA` | `stock:recepcion:<documentId>:0` | al confirmar una compra |
 | `SALIDA_VENTA` | `stock:salida-venta:<movimientoId>:0` | al registrar la salida |
+| `DEVOLUCION_PROVEEDOR` | `stock:devolucion:<notaId>:0` | al confirmar una nota de crédito, **sólo si volvió mercadería** |
+
+Y de Compras llega ahora también `NOTA_CREDITO_PROVEEDOR`, que antes no se
+publicaba.
+
+**Sobre la devolución, lo que más conviene que sepas:** una nota de crédito no
+implica que haya vuelto mercadería, así que **vas a recibir muchas
+`NOTA_CREDITO_PROVEEDOR` sin su `DEVOLUCION_PROVEEDOR`**, y eso es correcto, no
+un faltante. La mayoría de las notas corrigen plata y no mercadería. La
+devolución se arma sólo con los renglones marcados como devueltos.
+
+El contrato pide sólo la cabecera de la devolución, así que los renglones van en
+`movimientos` como campo extra, con `direction: "OUT"` y la misma forma que los
+de `RECEPCION_APLICADA`: del otro lado los dos se leen con el mismo código.
+
+`dependeDe` lleva la nota y, si la nota apunta a una factura, también esa
+factura. Una nota general no apunta a ninguna y entonces lleva sólo la nota: no
+declaramos dependencias inventadas.
 
 Tres cosas que conviene que mires de tu lado:
 

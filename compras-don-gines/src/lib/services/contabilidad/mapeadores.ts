@@ -115,7 +115,26 @@ export function sobreDeFactura(
     ambiente: opciones.ambiente,
     sintetico: opciones.sintetico,
     clave: clave('compras', 'doc', doc.id, 0),
-    tipo: doc.docType === 'REMITO' ? 'REMITO' : 'FACTURA_PROVEEDOR',
+    /*
+     * El tipo sale del tipo del comprobante, los tres.
+     *
+     * Antes era `REMITO` o `FACTURA_PROVEEDOR`, con la factura de comodín. Una
+     * nota de crédito pasada por acá salía rotulada `FACTURA_PROVEEDOR`: el
+     * mismo contenido, con el signo de la factura, sumando donde tenía que
+     * restar. No era alcanzable mientras las notas de crédito no se publicaran
+     * —van por `confirmarNotaDeCredito`, que no encolaba nada— así que era una
+     * trampa esperando a quien las conectara. Es exactamente lo que acabo de
+     * hacer, así que la desarmo primero.
+     *
+     * El contenido de los tres es el mismo esquema en el contrato, y por eso
+     * alcanza con el rótulo: `creditReason` y `relatedDocumentId` ya viajan.
+     */
+    tipo:
+      doc.docType === 'REMITO'
+        ? 'REMITO'
+        : doc.docType === 'NOTA_CREDITO'
+          ? 'NOTA_CREDITO_PROVEEDOR'
+          : 'FACTURA_PROVEEDOR',
     emitidoEn: opciones.emitidoEn.toISOString(),
     metadatos: {
       sistemaOrigen: 'COMPRAS',

@@ -149,6 +149,118 @@ export function sobreDeRecepcion(
   };
 }
 
+/** Lo que el mapeador de devolución necesita tener ya consultado. */
+export interface DevolucionParaStock {
+  /** La nota de crédito. */
+  creditNoteId: string;
+  /** La factura a la que corresponde, si la nota apunta a una. */
+  relatedDocumentId: string | null;
+  branch: { stockKey: string | null; code: string };
+  returnedAt: Date;
+  /** **Sólo** los renglones en los que volvió mercadería. */
+  renglonesDevueltos: {
+    id: string;
+    productId: string | null;
+    quantity: Prisma.Decimal;
+    description: string;
+  }[];
+}
+
+/**
+ * El sobre de una devolución al proveedor: la mercadería que salió del negocio.
+ *
+ * LA REGLA QUE IMPORTA: una nota de crédito **no** implica que haya vuelto
+ * mercadería. El esquema lo dice en el comentario de `stockReturn`, y es lo que
+ * separa el efecto financiero del efecto sobre la mercadería: una nota puede
+ * corregir un precio mal facturado sin que se mueva una caja, y una misma nota
+ * puede corregir el precio de un artículo y documentar la devolución de otro.
+ *
+ * Por eso este evento se arma **sólo con los renglones marcados como devueltos**
+ * y no se emite si no hay ninguno. Publicar una devolución por cada nota de
+ * crédito sacaría del stock de Contabilidad mercadería que nunca salió del
+ * negocio, y el error se vería recién cuando el inventario no cerrara.
+ *
+ * El contrato pide sólo la cabecera —`creditNoteId`, `operationId`,
+ * `branchStockKey`, `returnedAt`— así que `movimientos` va como campo extra,
+ * que el contrato abierto admite. Sin él, Contabilidad sabría que algo volvió
+ * pero no qué: una devolución sin renglones no se puede contabilizar ni
+ * conciliar contra nada.
+ */
+export function sobreDeDevolucionAProveedor(
+  d: DevolucionParaStock,
+  opciones: { ambiente: string; sintetico: boolean; emitidoEn: Date; fechaEconomica: string },
+): Sobre {
+  if (d.renglonesDevueltos.length === 0) {
+    throw new Error(
+      `La nota de crédito ${d.creditNoteId} no tiene renglones con devolución, así que no hay ` +
+        'devolución que informar. Una nota de crédito que sólo corrige un precio no mueve ' +
+        'mercadería, y publicarla como devolución sacaría del stock algo que nunca salió.',
+    );
+  }
+
+  const sinProducto = d.renglonesDevueltos.filter((r) => !r.productId);
+  if (sinProducto.length > 0) {
+    throw new Error(
+      `La devolución de ${d.creditNoteId} tiene ${sinProducto.length} renglón/es sin producto ` +
+        `(${sinProducto.map((r) => r.description).join(', ')}). Sin producto no se puede decir ` +
+        'qué volvió, y saltearlos dejaría mercadería saliendo sin que Contabilidad la vea.',
+    );
+  }
+
+  /*
+   * `dependeDe` sólo cuando hay de qué depender.
+   *
+   * Si la nota apunta a una factura, su evento de Compras tiene que haber
+   * llegado antes. Si es una nota general —una bonificación trimestral, una
+   * corrección de cuenta— no apunta a ninguna, y declarar una dependencia
+   * inventada haría que Contabilidad esperara para siempre un evento que nadie
+   * va a mandar.
+   */
+  const dependeDe = [clave('compras', 'doc', d.creditNoteId, 0)];
+  if (d.relatedDocumentId) dependeDe.push(clave('compras', 'doc', d.relatedDocumentId, 0));
+
+  return {
+    contrato: CONTRATO_STOCK.nombre,
+    version: CONTRATO_STOCK.version,
+    ambiente: opciones.ambiente,
+    sintetico: opciones.sintetico,
+    clave: clave('stock', 'devolucion', d.creditNoteId, 0),
+    tipo: 'DEVOLUCION_PROVEEDOR',
+    emitidoEn: opciones.emitidoEn.toISOString(),
+    metadatos: {
+      sistemaOrigen: 'STOCK',
+      operacion: { tipo: 'APLICAR_DEVOLUCION', id: d.creditNoteId },
+      comprobante: { tipo: 'NOTA_CREDITO', numero: null, id: d.creditNoteId },
+      sucursal: sucursalDe(d.branch),
+      entidadCuit: null,
+      fechaEconomica: opciones.fechaEconomica,
+      fechaRegistro: opciones.emitidoEn.toISOString(),
+      dependeDe,
+    },
+    contenido: {
+      creditNoteId: d.creditNoteId,
+      operationId: d.creditNoteId,
+      branchStockKey: sucursalDe(d.branch),
+      returnedAt: d.returnedAt.toISOString(),
+      /*
+       * Campo extra, permitido por el contrato abierto: qué volvió.
+       *
+       * `direction: 'OUT'` porque la mercadería sale del negocio. Es lo
+       * contrario de la recepción y por eso se nombra igual: del otro lado, los
+       * dos eventos se leen con el mismo código.
+       */
+      movimientos: d.renglonesDevueltos.map((r) => ({
+        id: r.id,
+        productId: r.productId as string,
+        quantity: texto(r.quantity),
+        type: 'DEVOLUCION',
+        direction: 'OUT' as const,
+        documentItemId: r.id,
+      })),
+    },
+  };
+}
+
 /** Un movimiento de venta, ya consultado. */
 export interface SalidaDeVentaParaStock {
   id: string;

@@ -29,6 +29,14 @@ import {
   verificarDerivados,
   type ConfirmItemInput,
 } from '@/lib/services/documents';
+import {
+  encolarNotaDeCreditoParaContabilidad,
+  sePublicaAContabilidad,
+} from '@/lib/services/contabilidad';
+import {
+  encolarDevolucionParaStock,
+  sePublicaStockAContabilidad,
+} from '@/lib/services/contabilidad/stock';
 
 /**
  * Notas de crédito de proveedor.
@@ -434,6 +442,32 @@ export async function confirmarNotaDeCredito(
       agendasEsperadas: 0,
       costosEsperados: ajustesDeCosto,
     });
+
+    /*
+     * Los eventos para Contabilidad, dentro de la transacción.
+     *
+     * Dos, y por separado, porque son dos hechos distintos:
+     *
+     *   - La nota de crédito (`contabilidad.compras`): el efecto financiero.
+     *     Siempre, porque la nota siempre resta plata.
+     *   - La devolución (`contabilidad.stock`): el efecto sobre la mercadería.
+     *     **Sólo si volvió mercadería.** `encolarDevolucionParaStock` mira los
+     *     renglones marcados y no encola nada si no hay ninguno, que es el caso
+     *     más común: la mayoría de las notas corrigen plata y no mercadería.
+     *
+     * Publicar una devolución por cada nota de crédito sacaría del stock de
+     * Contabilidad mercadería que nunca salió del negocio, y el error aparecería
+     * recién cuando el inventario no cerrara.
+     *
+     * Si Stock no está configurado, su encolado devuelve el motivo y no lanza:
+     * la nota se guarda igual.
+     */
+    if (sePublicaAContabilidad()) {
+      await encolarNotaDeCreditoParaContabilidad(tx, document.id);
+      if (sePublicaStockAContabilidad()) {
+        await encolarDevolucionParaStock(tx, document.id);
+      }
+    }
   });
 
   await recordAudit({

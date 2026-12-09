@@ -319,6 +319,45 @@ nada nuevo que crear en Render.
 | --- | --- | --- |
 | `RECEPCION_APLICADA` | los `PurchaseMovement` del comprobante | al confirmar una compra, en la misma transacción |
 | `SALIDA_VENTA` | un `SalesMovement` | al registrar la salida |
+| `DEVOLUCION_PROVEEDOR` | los renglones `stockReturn` de una nota de crédito | al confirmar la nota, **sólo si volvió mercadería** |
+
+### La devolución, y la regla que la gobierna
+
+Una nota de crédito **no** implica que haya vuelto mercadería. Lo dice el
+esquema en el comentario de `stockReturn`, y es lo que separa el efecto
+financiero del efecto sobre la mercadería: una nota puede corregir un precio mal
+facturado sin que se mueva una caja, y una misma nota puede corregir el precio
+de un artículo y documentar la devolución de otro.
+
+Por eso `DEVOLUCION_PROVEEDOR` se arma **sólo con los renglones marcados** y no
+se emite si no hay ninguno —que es el caso más común—. Publicar una devolución
+por cada nota de crédito sacaría del stock de Contabilidad mercadería que nunca
+salió del negocio, y el error se vería recién cuando el inventario no cerrara.
+
+El contrato pide sólo la cabecera, así que los renglones viajan en `movimientos`
+como campo extra, con `direction: 'OUT'`. Sin ellos, Contabilidad sabría que
+algo volvió pero no qué, y una devolución sin renglones no se puede contabilizar
+ni conciliar contra nada.
+
+`dependeDe` lleva la nota y, **si la nota apunta a una factura**, también esa
+factura. Una nota general —una bonificación trimestral, una corrección de
+cuenta— no apunta a ninguna, y declarar una dependencia inventada haría que
+Contabilidad esperara para siempre un evento que nadie va a mandar.
+
+### Y la nota de crédito del lado de Compras
+
+Al conectar la devolución apareció que `NOTA_CREDITO_PROVEEDOR` **no se
+publicaba**: `confirmarNotaDeCredito` no encolaba nada. Una devolución cuya nota
+de crédito nunca llega es un evento que no se puede contabilizar, así que se
+publica también, por `contabilidad.compras`.
+
+Reusa el mapeador de factura, porque el contrato le da el mismo esquema de
+contenido. Y ahí había una trampa: el mapeador deducía el tipo con la factura de
+comodín, así que una nota de crédito salía rotulada `FACTURA_PROVEEDOR` —el
+mismo contenido con el signo de la factura, sumando donde tiene que restar—. No
+era alcanzable mientras las notas no se publicaran; conectarlas es exactamente
+lo que la volvía alcanzable, así que se desarmó primero. Hay además una guarda
+que verifica el rótulo antes de encolar, y una prueba de cada cosa.
 
 Un evento de recepción **por comprobante**, no por renglón: la recepción de una
 factura es un solo hecho aunque mueva veinte renglones. La clave es
@@ -384,6 +423,35 @@ Si falta el secreto de Stock, **la compra se guarda igual**, su evento de
 Compras sale, y lo único que no hay es el de Stock. Probado: que la integración
 de stock no esté lista no puede dejar a una sucursal sin poder cargar una
 compra.
+
+### `VINCULO_REMITO_FACTURA`: no se puede publicar, y no es por falta de ganas
+
+El evento existe en el contrato pero **no hay de dónde sacarlo**. Buscado a
+fondo en el esquema:
+
+- La **única** relación entre dos comprobantes es `NotaDeCreditoDe`, de una nota
+  de crédito a su factura. No hay ninguna de remito a factura.
+- No hay **ninguna** columna que una un renglón con otro renglón. Las dos
+  `documentItemId` que existen son de `PurchaseMovement` y `StockOutbox`, y cada
+  una apunta a su propio renglón.
+- Un remito es, hoy, un `Document` con `docType: 'REMITO'` y nada más. No hay
+  estado de «facturado», ni cantidad pendiente de facturar, ni nada que empareje
+  un renglón entregado con el renglón que después lo factura.
+
+El evento necesita `remitoDocId`, `facturaDocId`, `remitoItemId`,
+`facturaItemId` y `cantidad`: los cinco salen de un emparejamiento que el
+sistema no hace.
+
+Así que publicarlo no es trabajo de integración: primero hay que **construir el
+emparejamiento** —el modelo del vínculo, la lógica o la pantalla que empareja
+renglones, y el seguimiento de la cantidad pendiente para las entregas
+parciales—. Eso es una función del producto y es bastante más grande que este
+publicador. Inventar los vínculos para que el evento salga sería mandarle a
+Contabilidad correspondencias que nadie estableció.
+
+Lo que sí quedó listo es el lugar: `VINCULO_REMITO_FACTURA` está en los tipos
+del control diario de Stock, así que el día que el emparejamiento exista, sus
+eventos entran al control sin tocar nada más.
 
 ## 8. Lo que NO entra todavía
 - **`conceptoGasto`** (FLETE / SEGURO / ACARREO / OTRO). Hoy sólo FLETE se

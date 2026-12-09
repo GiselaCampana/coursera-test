@@ -4,6 +4,7 @@ import { ahora, toISODate } from '@/lib/datetime';
 import { destinoDeContabilidad } from './configuracion';
 import { encolar } from './bandeja';
 import {
+  sobreDeDevolucionAProveedor,
   sobreDeRecepcion,
   sobreDeSalidaDeVenta,
   type MovimientoDeCompraParaStock,
@@ -114,6 +115,88 @@ export async function encolarRecepcionParaStock(
   );
 
   return encolar(tx, 'CONTABILIDAD', sobre, { documentId });
+}
+
+/**
+ * La devolución de una nota de crédito: la mercadería que salió del negocio.
+ *
+ * Se arma **sólo con los renglones marcados `stockReturn`** y no se encola si
+ * no hay ninguno. Una nota de crédito que corrige un precio no mueve
+ * mercadería: publicarla como devolución sacaría del stock de Contabilidad algo
+ * que nunca salió del negocio.
+ */
+export async function encolarDevolucionParaStock(
+  tx: Prisma.TransactionClient,
+  creditNoteId: string,
+): Promise<{ encolado: boolean; motivo?: string }> {
+  let destino;
+  try {
+    destino = destinoDeContabilidad('STOCK');
+  } catch (err) {
+    return { encolado: false, motivo: err instanceof Error ? err.message : String(err) };
+  }
+  if (!destino) return { encolado: false, motivo: 'la publicación está apagada' };
+
+  const nota = await tx.document.findUnique({
+    where: { id: creditNoteId },
+    select: {
+      id: true,
+      docType: true,
+      issueDate: true,
+      relatedDocumentId: true,
+      branch: { select: { stockKey: true, code: true } },
+      items: {
+        where: { stockReturn: true },
+        orderBy: { lineNumber: 'asc' },
+        select: { id: true, productId: true, quantity: true, description: true },
+      },
+    },
+  });
+  if (!nota) {
+    throw new Error(
+      `No se puede encolar la devolución de ${creditNoteId}: el comprobante no existe.`,
+    );
+  }
+  if (nota.docType !== 'NOTA_CREDITO') {
+    throw new Error(
+      `El comprobante ${creditNoteId} es ${nota.docType} y no una nota de crédito: una ` +
+        'devolución al proveedor sale de una nota de crédito.',
+    );
+  }
+  if (!nota.issueDate) {
+    throw new Error(
+      `La nota de crédito ${creditNoteId} no tiene fecha de emisión, así que su devolución no ` +
+        'tiene fecha económica: no se puede armar su evento de stock.',
+    );
+  }
+
+  /*
+   * Ninguna devolución, y no es un error: es el caso más común.
+   *
+   * La mayoría de las notas de crédito corrigen plata y no mercadería. Que no
+   * haya evento es el resultado correcto, no una falla que haya que informar.
+   */
+  if (nota.items.length === 0) {
+    return { encolado: false, motivo: 'la nota de crédito no movió mercadería' };
+  }
+
+  const sobre = sobreDeDevolucionAProveedor(
+    {
+      creditNoteId: nota.id,
+      relatedDocumentId: nota.relatedDocumentId,
+      branch: nota.branch,
+      returnedAt: nota.issueDate,
+      renglonesDevueltos: nota.items,
+    },
+    {
+      ambiente: destino.ambiente,
+      sintetico: destino.sintetico,
+      emitidoEn: ahora(),
+      fechaEconomica: toISODate(nota.issueDate),
+    },
+  );
+
+  return encolar(tx, 'CONTABILIDAD', sobre, { documentId: creditNoteId });
 }
 
 /**

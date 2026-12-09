@@ -10,6 +10,10 @@ import { canonico, firmar } from '@/lib/services/contabilidad/sobre';
 import { problemasDelSobre } from '../ayudas/contrato-contabilidad';
 import { encolarControlDiario } from '@/lib/services/contabilidad/control-diario';
 import {
+  confirmarNotaDeCredito,
+  type MotivoDeCredito,
+} from '@/lib/services/notas-credito';
+import {
   LOS_CALVOS_TEXT,
   LOS_CALVOS_ENCABEZADO_OCR,
   LOS_CALVOS_ARTICULOS_OCR,
@@ -476,5 +480,253 @@ describe('el publicador de Stock ERP', () => {
     );
     expect(otra.encolado).toBe(false);
     expect(await prisma.integrationOutbox.count({ where: { tipo: 'CONTROL_CONCILIACION' } })).toBe(2);
+  });
+});
+
+describe('la devolución al proveedor', () => {
+  beforeEach(async () => {
+    await limpiarBase();
+    escenario = await sembrarEscenario();
+    encender();
+  });
+  afterEach(apagar);
+
+  const RENGLON = {
+    lineNumber: 1,
+    supplierCode: 'ART-00228',
+    description: 'CREMOSO PUNTA DEL AGUA',
+    quantity: '10',
+    unit: 'KG' as const,
+    unitNetPrice: '10000',
+    grossSubtotal: '100000',
+    discountPct: '0',
+    ivaRate: '0.21',
+  };
+  const PIE = {
+    netTotal: '100000',
+    ivaTotal: '21000',
+    perceptionsTotal: '0',
+    total: '121000',
+    lineCount: 1,
+  };
+  const PIE_NC = {
+    netTotal: '10000',
+    ivaTotal: '2100',
+    perceptionsTotal: '0',
+    total: '12100',
+    lineCount: 1,
+  };
+
+  async function facturaConfirmada(numero = '00400001') {
+    const doc = await createDocument(escenario.admin, escenario.sucursales.devoto);
+    await confirmDocument(escenario.admin, {
+      documentId: doc.id,
+      supplierId: escenario.proveedorErrecaldeId,
+      docType: 'FACTURA',
+      letter: 'A',
+      pointOfSale: '0003',
+      number: numero,
+      issueDate: '2026-08-10',
+      printed: PIE,
+      items: [{ ...RENGLON, productId: escenario.productos['1001'] }],
+      payment: { dueDate: '2026-09-10', paymentMethod: 'TRANSFERENCIA', notes: null },
+    });
+    return doc.id;
+  }
+
+  async function notaDeCredito(opciones: {
+    numero?: string;
+    motivo?: MotivoDeCredito;
+    relacionadaA?: string | null;
+    devuelve: boolean;
+  }) {
+    const doc = await createDocument(escenario.admin, escenario.sucursales.devoto);
+    await confirmarNotaDeCredito(escenario.admin, {
+      documentId: doc.id,
+      supplierId: escenario.proveedorErrecaldeId,
+      letter: 'A',
+      pointOfSale: '0003',
+      number: opciones.numero ?? '00409001',
+      issueDate: '2026-08-20',
+      motivo: opciones.motivo ?? (opciones.devuelve ? 'DEVOLUCION_MERCADERIA' : 'BONIFICACION'),
+      relatedDocumentId: opciones.relacionadaA ?? null,
+      printed: PIE_NC,
+      items: [
+        {
+          lineNumber: 1,
+          supplierCode: 'ART-00228',
+          description: 'CREMOSO PUNTA DEL AGUA',
+          quantity: '1',
+          unit: 'KG',
+          unitNetPrice: '10000',
+          grossSubtotal: '10000',
+          discountPct: '0',
+          ivaRate: '0.21',
+          productId: escenario.productos['1001'],
+          stockReturn: opciones.devuelve,
+        },
+      ],
+    });
+    return doc.id;
+  }
+
+  it('una nota de crédito que SÓLO corrige plata no informa devolución', async () => {
+    /*
+     * La regla que da sentido a todo lo demás, y la que más fácil se rompe:
+     * una nota de crédito NO implica que haya vuelto mercadería. Publicar una
+     * devolución por cada nota sacaría del stock de Contabilidad algo que nunca
+     * salió del negocio, y el error aparecería recién cuando el inventario no
+     * cerrara.
+     */
+    const facturaId = await facturaConfirmada();
+    const notaId = await notaDeCredito({ relacionadaA: facturaId, devuelve: false });
+
+    const filas = await prisma.integrationOutbox.findMany({
+      where: { documentId: notaId },
+      orderBy: { tipo: 'asc' },
+    });
+
+    // La nota resta plata: su evento de Compras sale.
+    expect(filas.map((f) => f.tipo)).toEqual(['NOTA_CREDITO_PROVEEDOR']);
+    // Y no hay ninguna devolución.
+    expect(filas.some((f) => f.tipo === 'DEVOLUCION_PROVEEDOR')).toBe(false);
+  });
+
+  it('con devolución salen DOS eventos: la nota en Compras y la devolución en Stock', async () => {
+    const facturaId = await facturaConfirmada('00400002');
+    const notaId = await notaDeCredito({
+      numero: '00409002',
+      relacionadaA: facturaId,
+      devuelve: true,
+    });
+
+    const filas = await prisma.integrationOutbox.findMany({
+      where: { documentId: notaId },
+      orderBy: { tipo: 'asc' },
+    });
+    expect(filas.map((f) => f.tipo)).toEqual(['DEVOLUCION_PROVEEDOR', 'NOTA_CREDITO_PROVEEDOR']);
+
+    const nota = filas.find((f) => f.tipo === 'NOTA_CREDITO_PROVEEDOR')!;
+    const devolucion = filas.find((f) => f.tipo === 'DEVOLUCION_PROVEEDOR')!;
+
+    expect(nota.contrato).toBe('contabilidad.compras');
+    expect(devolucion.contrato).toBe('contabilidad.stock');
+    expect(devolucion.eventKey).toBe(`stock:devolucion:${notaId}:0`);
+
+    // Los dos validan contra el esquema de SU contrato.
+    expect(problemasDelSobre(nota.sobre)).toEqual([]);
+    expect(problemasDelSobre(devolucion.sobre)).toEqual([]);
+
+    const sobre = devolucion.sobre as unknown as {
+      metadatos: { sistemaOrigen: string; dependeDe?: string[] };
+      contenido: {
+        creditNoteId: string;
+        operationId: string;
+        returnedAt: string;
+        movimientos: { productId: string; quantity: string; direction: string; type: string }[];
+      };
+    };
+    expect(sobre.metadatos.sistemaOrigen).toBe('STOCK');
+    expect(sobre.contenido.creditNoteId).toBe(notaId);
+
+    // La mercadería SALE: es lo contrario de una recepción.
+    expect(sobre.contenido.movimientos).toHaveLength(1);
+    expect(sobre.contenido.movimientos[0].direction).toBe('OUT');
+    expect(sobre.contenido.movimientos[0].type).toBe('DEVOLUCION');
+    expect(sobre.contenido.movimientos[0].quantity).toBe('1');
+    expect(sobre.contenido.movimientos[0].productId).toBe(escenario.productos['1001']);
+
+    /*
+     * Depende de la nota y de la factura a la que apunta: las dos tienen que
+     * haber llegado antes de que Contabilidad pueda sacar la mercadería.
+     */
+    expect(sobre.metadatos.dependeDe).toEqual([
+      `compras:doc:${notaId}:0`,
+      `compras:doc:${facturaId}:0`,
+    ]);
+  });
+
+  it('una nota general, sin factura, no inventa una dependencia', async () => {
+    /*
+     * Hay notas de crédito que no corresponden a un comprobante en particular.
+     * Declarar una dependencia inventada haría que Contabilidad esperara para
+     * siempre un evento que nadie va a mandar.
+     */
+    const notaId = await notaDeCredito({
+      numero: '00409003',
+      motivo: 'DEVOLUCION_MERCADERIA',
+      relacionadaA: null,
+      devuelve: true,
+    });
+
+    const devolucion = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { documentId: notaId, tipo: 'DEVOLUCION_PROVEEDOR' },
+    });
+    const sobre = devolucion.sobre as unknown as { metadatos: { dependeDe?: string[] } };
+    expect(sobre.metadatos.dependeDe).toEqual([`compras:doc:${notaId}:0`]);
+    expect(problemasDelSobre(devolucion.sobre)).toEqual([]);
+  });
+
+  it('la nota de crédito NO se rotula como factura: sumaría donde tiene que restar', async () => {
+    /*
+     * El mapeador deducía el tipo con la factura de comodín, así que una nota
+     * de crédito salía rotulada `FACTURA_PROVEEDOR`: el mismo contenido, con el
+     * signo de la factura. No era alcanzable mientras las notas no se
+     * publicaran; conectarlas es lo que lo volvía alcanzable.
+     */
+    const notaId = await notaDeCredito({ numero: '00409004', devuelve: false });
+    const fila = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { documentId: notaId },
+    });
+    expect(fila.tipo).toBe('NOTA_CREDITO_PROVEEDOR');
+    expect(fila.tipo).not.toBe('FACTURA_PROVEEDOR');
+
+    const sobre = fila.sobre as unknown as {
+      contenido: { docType: string; creditReason: string | null; total: string | null };
+    };
+    expect(sobre.contenido.docType).toBe('NOTA_CREDITO');
+    expect(sobre.contenido.creditReason).not.toBeNull();
+  });
+
+  it('los dos eventos se firman con su secreto y el receptor los acepta', async () => {
+    const facturaId = await facturaConfirmada('00400005');
+    await notaDeCredito({ numero: '00409005', relacionadaA: facturaId, devuelve: true });
+
+    const contabilidad = contabilidadQueVerificaFirmas();
+    const resumen = await enviarPendientes({ hacerFetch: contabilidad.fake });
+
+    // Factura + recepción + nota + devolución.
+    expect(resumen.enviados).toBe(4);
+    expect(resumen.revision).toBe(0);
+    expect(contabilidad.pedidos.filter((p) => p.status !== 200)).toEqual([]);
+
+    const porTipo = Object.fromEntries(
+      contabilidad.pedidos.map((p) => [p.tipo, { sistema: p.sistema, contrato: p.contrato }]),
+    );
+    expect(porTipo).toEqual({
+      FACTURA_PROVEEDOR: { sistema: 'COMPRAS', contrato: 'contabilidad.compras' },
+      RECEPCION_APLICADA: { sistema: 'STOCK', contrato: 'contabilidad.stock' },
+      NOTA_CREDITO_PROVEEDOR: { sistema: 'COMPRAS', contrato: 'contabilidad.compras' },
+      DEVOLUCION_PROVEEDOR: { sistema: 'STOCK', contrato: 'contabilidad.stock' },
+    });
+
+    // Cuatro hechos, cuatro asientos. Ninguno duplicado.
+    expect(contabilidad.asientos()).toBe(4);
+  });
+
+  it('sin el secreto de Stock, la nota se guarda y sólo falta la devolución', async () => {
+    delete process.env.CONTABILIDAD_SECRETO_STOCK;
+
+    const notaId = await notaDeCredito({
+      numero: '00409006',
+      motivo: 'DEVOLUCION_MERCADERIA',
+      devuelve: true,
+    });
+
+    const doc = await prisma.document.findUniqueOrThrow({ where: { id: notaId } });
+    expect(doc.status).toBe('VALIDADO');
+
+    const filas = await prisma.integrationOutbox.findMany({ where: { documentId: notaId } });
+    expect(filas.map((f) => f.tipo)).toEqual(['NOTA_CREDITO_PROVEEDOR']);
   });
 });

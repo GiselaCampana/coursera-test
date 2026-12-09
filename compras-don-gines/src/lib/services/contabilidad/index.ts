@@ -51,3 +51,65 @@ export async function encolarFacturaParaContabilidad(
 
   return encolar(tx, 'CONTABILIDAD', sobre, { documentId });
 }
+
+/**
+ * La nota de crédito, del lado de Compras: el efecto financiero.
+ *
+ * Reusa el mapeador de factura a propósito. El contrato le da a
+ * `NOTA_CREDITO_PROVEEDOR` el mismo esquema de contenido que a
+ * `FACTURA_PROVEEDOR` —mismos campos obligatorios, más `creditReason` y
+ * `relatedDocumentId`, que ya viajaban— así que lo único que cambia es el
+ * rótulo, y ése sale del `docType` del comprobante.
+ *
+ * Va junto con la devolución de Stock, cuando hubo devolución, y sola cuando la
+ * nota sólo corrige plata. Son dos hechos separados: la nota resta plata
+ * siempre, la mercadería vuelve sólo si volvió.
+ */
+export async function encolarNotaDeCreditoParaContabilidad(
+  tx: Prisma.TransactionClient,
+  creditNoteId: string,
+): Promise<{ encolado: boolean; motivo?: string }> {
+  const destino = destinoDeContabilidad('COMPRAS');
+  if (!destino) return { encolado: false, motivo: 'la publicación está apagada' };
+
+  const doc = (await tx.document.findUnique({
+    where: { id: creditNoteId },
+    include: {
+      branch: { select: { stockKey: true, code: true } },
+      items: { orderBy: { lineNumber: 'asc' } },
+      taxLines: true,
+      paymentSchedule: { include: { events: true } },
+    },
+  })) as unknown as FacturaParaContabilidad | null;
+
+  if (!doc) {
+    throw new Error(
+      `No se puede encolar la nota de crédito ${creditNoteId}: el comprobante no existe.`,
+    );
+  }
+
+  const sobre = sobreDeFactura(doc, {
+    ambiente: destino.ambiente,
+    sintetico: destino.sintetico,
+    emitidoEn: ahora(),
+    buyerCuit: cuitDelComprador(),
+  });
+
+  /*
+   * Que el rótulo sea el correcto se comprueba acá, no se confía.
+   *
+   * El mapeador lo deduce del `docType`. Si alguien pasara por acá un
+   * comprobante que no es nota de crédito, saldría rotulado como factura y
+   * sumaría donde tiene que restar: un error de signo en Contabilidad, que es
+   * de los que se encuentran meses después.
+   */
+  if (sobre.tipo !== 'NOTA_CREDITO_PROVEEDOR') {
+    throw new Error(
+      `El comprobante ${creditNoteId} se mapeó como ${sobre.tipo} y no como ` +
+        'NOTA_CREDITO_PROVEEDOR. Publicarlo así le haría sumar a Contabilidad lo que tiene ' +
+        'que restar.',
+    );
+  }
+
+  return encolar(tx, 'CONTABILIDAD', sobre, { documentId: creditNoteId });
+}
