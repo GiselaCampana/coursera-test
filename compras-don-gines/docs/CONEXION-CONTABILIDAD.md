@@ -424,36 +424,28 @@ Compras sale, y lo único que no hay es el de Stock. Probado: que la integració
 de stock no esté lista no puede dejar a una sucursal sin poder cargar una
 compra.
 
-### `VINCULO_REMITO_FACTURA`: no se puede publicar, y no es por falta de ganas
+### `VINCULO_REMITO_FACTURA`: lo que dije acá estaba mal
 
-El evento existe en el contrato pero **no hay de dónde sacarlo**. Buscado a
-fondo en el esquema:
+**Corregido el 09/12/2026.** Esta sección decía que el evento no se podía
+publicar porque «no hay de dónde sacarlo», y que lo había buscado a fondo. Era
+falso: busqué en el esquema de **esta rama** y presenté el resultado como si
+valiera para el proyecto.
 
-- La **única** relación entre dos comprobantes es `NotaDeCreditoDe`, de una nota
-  de crédito a su factura. No hay ninguna de remito a factura.
-- No hay **ninguna** columna que una un renglón con otro renglón. Las dos
-  `documentItemId` que existen son de `PurchaseMovement` y `StockOutbox`, y cada
-  una apunta a su propio renglón.
-- Un remito es, hoy, un `Document` con `docType: 'REMITO'` y nada más. No hay
-  estado de «facturado», ni cantidad pendiente de facturar, ni nada que empareje
-  un renglón entregado con el renglón que después lo factura.
+El emparejamiento **ya está desarrollado** en
+`stock-erp-correcciones-recepcion` (`49e1dba`), en el modelo
+`StockDeliveryLink` —con `invoiceItemId`, `deliveryItemId`, `quantity` y
+`coveredByInvoice` para las entregas parciales— y en el servicio
+`stock-erp-vinculos.ts`.
 
-El evento necesita `remitoDocId`, `facturaDocId`, `remitoItemId`,
-`facturaItemId` y `cantidad`: los cinco salen de un emparejamiento que el
-sistema no hace.
+Así que no hay nada que construir: hay que **unir las dos ramas** y conectar el
+mapeador a ese modelo. El inventario de ramas, las migraciones, el merge medido
+y el plan están en `docs/PLAN-DE-TRABAJO-2026-12-09.md`.
 
-Así que publicarlo no es trabajo de integración: primero hay que **construir el
-emparejamiento** —el modelo del vínculo, la lógica o la pantalla que empareja
-renglones, y el seguimiento de la cantidad pendiente para las entregas
-parciales—. Eso es una función del producto y es bastante más grande que este
-publicador. Inventar los vínculos para que el evento salga sería mandarle a
-Contabilidad correspondencias que nadie estableció.
-
-Lo que sí quedó listo es el lugar: `VINCULO_REMITO_FACTURA` está en los tipos
-del control diario de Stock, así que el día que el emparejamiento exista, sus
-eventos entran al control sin tocar nada más.
+Lo único que sí quedó bien de esta sección: `VINCULO_REMITO_FACTURA` está en los
+tipos del control diario de Stock, así que sus eventos entran al control sin
+tocar nada más.
 
 ## 8. Lo que NO entra todavía
 - **`conceptoGasto`** (FLETE / SEGURO / ACARREO / OTRO). Hoy sólo FLETE se
   distingue; el resto llega como OTRO.
-- **Pagos, remitos, notas de débito, anticipos y saldo.**
+- **Notas de débito, anticipos y saldo.** Los pagos y los remitos: ver el plan.
