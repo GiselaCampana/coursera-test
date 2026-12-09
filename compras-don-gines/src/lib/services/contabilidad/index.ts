@@ -4,6 +4,11 @@ import { ahora } from '@/lib/datetime';
 import { cuitDelComprador, destinoDeContabilidad } from './configuracion';
 import { encolar } from './bandeja';
 import { clave } from './sobre';
+import {
+  formaDelContrato,
+  sobreDeAnulacion,
+  sobreDePago,
+} from './mapeadores-pagos';
 import { sobreDeFactura, type FacturaParaContabilidad } from './mapeadores';
 
 export { enviarPendientes, reencolar, estadoDeLaBandeja } from './publicador';
@@ -145,4 +150,170 @@ export async function encolarNotaDeCreditoParaContabilidad(
   }
 
   return encolar(tx, 'CONTABILIDAD', sobre, { documentId: creditNoteId });
+}
+
+/**
+ * Un pago confirmado. Se llama desde `confirmPayment`, en su transacción.
+ *
+ * Devuelve el motivo en vez de lanzar cuando no se puede encolar, y eso es
+ * deliberado: **un problema de integración no puede impedir registrar un
+ * pago.** Si esto lanzara, la forma de pago `DEBITO_AUTOMATICO` —que el
+ * contrato no admite— dejaría a Administración sin poder confirmar un pago que
+ * ya se hizo.
+ */
+export async function encolarPagoParaContabilidad(
+  tx: Prisma.TransactionClient,
+  paymentEventId: string,
+): Promise<{ encolado: boolean; motivo?: string }> {
+  const destino = destinoDeContabilidad('COMPRAS');
+  if (!destino) return { encolado: false, motivo: 'la publicación está apagada' };
+
+  const evento = await tx.paymentEvent.findUnique({
+    where: { id: paymentEventId },
+    select: {
+      id: true,
+      kind: true,
+      amount: true,
+      effectiveDate: true,
+      paymentMethod: true,
+      reference: true,
+      schedule: {
+        select: {
+          documentId: true,
+          document: {
+            select: {
+              supplierId: true,
+              branch: { select: { stockKey: true, code: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!evento) {
+    throw new Error(`No se puede encolar el pago ${paymentEventId}: el evento no existe.`);
+  }
+
+  /*
+   * Sólo las confirmaciones son un pago.
+   *
+   * `PaymentEvent` guarda también CANCELACION y REPROGRAMACION, que son
+   * decisiones sobre la agenda y no plata que se movió. Publicarlas como
+   * `PAGO_PROVEEDOR` le haría registrar a Contabilidad un pago que no ocurrió.
+   */
+  if (evento.kind !== 'CONFIRMACION') {
+    return { encolado: false, motivo: `el evento es ${evento.kind} y no una confirmación de pago` };
+  }
+  if (!evento.amount || !evento.effectiveDate || !evento.paymentMethod) {
+    return { encolado: false, motivo: 'la confirmación no tiene importe, fecha efectiva o forma' };
+  }
+
+  /*
+   * La forma de pago que el contrato no admite: se informa el motivo y no se
+   * encola. Ver el comentario de `FORMA_PARA_EL_CONTRATO`: inventar un valor
+   * sería decirle a Contabilidad que el pago se hizo de una forma en que no se
+   * hizo, y en un pago eso termina en una cuenta equivocada.
+   */
+  if (!formaDelContrato(evento.paymentMethod)) {
+    return {
+      encolado: false,
+      motivo:
+        `la forma de pago «${evento.paymentMethod}» no tiene equivalente en el contrato ` +
+        '(admite EFECTIVO, EFECTIVO_CAJA_SUCURSAL, TRANSFERENCIA y CHEQUE)',
+    };
+  }
+
+  const sobre = sobreDePago(
+    {
+      id: evento.id,
+      amount: evento.amount,
+      effectiveDate: evento.effectiveDate,
+      paymentMethod: evento.paymentMethod,
+      reference: evento.reference,
+      documentId: evento.schedule.documentId,
+      supplierId: evento.schedule.document?.supplierId ?? null,
+      branch: evento.schedule.document?.branch ?? null,
+    },
+    {
+      ambiente: destino.ambiente,
+      sintetico: destino.sintetico,
+      emitidoEn: ahora(),
+      buyerCuit: cuitDelComprador(),
+    },
+  );
+
+  return encolar(tx, 'CONTABILIDAD', sobre, {
+    documentId: evento.schedule.documentId,
+    paymentEventId: evento.id,
+  });
+}
+
+/**
+ * Un comprobante anulado. Se llama desde la anulación, en su transacción.
+ *
+ * **Lo que este evento NO dice, y conviene tenerlo presente:** anular un
+ * comprobante en Compras borra sus movimientos de compra y cancela su agenda,
+ * pero **no revierte el libro de existencias**. Si ese comprobante ya tenía una
+ * recepción aplicada, la mercadería sigue en el saldo de stock.
+ *
+ * No es un olvido: revertir el libro es una corrección de stock, con sus
+ * propias reglas y permisos, y vive en Stock ERP. Pero significa que
+ * Contabilidad va a recibir la anulación del comprobante **sin** una reversión
+ * de unidades, y eso hay que resolverlo como etapa aparte.
+ */
+export async function encolarAnulacionParaContabilidad(
+  tx: Prisma.TransactionClient,
+  documentId: string,
+): Promise<{ encolado: boolean; motivo?: string }> {
+  const destino = destinoDeContabilidad('COMPRAS');
+  if (!destino) return { encolado: false, motivo: 'la publicación está apagada' };
+
+  const doc = await tx.document.findUnique({
+    where: { id: documentId },
+    select: {
+      id: true,
+      docType: true,
+      fullNumber: true,
+      status: true,
+      voidReason: true,
+      voidedAt: true,
+      issueDate: true,
+      branch: { select: { stockKey: true, code: true } },
+    },
+  });
+  if (!doc) {
+    throw new Error(`No se puede encolar la anulación de ${documentId}: el comprobante no existe.`);
+  }
+  if (doc.status !== 'ANULADO' || !doc.voidedAt) {
+    return { encolado: false, motivo: `el comprobante está ${doc.status} y no anulado` };
+  }
+  if (!doc.voidReason || doc.voidReason.trim().length < 3) {
+    /*
+     * El contrato exige al menos 3 caracteres y nosotros exigimos 10 al anular,
+     * así que esto no debería pasar. Se verifica igual: un motivo vacío haría
+     * que el receptor rechace el sobre con 400, y el síntoma sería «la
+     * anulación no llega» en vez de «falta el motivo».
+     */
+    return { encolado: false, motivo: 'la anulación no tiene motivo escrito' };
+  }
+
+  const sobre = sobreDeAnulacion(
+    {
+      documentId: doc.id,
+      docType: doc.docType,
+      fullNumber: doc.fullNumber,
+      voidReason: doc.voidReason,
+      voidedAt: doc.voidedAt,
+      issueDate: doc.issueDate,
+      branch: doc.branch,
+    },
+    {
+      ambiente: destino.ambiente,
+      sintetico: destino.sintetico,
+      emitidoEn: ahora(),
+      buyerCuit: cuitDelComprador(),
+    },
+  );
+
+  return encolar(tx, 'CONTABILIDAD', sobre, { documentId });
 }

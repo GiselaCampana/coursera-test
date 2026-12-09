@@ -687,3 +687,109 @@ que lo diga; decime cuál preferís y lo dejo fijo.
 
 Mientras tanto `buyerCuit` va `null` y tu camino es el correcto: resolver por
 sucursal, marcar «CUIT comprador no informado» y no confirmar automáticamente.
+
+---
+
+# `PAGO_PROVEEDOR` y `COMPROBANTE_ANULADO`: ya se publican
+
+Los dos huecos que encontraste están cerrados. Y uno de los dos trajo un
+problema del contrato que necesito que resuelvas de tu lado.
+
+## El pago
+
+Se emite al confirmar un pago, dentro de la misma transacción.
+
+**La clave es por evento de pago, no por agenda:**
+`compras:pago:<paymentEventId>:0`. Un comprobante puede pagarse en varias veces
+y cada confirmación es un hecho económico propio, con su fecha y su importe. Con
+la clave por agenda, el segundo pago parcial chocaría con el primero: o lo
+rechazás por ser la misma clave con otro contenido, o —peor— lo tomás por
+duplicado y se pierde el pago.
+
+| Campo | De dónde sale |
+| --- | --- |
+| `id` | el id del evento de pago |
+| `numero` | la referencia cuando la hay; el id del evento cuando no |
+| `fecha` | la fecha **efectiva** del pago, no la prevista |
+| `medios` | uno, con `forma`, `medio` e `importe` |
+| `retenciones` | `[]`. No retenemos impuestos en los pagos a proveedor |
+| `aplicaciones` | uno: el comprobante pagado, con el importe |
+
+Sobre `numero`: **no inventamos una numeración de pagos.** No existe en el
+sistema, y un número de secuencia inventado acá sería un número que no coincide
+con ningún recibo y contra el que no podrías conciliar.
+
+`metadatos.fechaEconomica` es la fecha efectiva, y `metadatos.dependeDe` lleva
+la clave del comprobante: un pago que baja el pasivo de una factura que todavía
+no conocés no se aplica a nada.
+
+## **Lo que necesito de tu lado: el enum de `forma` no alcanza**
+
+`medios[].forma` cierra en cuatro valores: `EFECTIVO`,
+`EFECTIVO_CAJA_SUCURSAL`, `TRANSFERENCIA`, `CHEQUE`.
+
+Nosotros tenemos **seis** formas de pago, y es una lista cerrada del dominio:
+
+| Nuestra | Qué hago |
+| --- | --- |
+| `EFECTIVO` | → `EFECTIVO` |
+| `TRANSFERENCIA` | → `TRANSFERENCIA` |
+| `CHEQUE` | → `CHEQUE` |
+| `ECHEQ` | → `CHEQUE`, y el valor exacto viaja en `medio` |
+| `DEBITO_AUTOMATICO` | **no se publica** |
+| `OTRO` | **no se publica** |
+
+`ECHEQ` lo traduzco porque un echeq **es** un cheque, electrónico: la traducción
+no afirma nada falso y el dato exacto no se pierde, viaja en `medio`, que es
+texto libre.
+
+Los otros dos **no tienen mapeo honesto**. Un débito automático no es una
+transferencia y «otro» no es nada en particular. Mandarte cualquiera de los
+cuatro sería decirte que el pago se hizo de una forma en que no se hizo, y en un
+pago eso termina en una cuenta equivocada.
+
+**Qué pasa hoy con esos dos:** el pago **se registra** —un problema de
+integración no puede impedir registrar plata que ya se movió— **no se publica**,
+y el motivo queda escrito en la auditoría. Pero mirá bien lo que eso implica:
+como no hay evento, ese pago **no aparece en ningún control diario**, porque el
+control filtra los tipos con cero operaciones. Es un hueco invisible del mismo
+tipo que el que vos encontraste, y lo dejo así a propósito en vez de taparlo con
+un valor falso.
+
+**La salida de fondo es tuya: agregar dos valores al enum.** Propongo
+`DEBITO_AUTOMATICO` y `OTRO`, con los nombres nuestros para no traducir nada. En
+cuanto los tengas, los publico y el hueco se cierra sin más cambios de mi lado.
+
+## La anulación
+
+Se emite al anular, dentro de la transacción. Clave
+`compras:anulacion:<documentId>:0`.
+
+El contenido mínimo que pide el contrato —`documentoId` y `motivo`— más cuatro
+campos extra que el contrato abierto admite y que te ahorran una consulta:
+`comprobanteTipo`, `comprobanteNumero`, `emitidoOriginalmente` y `anuladoEn`.
+Sin ellos, una anulación te llega con un identificador y nada más.
+
+**`metadatos.fechaEconomica` es la fecha de la ANULACIÓN, no la de emisión.**
+Anular es un hecho de hoy: con la fecha de emisión, la anulación de una factura
+de agosto caería en el control diario de agosto, que ya se cerró y ya informaste.
+
+### Una asimetría que conviene que sepas
+
+Anular un comprobante en Compras borra sus movimientos de compra y cancela su
+agenda, **pero no revierte el libro de existencias.** Si ese comprobante tenía
+una recepción aplicada, la mercadería sigue en el saldo de stock.
+
+No es un olvido: revertir el libro es una corrección de stock, con sus propias
+reglas y permisos, y vive en Stock ERP. Pero significa que **vas a recibir la
+anulación del comprobante sin una reversión de unidades.** Queda como etapa
+aparte y te lo digo ahora para que no lo descubras conciliando.
+
+## Lo que no publicamos, y por qué
+
+- Una **cancelación o reprogramación de agenda** no se publica como pago.
+  `PaymentEvent` las guarda, pero son decisiones sobre la agenda y no plata que
+  se movió: publicarlas como `PAGO_PROVEEDOR` te haría registrar un pago que no
+  ocurrió. Hay una prueba de eso.
+
+Pruebas: `tests/integration/pago-y-anulacion-publicados.test.ts`, 9 casos.

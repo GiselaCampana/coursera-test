@@ -37,7 +37,11 @@ import { normalizeUpload } from '@/lib/images';
 import { env } from '@/lib/env';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { findSupplierByReading, getSupplierConditions } from '@/lib/services/suppliers';
-import { encolarFacturaParaContabilidad, enviarPendientes } from '@/lib/services/contabilidad';
+import {
+  encolarAnulacionParaContabilidad,
+  encolarFacturaParaContabilidad,
+  enviarPendientes,
+} from '@/lib/services/contabilidad';
 import { enviaAlConfirmar, sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
@@ -1825,6 +1829,24 @@ export async function voidDocument(user: AuthUser, documentId: string, reason: s
         dedupeKey: documentId,
       },
     });
+
+    /*
+     * Y el evento para Contabilidad, en esta misma transacción.
+     *
+     * Después del update y no antes: el sobre lee el comprobante ya anulado
+     * —necesita `voidedAt` y `voidReason`— y verifica que el estado sea ANULADO
+     * antes de armarse.
+     *
+     * Lo que este evento NO dice: anular acá borra los movimientos de compra y
+     * cancela la agenda, pero NO revierte el libro de existencias. Si el
+     * comprobante tenía una recepción aplicada, la mercadería sigue en el saldo
+     * de stock. Revertirla es una corrección de stock, con sus propias reglas y
+     * permisos, y vive en Stock ERP: queda como etapa aparte y está escrito en
+     * `encolarAnulacionParaContabilidad`.
+     */
+    if (sePublicaAContabilidad()) {
+      await encolarAnulacionParaContabilidad(tx, documentId);
+    }
   });
 
   await recordAudit({

@@ -19,6 +19,10 @@ import { Decimal } from '@/lib/money';
 const ZERO_PAGOS = new Decimal(0);
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { creditoAplicadoA } from '@/lib/services/notas-credito';
+import {
+  encolarPagoParaContabilidad,
+  sePublicaAContabilidad,
+} from '@/lib/services/contabilidad';
 
 /**
  * Lo que de verdad hay que pagar de cada comprobante agendado.
@@ -171,8 +175,9 @@ export async function confirmPayment(user: AuthUser, input: ConfirmPaymentInput)
     paidAmount: newPaid,
   });
 
+  let motivoSinPublicar: string | null = null;
   const updated = await prisma.$transaction(async (tx) => {
-    await tx.paymentEvent.create({
+    const evento = await tx.paymentEvent.create({
       data: {
         scheduleId: schedule.id,
         kind: 'CONFIRMACION',
@@ -184,6 +189,25 @@ export async function confirmPayment(user: AuthUser, input: ConfirmPaymentInput)
         userId: user.id,
       },
     });
+
+    /*
+     * Y el evento para Contabilidad, en esta misma transacción.
+     *
+     * El pago y su evento son el mismo hecho: si el proceso se cayera entre
+     * registrar uno y encolar el otro, Contabilidad nunca se enteraría de un
+     * pago que ya se hizo. Encolarlo es escribir una fila; el envío ocurre
+     * aparte, así que esta transacción no espera a nadie.
+     *
+     * Si no se puede encolar —la publicación está apagada, o la forma de pago
+     * no tiene equivalente en el contrato— se guarda el motivo y el pago se
+     * registra igual. Un problema de integración no puede impedir registrar
+     * plata que ya se movió.
+     */
+    if (sePublicaAContabilidad()) {
+      const r = await encolarPagoParaContabilidad(tx, evento.id);
+      if (!r.encolado) motivoSinPublicar = r.motivo ?? 'no se encoló';
+    }
+
     return tx.paymentSchedule.update({
       where: { id: schedule.id },
       data: { paidAmount: newPaid.toString(), status },
@@ -203,6 +227,13 @@ export async function confirmPayment(user: AuthUser, input: ConfirmPaymentInput)
       fechaEfectiva: effectiveDate.toISOString().slice(0, 10),
       // Puede no haber habido fecha prevista: se pagó sin programar.
       fechaPrevista: schedule.dueDate ? schedule.dueDate.toISOString().slice(0, 10) : null,
+      /*
+       * Por qué este pago no se le informó a Contabilidad, cuando no se le
+       * informó. Queda en la auditoría y no sólo en un log: si no se publica,
+       * el pago no aparece en ningún control diario, así que sin esta
+       * constancia el hueco sería invisible.
+       */
+      contabilidadSinPublicar: motivoSinPublicar,
       formaDePago: input.paymentMethod.trim(),
       referencia: input.reference?.trim() || null,
     },
