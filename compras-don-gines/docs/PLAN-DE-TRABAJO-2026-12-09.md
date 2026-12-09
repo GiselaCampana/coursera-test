@@ -261,6 +261,47 @@ desde el iPhone» no se puede ejecutar, ni por mí ni por nadie.
 
 ---
 
+### Un hueco que encontró Contabilidad, y es serio
+
+La sesión de Contabilidad revisó `ddb4b1f` y preguntó por tres eventos que el
+control diario cuenta y que no encontró publicados. Verificado: tiene razón.
+`PAGO_PROVEEDOR`, `COMPROBANTE_ANULADO` y `VINCULO_REMITO_FACTURA` aparecen
+**sólo** en las listas de tipos del control. Ningún código los emite:
+`payments.ts` y `admin.ts` no encolan nada.
+
+Y el efecto es peor que lo que ellos supusieron. Creían que el control iba a
+marcarlos como faltantes; no lo va a hacer, porque filtra los tipos con cero
+operaciones. **Un pago hecho hoy en Compras no genera evento y tampoco aparece
+en ningún control.** No se ve un faltante: no se ve nada.
+
+| Evento | Qué falta |
+| --- | --- |
+| `PAGO_PROVEEDOR` | el publicador. Los datos están (`PaymentSchedule`, `PaymentEvent`). Trabajo chico. |
+| `COMPROBANTE_ANULADO` | el publicador. Los datos están (`voidedBy`, `voidedAt`). Trabajo chico. |
+| `VINCULO_REMITO_FACTURA` | el merge: `StockDeliveryLink` está en `49e1dba`. |
+
+Los tres están en las listas porque es donde van a entrar, no porque estén. El
+orden en que se escriben es decisión tuya; los dos primeros no dependen del
+merge y se pueden hacer antes.
+
+### Lo que sí les contesté y ya está en el código
+
+Preguntaron si la nota de crédito y la devolución se referencian entre sí. Les
+faltaba un sentido y lo agregué: `contenido.devolucionClave` en la nota apunta a
+la devolución, y la devolución ya apuntaba a la nota por `dependeDe`. Va siempre
+en una nota —con la clave o con nulo— porque un campo que a veces está obliga
+del otro lado a distinguir «no vino» de «vino vacío», y esa ambigüedad es la que
+termina en un asiento duplicado.
+
+Y les avisé algo contraintuitivo que podía hacerles duplicar: **el motivo de la
+nota no sirve para decidir si volvió mercadería.** Nuestra regla permite marcar
+renglones devueltos con `DEVOLUCION_MERCADERIA` y también con `OTRO`, así que
+guiarse por el motivo deja afuera las devoluciones cargadas como `OTRO`. El dato
+autoritativo son los renglones, y la regla corta es: si `devolucionClave` es
+nulo, la nota es puramente financiera.
+
+Las cuatro respuestas completas están al final de `docs/PEDIDO-A-CONTABILIDAD.md`.
+
 ## 6. Lo que está en producción hoy
 
 `compras-don-gines` corre `2ea95d0`, con CI verde confirmado. Tiene: carga y

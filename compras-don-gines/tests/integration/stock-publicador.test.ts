@@ -729,4 +729,87 @@ describe('la devolución al proveedor', () => {
     const filas = await prisma.integrationOutbox.findMany({ where: { documentId: notaId } });
     expect(filas.map((f) => f.tipo)).toEqual(['NOTA_CREDITO_PROVEEDOR']);
   });
+
+  it('la NC y la devolución se referencian en los dos sentidos', async () => {
+    /*
+     * Lo pidió Contabilidad. Su criterio: la devolución da las UNIDADES y la
+     * nota da el IMPORTE, nunca los dos. Para conciliarlas sin contabilizar dos
+     * veces necesita poder ir de una a la otra.
+     *
+     * La devolución ya apuntaba a la nota por `dependeDe`. Lo que faltaba era
+     * el otro sentido, y es lo que esta prueba fija.
+     */
+    const facturaId = await facturaConfirmada('00400007');
+    const notaId = await notaDeCredito({
+      numero: '00409007',
+      relacionadaA: facturaId,
+      devuelve: true,
+    });
+
+    const nota = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { documentId: notaId, tipo: 'NOTA_CREDITO_PROVEEDOR' },
+    });
+    const devolucion = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { documentId: notaId, tipo: 'DEVOLUCION_PROVEEDOR' },
+    });
+
+    // Nota -> devolución.
+    const cNota = (nota.sobre as unknown as { contenido: { devolucionClave: string | null } })
+      .contenido;
+    expect(cNota.devolucionClave).toBe(devolucion.eventKey);
+
+    // Devolución -> nota.
+    const mDev = (devolucion.sobre as unknown as { metadatos: { dependeDe?: string[] } }).metadatos;
+    expect(mDev.dependeDe).toContain(nota.eventKey);
+
+    // Y los dos siguen validando contra el contrato.
+    expect(problemasDelSobre(nota.sobre)).toEqual([]);
+    expect(problemasDelSobre(devolucion.sobre)).toEqual([]);
+  });
+
+  it('una NC financiera lleva devolucionClave NULA, no ausente', async () => {
+    /*
+     * Nulo es el dato: dice «esta nota no mueve stock». Si el campo faltara, del
+     * otro lado habría que distinguir «no vino el campo» de «vino vacío», y esa
+     * ambigüedad es la que hace que alguien termine contabilizando dos veces.
+     */
+    const notaId = await notaDeCredito({ numero: '00409008', devuelve: false });
+    const nota = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { documentId: notaId, tipo: 'NOTA_CREDITO_PROVEEDOR' },
+    });
+    const c = (nota.sobre as unknown as { contenido: Record<string, unknown> }).contenido;
+
+    expect(Object.keys(c)).toContain('devolucionClave');
+    expect(c.devolucionClave).toBeNull();
+  });
+
+  it('una devolución marcada con motivo OTRO también se referencia', async () => {
+    /*
+     * El motivo NO es el dato autoritativo. `admiteDevolucion` permite marcar
+     * renglones devueltos con DEVOLUCION_MERCADERIA y también con OTRO, así que
+     * decidir por el motivo dejaría afuera las devoluciones cargadas como OTRO.
+     * Se decide por los renglones.
+     */
+    const notaId = await notaDeCredito({
+      numero: '00409009',
+      motivo: 'OTRO',
+      devuelve: true,
+    });
+
+    const nota = await prisma.integrationOutbox.findFirstOrThrow({
+      where: { documentId: notaId, tipo: 'NOTA_CREDITO_PROVEEDOR' },
+    });
+    const c = (nota.sobre as unknown as {
+      contenido: { devolucionClave: string | null; creditReason: string | null };
+    }).contenido;
+
+    expect(c.creditReason).toBe('OTRO');
+    expect(c.devolucionClave).toBe(`stock:devolucion:${notaId}:0`);
+    // Y la devolución existe de verdad, no sólo la referencia.
+    expect(
+      await prisma.integrationOutbox.count({
+        where: { documentId: notaId, tipo: 'DEVOLUCION_PROVEEDOR' },
+      }),
+    ).toBe(1);
+  });
 });

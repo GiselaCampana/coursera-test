@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { ahora } from '@/lib/datetime';
 import { cuitDelComprador, destinoDeContabilidad } from './configuracion';
 import { encolar } from './bandeja';
+import { clave } from './sobre';
 import { sobreDeFactura, type FacturaParaContabilidad } from './mapeadores';
 
 export { enviarPendientes, reencolar, estadoDeLaBandeja } from './publicador';
@@ -88,11 +89,26 @@ export async function encolarNotaDeCreditoParaContabilidad(
     );
   }
 
+  /*
+   * La clave de la devolución, cuando esta nota mueve mercadería.
+   *
+   * Se decide por los RENGLONES y no por el motivo. El motivo no alcanza:
+   * `admiteDevolucion` permite marcar renglones devueltos con motivo
+   * DEVOLUCION_MERCADERIA y también con OTRO, así que mirar el motivo dejaría
+   * afuera las devoluciones cargadas como OTRO. Los renglones son el dato
+   * autoritativo, acá y del otro lado.
+   */
+  const vuelveMercaderia = doc.items.some((i) => i.stockReturn);
+  const devolucionClave = vuelveMercaderia
+    ? clave('stock', 'devolucion', creditNoteId, 0)
+    : null;
+
   const sobre = sobreDeFactura(doc, {
     ambiente: destino.ambiente,
     sintetico: destino.sintetico,
     emitidoEn: ahora(),
     buyerCuit: cuitDelComprador(),
+    devolucionClave,
   });
 
   /*

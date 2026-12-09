@@ -100,7 +100,25 @@ const textoObligatorio = (d: Prisma.Decimal): string => d.toString();
  */
 export function sobreDeFactura(
   doc: FacturaParaContabilidad,
-  opciones: { ambiente: string; sintetico: boolean; emitidoEn: Date; buyerCuit: string | null },
+  opciones: {
+    ambiente: string;
+    sintetico: boolean;
+    emitidoEn: Date;
+    buyerCuit: string | null;
+    /**
+     * La clave del evento de devolución que acompaña a esta nota de crédito.
+     *
+     * Sólo para notas de crédito, y sólo cuando volvió mercadería. Lo pidió
+     * Contabilidad: su criterio es que la devolución da las unidades y la nota
+     * da el importe, **nunca los dos**, y para conciliarlas necesita poder ir
+     * de una a la otra. La devolución ya apuntaba a la nota por `dependeDe`;
+     * esto cierra el otro sentido.
+     *
+     * Nulo en una nota puramente financiera, que es el caso más común, y ése es
+     * justamente el dato: nulo quiere decir «esta nota no mueve stock».
+     */
+    devolucionClave?: string | null;
+  },
 ): Sobre {
   if (!doc.issueDate) {
     throw new Error(
@@ -188,6 +206,17 @@ export function sobreDeFactura(
       status: doc.status,
       total: texto(doc.total),
       buyerCuit: opciones.buyerCuit,
+      /*
+       * La devolución que acompaña a esta nota, cuando hay una.
+       *
+       * Campo extra, que el contrato abierto admite. Va siempre en una nota de
+       * crédito —con la clave o con nulo— y nunca en una factura: en una
+       * factura el campo no significa nada, y un campo que a veces está y a
+       * veces no obliga del otro lado a distinguir «no vino» de «vino vacío».
+       */
+      ...(doc.docType === 'NOTA_CREDITO'
+        ? { devolucionClave: opciones.devolucionClave ?? null }
+        : {}),
       items: doc.items.map((i) => ({
         id: i.id,
         lineNumber: i.lineNumber,

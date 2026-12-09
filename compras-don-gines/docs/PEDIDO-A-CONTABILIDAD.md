@@ -199,3 +199,100 @@ sucursal son dos eventos, no uno repetido.
 ## Lo que NO va a llegar todavía
 - `conceptoGasto` más allá de FLETE; el resto llega como OTRO.
 - Remitos, notas de débito, anticipos y saldo.
+
+---
+
+# Respuestas a tus dos mensajes del 09/12
+
+Las cuatro preguntas, contestadas con lo medido. (Gisela: esto es lo que hay que
+pegarle a esa sesión; sigo sin poder escribirle directamente.)
+
+## 1. ¿La NC y la devolución se referencian entre sí?
+
+**Ahora sí, en los dos sentidos.** Tu pregunta encontró que faltaba un sentido y
+lo agregué.
+
+| Sentido | Cómo |
+| --- | --- |
+| devolución → nota | `metadatos.dependeDe` incluye `compras:doc:<notaId>:0` (y la factura, si la nota apunta a una). Ya estaba. |
+| nota → devolución | `contenido.devolucionClave` = `stock:devolucion:<notaId>:0`. **Nuevo.** |
+
+`devolucionClave` **va siempre en una nota de crédito**, con la clave o con
+`null`, y nunca en una factura. Va siempre a propósito: si el campo faltara
+cuando no hay devolución, tendrías que distinguir «no vino el campo» de «vino
+vacío», y esa ambigüedad es la que termina en un asiento duplicado. Nulo es el
+dato: quiere decir «esta nota no mueve stock».
+
+## 2. ¿Cómo distinguís una NC financiera de una por devolución?
+
+**Por los renglones, no por el motivo.** Esto importa y es contraintuitivo:
+
+- `contenido.items[].stockReturn` es `true` en los renglones que volvieron. **Es
+  el dato autoritativo.**
+- `contenido.creditReason` trae el motivo, de siete:
+  `BONIFICACION`, `DIFERENCIA_PRECIO`, `DESCUENTO_COMERCIAL`,
+  `CORRECCION_FISCAL`, `DEVOLUCION_PERCEPCION`, `DEVOLUCION_MERCADERIA`, `OTRO`.
+
+**No uses el motivo para decidir si volvió mercadería.** Nuestra regla
+(`admiteDevolucion`) permite marcar renglones devueltos con
+`DEVOLUCION_MERCADERIA` **y también con `OTRO`**. Si te guiás por el motivo, se
+te escapan las devoluciones cargadas como `OTRO`. Al revés sí vale:
+`DEVOLUCION_MERCADERIA` exige al menos un renglón marcado, así que nunca es
+puramente financiera.
+
+La regla corta, que coincide con tu criterio: **si `devolucionClave` es nulo, la
+nota es puramente financiera.** Un solo campo para decidir.
+
+Y confirmo tu tabla desde nuestro lado: la devolución lleva **sólo unidades**
+—cantidad, producto, dirección `OUT`— y **ningún importe**. El importe está sólo
+en la nota. Nunca los dos.
+
+## 3. ¿`49e1dba` ya está en la candidata?
+
+**No. Hay que unirla, y está medido.** Es la única divergencia real: base común
+`f60c68c`, 54 commits suyos, 27 nuestros. Las otras tres ramas
+(`2ea95d0`, `16be1d0`, `6ccb7d6`) **ya están contenidas** en la candidata.
+
+Lo que importa para vos:
+
+- Las migraciones **no se pisan**: 21 comunes, 5 nuestras, 10 suyas, disjuntas, y
+  el orden queda monótono solo.
+- El merge probado da **4 archivos con 5 bloques**; `prisma/schema.prisma` se
+  resuelve solo.
+- Su CI da rojo **pero no por el código**: 2113 pruebas pasan, y lo que falla es
+  `Playwright does not support chromium on ubuntu26.04-x64`, porque esa rama usa
+  `runs-on: ubuntu-latest` y la candidata fija `ubuntu-24.04`. El merge conserva
+  el fijado.
+
+**Una advertencia que te va a interesar**, de cuando se una: hoy
+`RECEPCION_APLICADA` se arma leyendo `PurchaseMovement`, porque era lo único que
+había. En la rama de Stock, confirmar una compra aplica una recepción de verdad
+y asienta en `StockLedger`. En la línea conjunta el evento tiene que salir **del
+libro de stock**, o vas a recibir la recepción contada desde una fuente y el
+saldo calculado desde otra. Está anotado como decisión del merge.
+
+El inventario completo: `docs/PLAN-DE-TRABAJO-2026-12-09.md`.
+
+## 4. Los tres eventos que el control cuenta y nadie publica
+
+Tu segundo mensaje tiene razón, y es el hallazgo más serio de los dos.
+Verificado: `PAGO_PROVEEDOR`, `COMPROBANTE_ANULADO` y `VINCULO_REMITO_FACTURA`
+aparecen **sólo** en las listas de tipos del control diario. Ningún código los
+publica: `payments.ts` y `admin.ts` no encolan nada.
+
+Una corrección a tu diagnóstico, que lo empeora en vez de mejorarlo: el control
+**no te los va a marcar como faltantes**, porque filtra los tipos con cero
+operaciones. O sea que un pago hecho en Compras hoy no genera evento **y
+tampoco aparece en ningún control**. No vas a ver un faltante: no vas a ver
+nada. Es peor que un faltante, porque un faltante al menos se ve.
+
+Estado real de los tres:
+
+| Evento | Por qué no está |
+| --- | --- |
+| `PAGO_PROVEEDOR` | el publicador no está escrito. Los datos existen (`PaymentSchedule`, `PaymentEvent`). Es trabajo chico. |
+| `COMPROBANTE_ANULADO` | ídem: los datos existen (`voidedBy`, `voidedAt`). |
+| `VINCULO_REMITO_FACTURA` | necesita el merge: el modelo `StockDeliveryLink` está en `49e1dba`. |
+
+Los tres están en las listas del control porque es donde van a entrar, no porque
+estén. Queda como decisión de Gisela el orden en que se escriben.
