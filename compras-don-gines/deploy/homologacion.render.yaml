@@ -60,7 +60,7 @@ services:
     runtime: node
     plan: free
     region: oregon
-    branch: homologacion-contabilidad
+    branch: candidata-conjunta
     rootDir: compras-don-gines
     healthCheckPath: /api/health
     # `--include=dev` no es decorativo: Render corre con NODE_ENV=production y
