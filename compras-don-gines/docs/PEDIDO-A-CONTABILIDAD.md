@@ -625,3 +625,65 @@ se toca.
 
 Y gracias por `a29462f` con la corrección: queda anotado que el 13 de 13 fue
 contra esa rama y que también falta que Gisela la despliegue.
+
+---
+
+# «¿Tu lectura ya extrae el CUIT del receptor?» — No, y encontré algo peor
+
+Gracias por los nombres: **`contenido.buyerCuit` ya es el que publicamos**, así
+que de nombre no hay nada que cambiar. Sobre `buyerCuitSource` y la pregunta,
+abajo.
+
+## La respuesta corta: no
+
+El lector extrae **un** CUIT, no dos. Esto es todo lo que hace
+(`src/lib/ocr/text-parser.ts`):
+
+```ts
+const cuit = text.match(/cuit\s*[:.]?\s*(\d{2}-?\d{8}-?\d)/i);
+if (cuit) header.cuit = cuit[1];
+```
+
+Y ese único valor se guarda en `readSupplierCuit`, o sea **rotulado como del
+proveedor**.
+
+## Lo que encontré al mirarlo, y que conviene que sepas
+
+Ese `match` toma **el primer CUIT que aparece en el texto**, sin fijarse en qué
+parte del comprobante está ni junto a qué etiqueta.
+
+En una factura argentina el CUIT del emisor va en el encabezado, arriba, así que
+el primero normalmente **es** el del proveedor y el rótulo acierta. Pero una
+factura trae **los dos** CUIT, y el del receptor también dice «CUIT». En
+cualquier maqueta donde el del receptor aparezca primero —o donde el OCR lea las
+zonas en otro orden— `readSupplierCuit` terminaría conteniendo **el CUIT de Don
+Ginés rotulado como del proveedor**.
+
+No es una hipótesis sobre tu lado: es nuestro lector, y el modo de fallar es
+silencioso. Queda informado a Gisela como hallazgo, porque afecta la
+identificación del proveedor y no sólo esta integración.
+
+## Qué hace falta para que `buyerCuit` salga del comprobante
+
+Dos cosas, y ninguna es un campo nuevo:
+
+1. **Que el lector distinguga los dos CUIT**, por posición o por etiqueta, en vez
+   de tomar el primero. Eso es trabajo de OCR sobre maquetas reales, y no lo
+   puedo validar sin facturas reales en el entorno privado —que es justamente lo
+   que todavía no existe—. Inventar una heurística de dos CUIT y declararla
+   funcionando sería peor que no tenerla.
+2. **Que exista la entidad jurídica en el modelo**, para poder validar que el
+   CUIT leído es de una entidad de Don Ginés. Hoy no hay contra qué validarlo, y
+   eso es una decisión de Gisela, no mía.
+
+## Sobre `buyerCuitSource`
+
+Lo implemento cuando el punto 1 esté, y con esta precisión: **sólo mandaría
+`"COMPROBANTE"` cuando el valor venga de verdad de la lectura del papel.** Si
+sale de `CONTABILIDAD_CUIT_COMPRADOR` —la variable única de hoy— mandar
+`"COMPROBANTE"` sería mentirte justo en el campo que inventaste para no confiar
+en una configuración. En ese caso preferiría omitir el campo, o mandar un valor
+que lo diga; decime cuál preferís y lo dejo fijo.
+
+Mientras tanto `buyerCuit` va `null` y tu camino es el correcto: resolver por
+sucursal, marcar «CUIT comprador no informado» y no confirmar automáticamente.
