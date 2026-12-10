@@ -496,37 +496,38 @@ export function PasoRevision({
     setArticulos((prev) => prev.filter((a) => a.clave !== clave));
   };
 
-  const agregarArticulo = () => {
-    const renglon = articulos.reduce((max, a) => Math.max(max, a.renglon), 0) + 1;
-    setArticulos((prev) => [
-      ...prev,
-      {
-        clave: `nuevo-${renglon}-${Date.now()}`,
-        renglon,
-        codigo: null,
-        descripcion: '',
-        cantidad: '',
-        bruto: '',
-        brutoImpreso: false,
-        unidad: 'KG',
-        piezas: '',
-        precioUnitario: '',
-        descuentoPct: comprobante.articulos[0]?.descuentoPct ?? '0',
-        ivaTasa: comprobante.condiciones.ivaTasa ?? '0.21',
-        productoId: '',
-        asociacionOriginal: 'MANUAL',
-        recordar: true,
-        devolucion: false,
-        /*
-         * Un renglón que alguien acaba de agregar arranca SIN CLASIFICAR, y
-         * eso bloquea aplicar hasta que se decida. Arrancarlo en mercadería
-         * sería elegir por la persona en el único momento en que no hay
-         * ninguna evidencia: el renglón lo escribió ella y el papel no dijo
-         * nada al respecto.
-         */
-        clasificacion: 'PENDIENTE',
-      },
-    ]);
+  const cargaManual = comprobante.estado === 'BORRADOR' && comprobante.paginas.length === 0;
+  const articulosDelProveedor = cargaManual && proveedorId
+    ? productosDisponibles.filter((producto) => producto.proveedorIds?.includes(proveedorId))
+    : [];
+
+  const agregarArticulo = (producto?: OpcionProducto) => {
+    setArticulos((prev) => {
+      const renglon = prev.reduce((max, a) => Math.max(max, a.renglon), 0) + 1;
+      return [
+        ...prev,
+        {
+          clave: `nuevo-${renglon}-${Date.now()}`,
+          renglon,
+          codigo: null,
+          descripcion: producto?.nombre ?? '',
+          cantidad: '',
+          bruto: '',
+          brutoImpreso: false,
+          unidad: producto?.unidadCompra ?? 'KG',
+          piezas: '',
+          precioUnitario: '',
+          descuentoPct: comprobante.articulos[0]?.descuentoPct ?? '0',
+          ivaTasa: comprobante.condiciones.ivaTasa ?? '0.21',
+          productoId: producto?.id ?? '',
+          asociacionOriginal: 'MANUAL',
+          recordar: true,
+          devolucion: false,
+          // Sólo los artículos elegidos del catálogo arrancan como mercadería.
+          clasificacion: producto ? 'MERCADERIA' : 'PENDIENTE',
+        },
+      ];
+    });
   };
 
   const guardar = async () => {
@@ -859,7 +860,7 @@ export function PasoRevision({
   // --- Paso 2: revisar los datos -----------------------------------------
   return (
     <>
-      <h1>Revisar los datos</h1>
+      <h1>{cargaManual ? 'Carga manual' : 'Revisar los datos'}</h1>
       <Pasos actual={2} />
 
       {error ? (
@@ -876,7 +877,7 @@ export function PasoRevision({
         transcribiendo desde la foto. Un banner que diga «revisá» cuando en
         realidad hay que escribir todo invita a apretar guardar sin mirar.
       */}
-      {articulos.length === 0 || comprobante.control === 'PENDIENTE' ? (
+      {!cargaManual && (articulos.length === 0 || comprobante.control === 'PENDIENTE') ? (
         <div className="card" data-prueba="carga-manual">
           <p className="mensaje mensaje-aviso mb0" role="status">
             <strong>
@@ -923,14 +924,16 @@ export function PasoRevision({
             <h2>Qué no cierra</h2>
           </div>
           <ListaControles checks={informe.checks.filter((c) => c.severity !== 'OK')} />
-          <div className="acciones">
-            <button type="button" className="boton" onClick={onReleer}>
-              Volver a leer esta imagen
-            </button>
-            <button type="button" className="boton boton-secundario" onClick={onVolver}>
-              Reemplazar la imagen
-            </button>
-          </div>
+          {!cargaManual ? (
+            <div className="acciones">
+              <button type="button" className="boton" onClick={onReleer}>
+                Volver a leer esta imagen
+              </button>
+              <button type="button" className="boton boton-secundario" onClick={onVolver}>
+                Reemplazar la imagen
+              </button>
+            </div>
+          ) : null}
           <p className="ayuda mb0">
             &quot;Volver a leer&quot; arranca de cero desde la foto guardada y descarta la lectura
             anterior por completo.
@@ -1194,6 +1197,36 @@ export function PasoRevision({
             {articulos.length === 1 ? '1 renglón' : `${articulos.length} renglones`}
           </span>
         </div>
+
+        {cargaManual ? (
+          <div className="campo">
+            <label htmlFor="articulo-del-proveedor">Agregar artículo del proveedor</label>
+            <select
+              id="articulo-del-proveedor"
+              value=""
+              disabled={articulosDelProveedor.length === 0}
+              onChange={(e) => {
+                const producto = articulosDelProveedor.find((p) => p.id === e.target.value);
+                if (producto) agregarArticulo(producto);
+              }}
+            >
+              <option value="">
+                {proveedorId ? 'Elegí un artículo…' : 'Elegí primero el proveedor'}
+              </option>
+              {articulosDelProveedor.map((producto) => (
+                <option key={producto.id} value={producto.id}>
+                  {producto.codigo} · {producto.nombre}
+                </option>
+              ))}
+            </select>
+            {proveedorId && articulosDelProveedor.length === 0 ? (
+              <p className="ayuda">
+                Este proveedor todavía no tiene artículos asociados. Usá «Agregar un renglón»
+                para buscar en el catálogo.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
 
         <ul className="lista">
           {articulos.map((articulo, indice) => {
@@ -1644,7 +1677,7 @@ export function PasoRevision({
           <button
             type="button"
             className="boton boton-secundario"
-            onClick={agregarArticulo}
+            onClick={() => agregarArticulo()}
             data-prueba="agregar-renglon"
           >
             Agregar un renglón
@@ -1834,7 +1867,7 @@ export function PasoRevision({
       <div className="barra-accion">
         <div className="acciones" style={{ marginTop: 0 }}>
           <button type="button" className="boton boton-secundario" onClick={onVolver}>
-            Volver a las imágenes
+            {cargaManual ? 'Volver a elegir cómo cargar' : 'Volver a las imágenes'}
           </button>
           {/*
             Una nota de crédito no tiene fecha prevista de pago, así que no se

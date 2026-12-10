@@ -15,6 +15,8 @@ export interface OpcionProducto extends Opcion {
    * tiene delante mientras revisa la factura.
    */
   codigosDeProveedor?: string[];
+  unidadCompra?: 'KG' | 'UNIT';
+  proveedorIds?: string[];
   codigo: string;
 }
 

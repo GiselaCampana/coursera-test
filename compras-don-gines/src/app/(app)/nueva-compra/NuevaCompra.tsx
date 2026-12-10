@@ -67,6 +67,7 @@ export function NuevaCompra({
   comprobanteId = null,
 }: Props) {
   const router = useRouter();
+  const borradorManual = useRef<{ id: string; sucursalId: string } | null>(null);
   const [paso, setPaso] = useState<Paso>(1);
   const [sucursalId, setSucursalId] = useState(sucursalPorDefecto);
   const [archivos, setArchivos] = useState<ArchivoPreparado[]>([]);
@@ -320,6 +321,43 @@ export function NuevaCompra({
     }
   };
 
+  const cargarManual = async () => {
+    if (!sucursalId) {
+      setError('Elegí la sucursal en la que estás cargando el comprobante.');
+      return;
+    }
+
+    setTrabajando(true);
+    setError(null);
+    setProgreso(null);
+    try {
+      if (borradorManual.current?.sucursalId !== sucursalId) {
+        const alta = await pedir('/api/comprobantes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ branchId: sucursalId }),
+          alEsperar: setDespertando,
+        });
+        const datos = await alta.json();
+        if (!alta.ok) throw new AppError(datos.error ?? 'No pudimos abrir el comprobante.');
+        borradorManual.current = { id: datos.id, sucursalId };
+      }
+
+      const detalle = await consultar(`/api/comprobantes/${borradorManual.current.id}`, {
+        alEsperar: setDespertando,
+      });
+      const datos = await detalle.json();
+      if (!detalle.ok) throw new AppError(datos.error ?? 'No pudimos abrir el comprobante.');
+      setComprobante(datos as ComprobanteRevision);
+      setPaso(2);
+    } catch (e) {
+      setError(toUserMessage(e));
+    } finally {
+      setTrabajando(false);
+      setDespertando(null);
+    }
+  };
+
   const volverAlPaso1 = () => {
     setComprobante(null);
     setLecturaInsuficiente(null);
@@ -440,7 +478,10 @@ export function NuevaCompra({
         onPaso={setPaso}
         onVolver={volverAlPaso1}
         onReleer={releerComprobante}
-        onGuardado={(id) => router.push(`/comprobantes/${id}?guardado=1`)}
+        onGuardado={(id) => {
+          borradorManual.current = null;
+          router.push(`/comprobantes/${id}?guardado=1`);
+        }}
         onActualizar={setComprobante}
       />
     );
@@ -538,7 +579,13 @@ export function NuevaCompra({
       ) : null}
 
       <div className="card">
-        <h2>El comprobante</h2>
+        <h2>¿Cómo querés cargar el comprobante?</h2>
+        <div className="acciones">
+          <button type="button" className="boton boton-secundario" onClick={cargarManual} disabled={trabajando}>
+            Cargar manualmente
+          </button>
+        </div>
+        <h3 className="mt">Con foto o PDF</h3>
         <p className="medio chico">
           Sacale una foto a la factura o al remito, o elegí una imagen que ya tengas en el teléfono.
           Podés cargar hasta {MAX_PAGINAS} páginas y también archivos PDF. La lectura se hace en el
