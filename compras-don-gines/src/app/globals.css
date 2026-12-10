@@ -713,6 +713,17 @@ select {
   text-decoration: none;
 }
 
+.compra-articulo-opcion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.compra-articulo-opcion .boton {
+  flex-shrink: 0;
+}
+
 .fila-dato-cabecera {
   display: flex;
   justify-content: space-between;

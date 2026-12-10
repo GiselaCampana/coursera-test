@@ -55,40 +55,35 @@ test.describe('nueva compra desde el teléfono', () => {
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
 
     const proveedor = page.getByLabel('Proveedor', { exact: true });
-    const articulos = page.getByLabel('Agregar artículo del proveedor');
-    await expect(articulos).toHaveCount(0);
-
     await page.getByRole('button', { name: 'Proveedor registrado' }).click();
     await proveedor.selectOption({ label: 'Los Calvos' });
-    await expect(page.getByRole('heading', { name: 'Cargar artículos y comprobante' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Artículos de Los Calvos' })).toBeVisible();
     await expect(page.getByText(/CUIT .*En el día/i)).toBeVisible();
-    await expect(articulos.locator('option')).toContainText(['Elegí un artículo…', 'Longaniza corta']);
-    await expect(articulos.locator('option', { hasText: 'Queso Sardo bloque Melincué' })).toHaveCount(0);
-    const longaniza = await articulos.locator('option', { hasText: 'Longaniza corta' }).getAttribute('value');
-    await articulos.selectOption(longaniza!);
+    const longaniza = page.getByRole('button', { name: 'Agregar Longaniza corta' });
+    const queso = page.getByRole('button', { name: 'Agregar Queso Sardo bloque Melincué' });
+    await expect(queso).toHaveCount(0);
+    await page.getByRole('button', { name: 'Buscar en el catálogo completo' }).click();
+    await page.getByLabel('Buscar artículo').fill('sardo melin');
+    await expect(queso).toBeVisible();
+    await expect(longaniza).toHaveCount(0);
+    await page.getByRole('button', { name: 'Ver artículos habituales' }).click();
+    await longaniza.click();
+    await expect(page.getByText('1 artículo agregado')).toBeVisible();
+    await sinScrollHorizontal(page);
+    await page.getByRole('button', { name: 'Revisar renglones' }).click();
 
     const renglon = page.locator('.fila-dato').filter({ has: page.getByLabel('PLU Don Ginés') });
     await expect(renglon.getByRole('textbox', { name: 'Renglón 1' })).toHaveValue('Longaniza corta');
-    await expect(renglon.getByLabel('Kilos', { exact: true })).toHaveValue('');
-    await expect(renglon.getByLabel('Precio unitario')).toHaveValue('');
-    await expect(renglon.getByLabel('PLU Don Ginés')).toHaveValue(longaniza!);
+    await expect(renglon.getByLabel('Peso facturado (kg)', { exact: true })).toHaveValue('');
+    await expect(renglon.getByLabel('Precio facturado por kg')).toHaveValue('');
+    await expect(renglon.getByLabel('PLU Don Ginés').locator('option:checked')).toContainText('Longaniza corta');
 
-    await proveedor.selectOption({ label: 'Distribución Errecalde' });
-    await expect(articulos.locator('option', { hasText: 'Queso Sardo bloque Melincué' })).toHaveCount(1);
-    await expect(articulos.locator('option', { hasText: 'Longaniza corta' })).toHaveCount(0);
-
-    await page.getByRole('button', { name: 'Agregar un renglón' }).click();
-    await expect(
-      page.getByLabel('PLU Don Ginés').last().locator('option', { hasText: 'Longaniza corta' }),
-    ).toHaveCount(1);
-    await page.getByRole('button', { name: 'Quitar este renglón' }).last().click();
-
-    await proveedor.selectOption({ label: 'Los Calvos' });
     await page.getByLabel('Letra').fill('A');
     await page.getByLabel('Punto de venta').fill('9999');
     await page.getByLabel('Número', { exact: true }).fill(test.info().project.name === 'iphone' ? '1' : '2');
-    await renglon.getByLabel('Kilos', { exact: true }).fill('2');
-    await renglon.getByLabel('Precio unitario').fill('100');
+    await renglon.getByLabel('Peso facturado (kg)', { exact: true }).fill('2');
+    await renglon.getByLabel('Precio facturado por kg').fill('100');
+    await renglon.getByLabel('Importe de línea antes de bonificación').fill('200');
     await page.locator('#grossSubtotal').fill('200');
     await page.locator('#netTotal').fill('200');
     await page.locator('#ivaTotal').fill('42');

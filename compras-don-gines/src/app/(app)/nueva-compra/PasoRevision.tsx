@@ -112,6 +112,9 @@ export function PasoRevision({
 }: Props) {
   const cargaManual = comprobante.estado === 'BORRADOR' && comprobante.paginas.length === 0;
   const [buscarProveedor, setBuscarProveedor] = useState(false);
+  const [revisarArticulos, setRevisarArticulos] = useState(false);
+  const [verCatalogo, setVerCatalogo] = useState(false);
+  const [busquedaCompra, setBusquedaCompra] = useState('');
   const [proveedorId, setProveedorId] = useState(comprobante.proveedor?.id ?? '');
   const [tipo, setTipo] = useState<'FACTURA' | 'REMITO' | 'NOTA_CREDITO'>(comprobante.tipo);
   const esNotaDeCredito = tipo === 'NOTA_CREDITO';
@@ -858,7 +861,14 @@ export function PasoRevision({
       <select
         id="proveedor"
         value={proveedorId}
-        onChange={(e) => setProveedorId(e.target.value)}
+        onChange={(e) => {
+          setProveedorId(e.target.value);
+          if (cargaManual) {
+            setRevisarArticulos(false);
+            setVerCatalogo(false);
+            setBusquedaCompra('');
+          }
+        }}
       >
         <option value="">Elegí el proveedor…</option>
         {proveedoresDisponibles.map((p) => (
@@ -950,6 +960,82 @@ export function PasoRevision({
               </button>
             </div>
           )}
+        </div>
+      </>
+    );
+  }
+
+  if (cargaManual && !revisarArticulos) {
+    const opciones = filtrarCatalogo(
+      verCatalogo ? productosDisponibles : articulosDelProveedor,
+      busquedaCompra,
+    );
+    return (
+      <>
+        <h1>Artículos de {proveedorElegido?.nombre ?? 'la compra'}</h1>
+        <div className="card">
+          {proveedorElegido?.cuit ? (
+            <p className="ayuda">CUIT {proveedorElegido.cuit} · {plazoTexto ?? 'Consultando condición de pago…'}</p>
+          ) : null}
+          <h2>{verCatalogo ? 'Catálogo de Compras' : 'Artículos habituales'}</h2>
+          <div className="campo">
+            <label htmlFor="buscar-articulos-compra">Buscar artículo</label>
+            <input
+              id="buscar-articulos-compra"
+              type="search"
+              value={busquedaCompra}
+              onChange={(e) => setBusquedaCompra(e.target.value)}
+              placeholder="Nombre, PLU o código"
+            />
+          </div>
+          {opciones.length ? (
+            <ul className="lista">
+              {opciones.map((producto) => (
+                <li className="fila-dato compra-articulo-opcion" key={producto.id}>
+                  <span className="fila-dato-titulo">{producto.nombre} <small>· {producto.codigo}</small></span>
+                  <button
+                    type="button"
+                    className="boton boton-secundario"
+                    aria-label={`Agregar ${producto.nombre}`}
+                    onClick={() => agregarArticulo(producto)}
+                  >
+                    Agregar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="ayuda">
+              {busquedaCompra ? 'No encontramos artículos con esa búsqueda.' : 'Este proveedor todavía no tiene artículos asociados.'}
+            </p>
+          )}
+          <div className="acciones">
+            <button
+              type="button"
+              className="boton boton-secundario"
+              onClick={() => {
+                setVerCatalogo(!verCatalogo);
+                setBusquedaCompra('');
+              }}
+            >
+              {verCatalogo ? 'Ver artículos habituales' : 'Buscar en el catálogo completo'}
+            </button>
+            <button type="button" className="boton boton-secundario" onClick={() => {
+              setProveedorId('');
+              setVerCatalogo(false);
+              setBusquedaCompra('');
+            }}>
+              Cambiar proveedor
+            </button>
+          </div>
+        </div>
+        <div className="barra-accion">
+          <p className="ayuda" role="status">
+            {articulos.length === 1 ? '1 artículo agregado' : `${articulos.length} artículos agregados`}
+          </p>
+          <button type="button" className="boton boton-bloque" onClick={() => setRevisarArticulos(true)}>
+            Revisar renglones
+          </button>
         </div>
       </>
     );
@@ -1244,32 +1330,10 @@ export function PasoRevision({
         </div>
 
         {cargaManual ? (
-          <div className="campo">
-            <label htmlFor="articulo-del-proveedor">Agregar artículo del proveedor</label>
-            <select
-              id="articulo-del-proveedor"
-              value=""
-              disabled={articulosDelProveedor.length === 0}
-              onChange={(e) => {
-                const producto = articulosDelProveedor.find((p) => p.id === e.target.value);
-                if (producto) agregarArticulo(producto);
-              }}
-            >
-              <option value="">
-                {proveedorId ? 'Elegí un artículo…' : 'Elegí primero el proveedor'}
-              </option>
-              {articulosDelProveedor.map((producto) => (
-                <option key={producto.id} value={producto.id}>
-                  {producto.codigo} · {producto.nombre}
-                </option>
-              ))}
-            </select>
-            {proveedorId && articulosDelProveedor.length === 0 ? (
-              <p className="ayuda">
-                Este proveedor todavía no tiene artículos asociados. Usá «Agregar un renglón»
-                para buscar en el catálogo.
-              </p>
-            ) : null}
+          <div className="acciones">
+            <button type="button" className="boton boton-secundario" onClick={() => setRevisarArticulos(false)}>
+              Elegir más artículos
+            </button>
           </div>
         ) : null}
 
@@ -1296,7 +1360,9 @@ export function PasoRevision({
                 <div className="fila fila-3">
                   <div className="campo">
                     <label htmlFor={`cant-${articulo.clave}`}>
-                      {articulo.unidad === 'KG' ? 'Kilos' : 'Unidades'}
+                      {articulo.unidad === 'KG'
+                        ? (cargaManual ? 'Peso facturado (kg)' : 'Kilos')
+                        : (cargaManual ? 'Unidades facturadas' : 'Unidades')}
                     </label>
                     <input
                       id={`cant-${articulo.clave}`}
@@ -1309,7 +1375,9 @@ export function PasoRevision({
                     />
                   </div>
                   <div className="campo">
-                    <label htmlFor={`precio-${articulo.clave}`}>Precio unitario</label>
+                    <label htmlFor={`precio-${articulo.clave}`}>
+                      {cargaManual && articulo.unidad === 'KG' ? 'Precio facturado por kg' : 'Precio unitario'}
+                    </label>
                     <input
                       id={`precio-${articulo.clave}`}
                       type="text"
@@ -1333,6 +1401,25 @@ export function PasoRevision({
                     />
                   </div>
                 </div>
+
+                {cargaManual ? (
+                  <div className="campo">
+                    <label htmlFor={`importe-${articulo.clave}`}>Importe de línea antes de bonificación</label>
+                    <input
+                      id={`importe-${articulo.clave}`}
+                      type="text"
+                      inputMode="decimal"
+                      value={articulo.bruto}
+                      onChange={(e) => {
+                        const bruto = e.target.value;
+                        setArticulos((prev) => prev.map((a) =>
+                          a.clave === articulo.clave ? { ...a, bruto, brutoImpreso: bruto.trim() !== '' } : a,
+                        ));
+                      }}
+                    />
+                    {calculado ? <p className="ayuda">Neto de línea {formatARS(calculado.netAmount)}</p> : null}
+                  </div>
+                ) : null}
 
                 <div className="fila fila-3">
                   <div className="campo">
