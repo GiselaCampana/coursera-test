@@ -302,7 +302,7 @@ export async function vistaPreviaDeRecepcion(
       unidadDeExistencia: null as string | null,
       factorUsado: null as string | null,
       piezas: it.pieceCount,
-      pesoRealKg: it.totalWeightKg?.toString() ?? null,
+      pesoRealKg: it.receivedWeightKg?.toString() ?? null,
       saldoAnterior: null as string | null,
       saldoPrevisto: null as string | null,
       cantidadCubierta: '0',
@@ -364,6 +364,15 @@ export async function vistaPreviaDeRecepcion(
       continue;
     }
 
+    if (base.pesoRealKg !== null && cfg.stockUnit === 'KG' && base.cantidadCubierta !== '0') {
+      renglones.push({
+        ...base,
+        clase: 'BLOQUEADO',
+        motivo: 'El peso medido abarca el renglón y una parte ya ingresó. Registrá el peso de cada entrega en su propio comprobante.',
+      });
+      continue;
+    }
+
     const conv = await convertirAUnidadDeExistencia({
       productId: it.productId,
       /*
@@ -375,7 +384,7 @@ export async function vistaPreviaDeRecepcion(
        * que traducir.
        */
       unidadFacturada: it.unit,
-      cantidad: base.cantidadFacturada,
+      cantidad: cfg.stockUnit === 'KG' && base.pesoRealKg !== null ? base.pesoRealKg : base.cantidadFacturada,
       proveedorId: doc.supplierId,
       codigoDelProveedor: it.supplierCode,
     });

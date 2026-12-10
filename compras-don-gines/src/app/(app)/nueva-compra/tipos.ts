@@ -6,6 +6,10 @@ export interface Opcion {
   nombre: string;
 }
 
+export interface OpcionProveedor extends Opcion {
+  cuit?: string | null;
+}
+
 export interface OpcionProducto extends Opcion {
   /**
    * Los códigos con que los proveedores facturan este mismo artículo.
@@ -15,6 +19,8 @@ export interface OpcionProducto extends Opcion {
    * tiene delante mientras revisa la factura.
    */
   codigosDeProveedor?: string[];
+  unidadCompra?: 'KG' | 'UNIT';
+  proveedorIds?: string[];
   codigo: string;
 }
 
@@ -38,6 +44,7 @@ export interface ArticuloRevision {
   unidad: 'KG' | 'UNIT';
   piezas: number | null;
   pesoTotal: string | null;
+  pesoRecibidoKg?: string | null;
   pesoPorPieza: string | null;
   precioUnitario: string;
   bruto: string;

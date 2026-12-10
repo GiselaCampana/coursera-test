@@ -4,7 +4,7 @@ import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 import { faltaLaLetra, motivoDeLetraFaltante, normalizarLetra } from '@/lib/domain/letra-del-comprobante';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { assertBranchAccess, hasPermission, type AuthUser } from '@/lib/auth/session';
-import { Decimal, aCanonico, money, parseArNumber, toDecimal } from '@/lib/money';
+import { Decimal, aCanonico, money, parseArNumber, toDecimal, type MoneyInput } from '@/lib/money';
 import { arToday, dateOnlyFromISO, parseArDate, toDateOnly, toISODate } from '@/lib/datetime';
 import {
   consistentPerceptionLines,
@@ -414,6 +414,7 @@ export async function createTaxLines(
 // ---------------------------------------------------------------------------
 
 export interface ConfirmItemInput extends RawItem {
+  receivedWeightKg?: MoneyInput;
   productId?: string | null;
   /**
    * Cómo se llegó a esa asociación, cuando ya viene resuelta.
@@ -914,6 +915,19 @@ export async function confirmDocument(
     ),
   );
 
+  const pesosRecibidos = renglonesNormalizados.map((source, i) => {
+    if (source.receivedWeightKg == null || String(source.receivedWeightKg).trim() === '') return null;
+    const valor = aCanonico(source.receivedWeightKg);
+    const peso = valor === null ? null : new Decimal(valor);
+    if (
+      source.unit !== 'KG' || gastoDeCadaRenglon[i].kind || !peso ||
+      !peso.isPositive() || peso.isZero() || peso.decimalPlaces() > 3 || peso.gte('100000000000')
+    ) {
+      throw new ValidationError(`Revisá el peso real del renglón ${source.lineNumber}: ingresá kilos positivos con hasta tres decimales, sólo para mercadería facturada por kilo.`);
+    }
+    return peso.toString();
+  });
+
   const productoDeCadaRenglon = renglonesNormalizados.map((source, i) => {
     // Un gasto no tiene artículo, y no se le busca uno.
     if (gastoDeCadaRenglon[i].kind) return null;
@@ -1039,6 +1053,7 @@ export async function confirmDocument(
           data: {
             documentId: document.id,
             ...itemToColumns(item),
+            receivedWeightKg: pesosRecibidos[i],
             /*
              * La unidad de un gasto sale de su configuración, no del papel.
              *
@@ -1381,6 +1396,7 @@ export async function confirmDocument(
       quantity: i.quantity ?? null,
       unit: i.unit ?? null,
       unitNetPrice: i.unitNetPrice ?? null,
+      receivedWeightKg: i.receivedWeightKg ?? null,
       discountPct: i.discountPct ?? null,
       ivaRate: i.ivaRate ?? null,
       productId: i.productId ?? null,

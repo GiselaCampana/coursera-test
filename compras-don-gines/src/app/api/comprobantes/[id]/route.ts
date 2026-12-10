@@ -122,6 +122,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
         unidad: item.unit,
         piezas: item.pieceCount,
         pesoTotal: item.totalWeightKg?.toString() ?? null,
+        pesoRecibidoKg: item.receivedWeightKg?.toString() ?? null,
         pesoPorPieza: item.avgPieceWeightKg?.toString() ?? null,
         precioUnitario: item.unitNetPrice.toString(),
         bruto: item.grossSubtotal.toString(),

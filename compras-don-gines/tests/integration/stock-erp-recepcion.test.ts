@@ -36,6 +36,7 @@ import {
 } from '@/lib/auth/permissions';
 import { instanteDesdeHoraArgentina } from '@/lib/datetime';
 import { Decimal } from '@/lib/money';
+import { ultimosPreciosAbonados } from '@/lib/services/precios-abonados';
 
 /**
  * **Stock ERP, fase 4: recibir la mercadería de una compra.**
@@ -337,7 +338,7 @@ async function escenarioSimple(cantidad = '5') {
 
 describe('validar una factura no ingresa mercadería', () => {
   /** El camino real y completo, con `confirmDocument` de verdad. */
-  async function validarDeVerdad() {
+  async function validarDeVerdad(receivedWeightKg?: string) {
     const p = await articulo('9001');
     await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '10' }]);
     const borrador = await createDocument(escenario.admin, escenario.sucursales.devoto);
@@ -356,6 +357,7 @@ describe('validar una factura no ingresa mercadería', () => {
           supplierCode: 'X1',
           description: 'ARTICULO FICTICIO 9001',
           quantity: '10',
+          receivedWeightKg,
           unit: 'KG' as const,
           unitNetPrice: '100',
           discountPct: '0',
@@ -400,6 +402,49 @@ describe('validar una factura no ingresa mercadería', () => {
       orderBy: { id: 'asc' },
     });
     expect(despues).toEqual(antes);
+  });
+
+  it('mantiene los kilos facturados y recibe el peso medido una sola vez', async () => {
+    const { documentId, producto } = await validarDeVerdad('9,700');
+    const detalle = await prisma.documentItem.findFirstOrThrow({ where: { documentId } });
+    expect(detalle.quantity.toString()).toBe('10');
+    expect(detalle.receivedWeightKg?.toString()).toBe('9.7');
+    expect(detalle.netAmount.toString()).toBe('1000');
+
+    await recibir(documentId);
+    const saldo = await prisma.stockBalance.findFirstOrThrow({ where: { productId: producto.id } });
+    expect(saldo.quantity.toString()).toBe('19.7');
+    expect(await prisma.stockLedger.count({ where: { documentId, type: 'PURCHASE_IN' } })).toBe(1);
+  });
+
+  it('muestra el último precio abonado sólo al propietario habilitado y con pago confirmado', async () => {
+    const { documentId, producto } = await validarDeVerdad();
+    vi.stubEnv('COMPRAS_EMAILS_PROPIETARIOS', escenario.admin.email);
+    try {
+      expect(await ultimosPreciosAbonados(escenario.admin, escenario.proveedorId)).toEqual([]);
+      const schedule = await prisma.paymentSchedule.findUniqueOrThrow({ where: { documentId } });
+      await prisma.paymentSchedule.update({
+        where: { id: schedule.id },
+        data: { status: 'PAGADO', paidAmount: schedule.plannedAmount },
+      });
+      expect(await ultimosPreciosAbonados(escenario.admin, escenario.proveedorId)).toEqual([]);
+      await prisma.paymentEvent.create({
+        data: {
+          scheduleId: schedule.id,
+          userId: escenario.admin.id,
+          kind: 'CONFIRMACION',
+          amount: schedule.plannedAmount,
+          effectiveDate: new Date('2026-09-24T00:00:00Z'),
+          paymentMethod: 'TRANSFERENCIA',
+        },
+      });
+      expect(await ultimosPreciosAbonados(escenario.admin, escenario.proveedorId)).toEqual([
+        { productoId: producto.id, unidad: 'KG', precioNeto: '100.0000' },
+      ]);
+      expect(await ultimosPreciosAbonados(escenario.operadorDevoto, escenario.proveedorId)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('20. la recepción aplicada queda unida al comprobante y a cada renglón', async () => {

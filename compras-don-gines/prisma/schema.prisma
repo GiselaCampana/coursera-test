@@ -750,6 +750,8 @@ model DocumentItem {
   unit             PurchaseUnit @default(KG)
   pieceCount       Int?
   totalWeightKg    Decimal?     @db.Decimal(14, 4)
+  /// Peso neto medido en la recepción, separado de la cantidad del comprobante.
+  receivedWeightKg Decimal?     @db.Decimal(14, 3)
   avgPieceWeightKg Decimal?     @db.Decimal(14, 4)
   /// false si la cantidad NO salió del comprobante y el cero es un dato que falta.
   ///

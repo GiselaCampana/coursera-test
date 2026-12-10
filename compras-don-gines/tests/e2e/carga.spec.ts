@@ -48,6 +48,52 @@ test.describe('nueva compra desde el teléfono', () => {
     expect(accept).toContain('application/pdf');
   });
 
+  test('carga sin foto y agrega artículos según el proveedor', async ({ page }) => {
+    await page.getByRole('button', { name: 'Cargar manualmente' }).click();
+    await expect(page.getByRole('heading', { name: 'Proveedor de la compra' })).toBeVisible();
+    await expect(page.locator('input[type="file"]')).toHaveCount(0);
+
+    const proveedor = page.getByLabel('Proveedor', { exact: true });
+    await page.getByRole('button', { name: 'Proveedor registrado' }).click();
+    await proveedor.selectOption({ label: 'Los Calvos' });
+    await expect(page.getByRole('heading', { name: 'Artículos de Los Calvos' })).toBeVisible();
+    await expect(page.getByText(/CUIT .*En el día/i)).toBeVisible();
+    const longaniza = page.getByRole('button', { name: 'Agregar Longaniza corta' });
+    const queso = page.getByRole('button', { name: 'Agregar Queso Sardo bloque Melincué' });
+    await expect(queso).toHaveCount(0);
+    await page.getByRole('button', { name: 'Buscar en el catálogo completo' }).click();
+    await page.getByLabel('Buscar artículo').fill('sardo melin');
+    await expect(queso).toBeVisible();
+    await expect(longaniza).toHaveCount(0);
+    await page.getByRole('button', { name: 'Ver artículos habituales' }).click();
+    await longaniza.click();
+    await expect(page.getByText('1 artículo agregado')).toBeVisible();
+    await sinScrollHorizontal(page);
+    await page.getByRole('button', { name: 'Revisar renglones' }).click();
+
+    const renglon = page.locator('.fila-dato').filter({ has: page.getByLabel('PLU Don Ginés') });
+    await expect(renglon.getByRole('textbox', { name: 'Renglón 1' })).toHaveValue('Longaniza corta');
+    await expect(renglon.getByLabel('Peso facturado (kg)', { exact: true })).toHaveValue('');
+    await expect(renglon.getByLabel('Precio facturado por kg')).toHaveValue('');
+    await expect(renglon.getByLabel('PLU Don Ginés').locator('option:checked')).toContainText('Longaniza corta');
+
+    await page.getByLabel('Letra').fill('A');
+    await page.getByLabel('Punto de venta').fill('9999');
+    await page.getByLabel('Número', { exact: true }).fill(test.info().project.name === 'iphone' ? '1' : '2');
+    await renglon.getByLabel('Peso facturado (kg)', { exact: true }).fill('2');
+    await renglon.getByLabel('Peso real recibido (kg)').fill('1,900');
+    await renglon.getByLabel('Precio facturado por kg').fill('100');
+    await renglon.getByLabel('Importe de línea antes de bonificación').fill('200');
+    await page.locator('#grossSubtotal').fill('200');
+    await page.locator('#netTotal').fill('200');
+    await page.locator('#ivaTotal').fill('42');
+    await page.locator('#total').fill('242');
+
+    await page.getByRole('button', { name: 'Continuar al pago' }).click();
+    await page.getByRole('button', { name: 'Guardar la factura' }).click();
+    await expect(page).toHaveURL(/\/comprobantes\/[^/]+\?guardado=1/);
+  });
+
   test('agrega páginas, las numera, las reordena y las quita', async ({ page }) => {
     const galeria = page.locator('input[type="file"]').nth(1);
     await galeria.setInputFiles([

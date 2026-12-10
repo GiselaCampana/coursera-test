@@ -28,7 +28,7 @@ export default async function PaginaNuevaCompra({
   const { comprobante } = await searchParams;
   if (!hasPermission(user, PERMISSIONS.COMPROBANTES_CARGAR)) redirect('/');
 
-  const [branches, suppliers, products] = await Promise.all([
+  const [branches, suppliers, products, comprasAnteriores] = await Promise.all([
     prisma.branch.findMany({
       where: {
         active: true,
@@ -40,7 +40,7 @@ export default async function PaginaNuevaCompra({
     prisma.supplier.findMany({
       where: { active: true },
       orderBy: { tradeName: 'asc' },
-      select: { id: true, tradeName: true },
+      select: { id: true, tradeName: true, cuit: true },
     }),
     prisma.product.findMany({
       where: { active: true },
@@ -49,6 +49,8 @@ export default async function PaginaNuevaCompra({
         id: true,
         internalCode: true,
         normalizedName: true,
+        purchaseUnit: true,
+        defaultSupplierId: true,
         /*
          * Los códigos con que cada proveedor factura este artículo.
          *
@@ -57,26 +59,52 @@ export default async function PaginaNuevaCompra({
          * factura, y muchas veces se recuerda antes que el PLU.
          */
         aliases: {
-          where: { supplierCode: { not: null } },
-          select: { supplierCode: true },
+          select: { supplierId: true, supplierCode: true },
         },
       },
     }),
+    prisma.purchaseMovement.groupBy({
+      by: ['productId', 'supplierId'],
+      where: {
+        productId: { not: null },
+        supplierId: { not: null },
+        document: { status: 'VALIDADO', docType: 'FACTURA' },
+        ...(user.scopeAllBranches ? {} : { branchId: user.branchId ?? '__ninguna__' }),
+      },
+    }),
   ]);
+
+  const proveedoresPorProducto = new Map<string, Set<string>>();
+  for (const { productId, supplierId } of comprasAnteriores) {
+    if (!productId || !supplierId) continue;
+    const proveedores = proveedoresPorProducto.get(productId) ?? new Set<string>();
+    proveedores.add(supplierId);
+    proveedoresPorProducto.set(productId, proveedores);
+  }
 
   return (
     <NuevaCompra
       sucursales={branches.map((b) => ({ id: b.id, nombre: b.name }))}
       sucursalPorDefecto={user.scopeAllBranches ? (branches[0]?.id ?? '') : (user.branchId ?? '')}
-      proveedores={suppliers.map((s) => ({ id: s.id, nombre: s.tradeName }))}
-      productos={products.map((p) => ({
-        id: p.id,
-        codigo: p.internalCode,
-        nombre: p.normalizedName,
-        codigosDeProveedor: p.aliases
-          .map((a) => a.supplierCode)
-          .filter((c): c is string => Boolean(c)),
-      }))}
+      proveedores={suppliers.map((s) => ({ id: s.id, nombre: s.tradeName, cuit: s.cuit }))}
+      productos={products.map((p) => {
+        const proveedores = proveedoresPorProducto.get(p.id) ?? new Set<string>();
+        if (p.defaultSupplierId) proveedores.add(p.defaultSupplierId);
+        for (const alias of p.aliases) {
+          if (alias.supplierId) proveedores.add(alias.supplierId);
+        }
+
+        return {
+          id: p.id,
+          codigo: p.internalCode,
+          nombre: p.normalizedName,
+          unidadCompra: p.purchaseUnit,
+          codigosDeProveedor: p.aliases
+            .map((a) => a.supplierCode)
+            .filter((c): c is string => Boolean(c)),
+          proveedorIds: [...proveedores],
+        };
+      })}
       hoy={arTodayISO()}
       puedeForzar={hasPermission(user, PERMISSIONS.COMPROBANTES_ANULAR)}
       /*
