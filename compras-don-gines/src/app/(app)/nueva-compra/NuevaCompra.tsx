@@ -8,7 +8,7 @@ import { MENSAJE_LECTURA_INSUFICIENTE } from '@/lib/domain/lectura-utilizable';
 import { consultar, pedir } from '@/lib/cliente/red';
 import { formatearPeso, prepararArchivo, type ArchivoPreparado } from '@/lib/cliente/imagenes';
 import { PasoRevision } from './PasoRevision';
-import type { ComprobanteRevision, Opcion, OpcionProducto } from './tipos';
+import type { ComprobanteRevision, Opcion, OpcionProducto, OpcionProveedor } from './tipos';
 
 const MAX_PAGINAS = 10;
 
@@ -47,7 +47,7 @@ interface EstadoProgreso {
 interface Props {
   sucursales: Opcion[];
   sucursalPorDefecto: string;
-  proveedores: Opcion[];
+  proveedores: OpcionProveedor[];
   productos: OpcionProducto[];
   hoy: string;
   puedeForzar: boolean;

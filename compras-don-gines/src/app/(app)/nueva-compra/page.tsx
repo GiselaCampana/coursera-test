@@ -40,7 +40,7 @@ export default async function PaginaNuevaCompra({
     prisma.supplier.findMany({
       where: { active: true },
       orderBy: { tradeName: 'asc' },
-      select: { id: true, tradeName: true },
+      select: { id: true, tradeName: true, cuit: true },
     }),
     prisma.product.findMany({
       where: { active: true },
@@ -86,7 +86,7 @@ export default async function PaginaNuevaCompra({
     <NuevaCompra
       sucursales={branches.map((b) => ({ id: b.id, nombre: b.name }))}
       sucursalPorDefecto={user.scopeAllBranches ? (branches[0]?.id ?? '') : (user.branchId ?? '')}
-      proveedores={suppliers.map((s) => ({ id: s.id, nombre: s.tradeName }))}
+      proveedores={suppliers.map((s) => ({ id: s.id, nombre: s.tradeName, cuit: s.cuit }))}
       productos={products.map((p) => {
         const proveedores = proveedoresPorProducto.get(p.id) ?? new Set<string>();
         if (p.defaultSupplierId) proveedores.add(p.defaultSupplierId);

@@ -50,14 +50,18 @@ test.describe('nueva compra desde el teléfono', () => {
 
   test('carga sin foto y agrega artículos según el proveedor', async ({ page }) => {
     await page.getByRole('button', { name: 'Cargar manualmente' }).click();
-    await expect(page.getByRole('heading', { name: 'Carga manual' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Proveedor de la compra' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Registrar proveedor' })).toBeVisible();
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
 
     const proveedor = page.getByLabel('Proveedor', { exact: true });
     const articulos = page.getByLabel('Agregar artículo del proveedor');
-    await expect(articulos).toBeDisabled();
+    await expect(articulos).toHaveCount(0);
 
+    await page.getByRole('button', { name: 'Proveedor registrado' }).click();
     await proveedor.selectOption({ label: 'Los Calvos' });
+    await expect(page.getByRole('heading', { name: 'Cargar artículos y comprobante' })).toBeVisible();
+    await expect(page.getByText(/CUIT .*En el día/i)).toBeVisible();
     await expect(articulos.locator('option')).toContainText(['Elegí un artículo…', 'Longaniza corta']);
     await expect(articulos.locator('option', { hasText: 'Queso Sardo bloque Melincué' })).toHaveCount(0);
     const longaniza = await articulos.locator('option', { hasText: 'Longaniza corta' }).getAttribute('value');
@@ -91,6 +95,7 @@ test.describe('nueva compra desde el teléfono', () => {
     await page.locator('#total').fill('242');
 
     await page.getByRole('button', { name: 'Continuar al pago' }).click();
+    await expect(page.getByLabel('Fecha prevista de pago')).not.toHaveValue('');
     await page.getByRole('button', { name: 'Guardar y agendar el pago' }).click();
     await expect(page).toHaveURL(/\/comprobantes\/[^/]+\?guardado=1/);
   });

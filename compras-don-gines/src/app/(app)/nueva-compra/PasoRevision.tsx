@@ -16,11 +16,11 @@ import {
 } from '@/lib/domain/notas-credito';
 import { ListaControles, Semaforo } from '@/components/Estado';
 import { Pasos } from './NuevaCompra';
-import type { ComprobanteRevision, Opcion, OpcionProducto } from './tipos';
+import type { ComprobanteRevision, OpcionProducto, OpcionProveedor } from './tipos';
 
 interface Props {
   comprobante: ComprobanteRevision;
-  proveedores: Opcion[];
+  proveedores: OpcionProveedor[];
   productos: OpcionProducto[];
   hoy: string;
   puedeForzar: boolean;
@@ -110,6 +110,8 @@ export function PasoRevision({
   onReleer,
   onGuardado,
 }: Props) {
+  const cargaManual = comprobante.estado === 'BORRADOR' && comprobante.paginas.length === 0;
+  const [buscarProveedor, setBuscarProveedor] = useState(false);
   const [proveedorId, setProveedorId] = useState(comprobante.proveedor?.id ?? '');
   const [tipo, setTipo] = useState<'FACTURA' | 'REMITO' | 'NOTA_CREDITO'>(comprobante.tipo);
   const esNotaDeCredito = tipo === 'NOTA_CREDITO';
@@ -202,7 +204,7 @@ export function PasoRevision({
       if (!respuesta.ok) throw new AppError(datos.error ?? 'No pudimos crear el proveedor.');
 
       setProveedoresDisponibles((prev) =>
-        prev.some((p) => p.id === datos.id) ? prev : [...prev, { id: datos.id, nombre: datos.nombre }],
+        prev.some((p) => p.id === datos.id) ? prev : [...prev, { id: datos.id, nombre: datos.nombre, cuit: proveedorCuit || null }],
       );
       setProveedorId(datos.id);
       setAltaProveedorAbierta(false);
@@ -295,19 +297,9 @@ export function PasoRevision({
     }
   };
 
-  /*
-   * Con "factura contra factura" la fecha no se completa sola.
-   *
-   * Los demás plazos salen de una cuenta —el mismo día, a x días— y siempre dan
-   * algo. Éste depende de cuándo vuelve a pasar el proveedor, y si esa fecha no
-   * está cargada no hay nada que calcular: poner la de emisión, o sumarle días
-   * inventados, sería agendar plata en un día que no acordó nadie. Se deja
-   * vacía y la completa quien está mirando la factura, que es el que sabe.
-   */
-  const contraFactura = comprobante.condiciones.plazo === 'NEXT_INVOICE';
-  const [vencimiento, setVencimiento] = useState(
-    comprobante.condiciones.vencimiento ?? (contraFactura ? '' : (comprobante.fecha ?? hoy)),
-  );
+  const [tipoPlazo, setTipoPlazo] = useState(comprobante.condiciones.plazo);
+  const contraFactura = tipoPlazo === 'NEXT_INVOICE';
+  const [vencimiento, setVencimiento] = useState(comprobante.condiciones.vencimiento ?? '');
   const [plazoTexto, setPlazoTexto] = useState<string | null>(null);
   const [formaDePago, setFormaDePago] = useState(
     comprobante.condiciones.formaDePago ?? 'TRANSFERENCIA',
@@ -428,7 +420,8 @@ export function PasoRevision({
       .then((r) => (r.ok ? r.json() : null))
       .then((datos) => {
         if (cancelado || !datos) return;
-        setVencimiento(datos.vencimiento);
+        setVencimiento(datos.vencimiento ?? '');
+        setTipoPlazo(datos.tipoPlazo);
         setPlazoTexto(datos.plazo);
         setFormaDePago(datos.formaDePago);
       })
@@ -496,7 +489,6 @@ export function PasoRevision({
     setArticulos((prev) => prev.filter((a) => a.clave !== clave));
   };
 
-  const cargaManual = comprobante.estado === 'BORRADOR' && comprobante.paginas.length === 0;
   const articulosDelProveedor = cargaManual && proveedorId
     ? productosDisponibles.filter((producto) => producto.proveedorIds?.includes(proveedorId))
     : [];
@@ -750,8 +742,10 @@ export function PasoRevision({
                 {contraFactura
                   ? vencimiento
                     ? 'Es la fecha en que se espera la próxima factura del proveedor, así que es provisoria: cuando llegue, se confirma contra la fecha real. Podés cambiarla.'
-                    : 'Este proveedor cobra factura contra factura y no hay una próxima visita cargada. Poné vos la fecha en que esperás que vuelva a pasar.'
-                  : 'Se calcula con el plazo del proveedor. Podés cambiarla antes de guardar.'}
+                    : 'Falta la próxima visita prevista. Indicá cuándo esperás que vuelva a pasar.'
+                  : vencimiento
+                    ? 'Sugerida según la condición del proveedor. Podés cambiarla antes de guardar.'
+                    : 'Este proveedor no tiene una fecha calculable. Indicá una fecha para agendar.'}
               </p>
             </div>
             <div className="campo">
@@ -857,10 +851,114 @@ export function PasoRevision({
     );
   }
 
+  const proveedorElegido = proveedoresDisponibles.find((p) => p.id === proveedorId);
+  const selectorProveedor = (
+    <div className="campo">
+      <label htmlFor="proveedor">Proveedor</label>
+      <select
+        id="proveedor"
+        value={proveedorId}
+        onChange={(e) => setProveedorId(e.target.value)}
+      >
+        <option value="">Elegí el proveedor…</option>
+        {proveedoresDisponibles.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.nombre}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
+  const formularioProveedor = (
+    <>
+      <div className="fila fila-2">
+        <div className="campo">
+          <label htmlFor="alta-proveedor-nombre">Nombre del proveedor</label>
+          <input
+            id="alta-proveedor-nombre"
+            type="text"
+            value={proveedorNombre}
+            onChange={(e) => setProveedorNombre(e.target.value)}
+          />
+        </div>
+        <div className="campo">
+          <label htmlFor="alta-proveedor-cuit">CUIT</label>
+          <input
+            id="alta-proveedor-cuit"
+            type="text"
+            inputMode="numeric"
+            value={proveedorCuit}
+            onChange={(e) => setProveedorCuit(e.target.value)}
+            placeholder="30-12345678-9"
+          />
+        </div>
+      </div>
+      <p className="ayuda">
+        El plazo de pago y las tasas se cargan en
+        Configuración → Proveedores; hasta entonces la fecha prevista de pago se completa a
+        mano.
+      </p>
+      <div className="acciones">
+        <button
+          type="button"
+          className="boton boton-secundario"
+          onClick={() => setAltaProveedorAbierta(false)}
+          disabled={proveedorGuardando}
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          className="boton"
+          onClick={crearProveedorRapido}
+          disabled={proveedorGuardando}
+        >
+          {proveedorGuardando ? 'Creando…' : 'Crear proveedor y continuar'}
+        </button>
+      </div>
+    </>
+  );
+
+  if (cargaManual && !proveedorId) {
+    return (
+      <>
+        <h1>Proveedor de la compra</h1>
+        <div className="card">
+          {proveedorError ? (
+            <p className="mensaje mensaje-error" role="alert">{proveedorError}</p>
+          ) : null}
+          {altaProveedorAbierta ? (
+            formularioProveedor
+          ) : buscarProveedor ? (
+            <>
+              {selectorProveedor}
+              <button type="button" className="boton boton-secundario" onClick={() => setBuscarProveedor(false)}>
+                Volver
+              </button>
+            </>
+          ) : (
+            <div className="acciones">
+              <button type="button" className="boton" onClick={() => setBuscarProveedor(true)}>
+                Proveedor registrado
+              </button>
+              <button type="button" className="boton boton-secundario" onClick={() => setAltaProveedorAbierta(true)}>
+                Registrar proveedor
+              </button>
+              <button type="button" className="boton boton-secundario" onClick={onVolver}>
+                Volver a la carga
+              </button>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
+
   // --- Paso 2: revisar los datos -----------------------------------------
   return (
     <>
-      <h1>{cargaManual ? 'Carga manual' : 'Revisar los datos'}</h1>
+      <h1>{cargaManual ? 'Cargar artículos y comprobante' : 'Revisar los datos'}</h1>
       <Pasos actual={2} />
 
       {error ? (
@@ -973,51 +1071,7 @@ export function PasoRevision({
           ) : null}
           {altaProveedorAbierta ? (
             <>
-              <div className="fila fila-2">
-                <div className="campo">
-                  <label htmlFor="alta-proveedor-nombre">Nombre del proveedor</label>
-                  <input
-                    id="alta-proveedor-nombre"
-                    type="text"
-                    value={proveedorNombre}
-                    onChange={(e) => setProveedorNombre(e.target.value)}
-                  />
-                </div>
-                <div className="campo">
-                  <label htmlFor="alta-proveedor-cuit">CUIT</label>
-                  <input
-                    id="alta-proveedor-cuit"
-                    type="text"
-                    inputMode="numeric"
-                    value={proveedorCuit}
-                    onChange={(e) => setProveedorCuit(e.target.value)}
-                    placeholder="30-12345678-9"
-                  />
-                </div>
-              </div>
-              <p className="ayuda">
-                Queda con lo que se lee del papel. El plazo de pago y las tasas se cargan después en
-                Configuración → Proveedores; hasta entonces la fecha prevista de pago se completa a
-                mano.
-              </p>
-              <div className="acciones">
-                <button
-                  type="button"
-                  className="boton boton-secundario"
-                  onClick={() => setAltaProveedorAbierta(false)}
-                  disabled={proveedorGuardando}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  className="boton"
-                  onClick={crearProveedorRapido}
-                  disabled={proveedorGuardando}
-                >
-                  {proveedorGuardando ? 'Creando…' : 'Crear proveedor y continuar'}
-                </button>
-              </div>
+              {formularioProveedor}
             </>
           ) : (
             <div className="acciones">
@@ -1046,20 +1100,11 @@ export function PasoRevision({
           </p>
         ) : null}
         <div className="fila fila-2">
-          <div className="campo">
-            <label htmlFor="proveedor">Proveedor</label>
-            <select
-              id="proveedor"
-              value={proveedorId}
-              onChange={(e) => setProveedorId(e.target.value)}
-            >
-              <option value="">Elegí el proveedor…</option>
-              {proveedoresDisponibles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.nombre}
-                </option>
-              ))}
-            </select>
+          <div>
+            {selectorProveedor}
+            {cargaManual && proveedorElegido?.cuit ? (
+              <p className="ayuda">CUIT {proveedorElegido.cuit} · {plazoTexto ?? 'Consultando condición de pago…'}</p>
+            ) : null}
           </div>
           <div className="campo">
             <label htmlFor="fecha">Fecha de emisión</label>

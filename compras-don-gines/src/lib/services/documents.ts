@@ -1621,15 +1621,14 @@ export async function getDocumentForReview(user: AuthUser, documentId: string) {
 export async function suggestDueDate(supplierId: string, issueDateISO: string) {
   const issueDate = dateOnlyFromISO(issueDateISO);
   const conditions = await getSupplierConditions(supplierId, issueDate);
-  if (!conditions.term) return { dueDate: toDateOnly(issueDate), term: null, conditions };
-  return {
-    dueDate:
-      computeDueDate(issueDate, conditions.term, {
-        proximaFactura: conditions.proximaFactura,
-      }) ?? toDateOnly(issueDate),
-    term: conditions.term,
-    conditions,
-  };
+  const term = conditions.term;
+  const proximaFactura = conditions.proximaFactura;
+  const dueDate = term
+    ? computeDueDate(issueDate, term, {
+        proximaFactura: proximaFactura && proximaFactura >= issueDate ? proximaFactura : null,
+      })
+    : null;
+  return { dueDate, term, conditions };
 }
 
 /**

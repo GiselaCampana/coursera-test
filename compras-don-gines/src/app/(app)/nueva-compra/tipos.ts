@@ -6,6 +6,10 @@ export interface Opcion {
   nombre: string;
 }
 
+export interface OpcionProveedor extends Opcion {
+  cuit?: string | null;
+}
+
 export interface OpcionProducto extends Opcion {
   /**
    * Los códigos con que los proveedores facturan este mismo artículo.

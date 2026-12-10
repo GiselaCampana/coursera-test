@@ -19,7 +19,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
     const { dueDate, term, conditions } = await suggestDueDate(id, fecha);
     return NextResponse.json({
-      vencimiento: toISODate(dueDate),
+      vencimiento: dueDate ? toISODate(dueDate) : null,
+      tipoPlazo: term?.termType ?? null,
       plazo: term ? describeTerm(term) : 'Sin condición configurada',
       formaDePago: term?.paymentMethod ?? 'TRANSFERENCIA',
       ivaTasa: conditions.tax?.ivaRate ?? null,
