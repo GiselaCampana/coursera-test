@@ -1,0 +1,389 @@
+import 'server-only';
+import { readFileSync } from 'node:fs';
+import { prisma } from '@/lib/db';
+import { ForbiddenError, ValidationError } from '@/lib/errors';
+import { PERMISSIONS } from '@/lib/auth/permissions';
+import { hasPermission, type AuthUser } from '@/lib/auth/session';
+import { ahora } from '@/lib/datetime';
+import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
+
+/**
+ * **El maestro de artículos vive en Ventas y Caja. Acá se le ata la ficha.**
+ *
+ * Ventas define el artículo: identificador estable, descripción, rubro, PLU,
+ * códigos comerciales, unidad base y estado. Compras conserva su ficha local
+ * —códigos por proveedor, presentaciones, tara, costos, historial— y la
+ * vincula a ese identificador.
+ *
+ * Tres reglas que ordenan todo lo de abajo:
+ *
+ * 1. **Vincular agrega una referencia, no cambia la identidad.** El id local
+ *    sigue siendo el mismo, y con él sus facturas, sus costos y sus saldos. No
+ *    se fusiona ningún registro ni se mueve ninguna cantidad.
+ * 2. **La vista previa no escribe.** Igual que la sincronización con Control de
+ *    Stock, que ya funciona así: primero se mira qué pasaría, después alguien
+ *    confirma. Una vista previa que calcula distinto del paso que escribe es
+ *    una vista previa que puede mentir, así que las dos usan `emparejar`.
+ * 3. **Una coincidencia automática no vincula sola.** El PLU y el código
+ *    encuentran al candidato; confirmarlo es un acto de una persona. Lo dudoso
+ *    —dos candidatos, unidades distintas— queda a revisión y no se publica.
+ *
+ * Y una consecuencia que vale decir en voz alta: **publicar un costo no da de
+ * alta un artículo**. Un artículo sin vínculo no tiene a dónde publicar, y eso
+ * se muestra como pendiente en vez de inventarle un maestro.
+ */
+
+/** Un artículo del maestro de Ventas, como lo describe su catálogo. */
+export interface ArticuloDeVentas {
+  /** El identificador estable. Es la referencia, una vez confirmado el vínculo. */
+  id: string;
+  plu: number;
+  descripcion: string;
+  unidad: 'KG' | 'UNIT';
+  /** Códigos comerciales (EAN). Sirven para encontrar al candidato. */
+  codigos: string[];
+  familiaComercial: string | null;
+  habilitado: boolean;
+}
+
+export type CriterioDeVinculo = 'PLU' | 'CODIGO' | 'PLU_Y_CODIGO' | 'MANUAL';
+
+export type EstadoDeFila =
+  /** Un solo candidato, y la unidad coincide. Listo para confirmar. */
+  | 'CANDIDATO'
+  /** Hay candidato pero algo no cierra: dos candidatos, o la unidad difiere. */
+  | 'A_REVISAR'
+  /** Ningún artículo de Ventas se parece. */
+  | 'SIN_CANDIDATO'
+  /** Ya está vinculado. */
+  | 'VINCULADO';
+
+export interface ArticuloLocal {
+  id: string;
+  internalCode: string;
+  normalizedName: string;
+  barcode: string | null;
+  purchaseUnit: 'KG' | 'UNIT';
+  active: boolean;
+  ventasArticuloId: string | null;
+  ventasVinculo: string;
+}
+
+export interface FilaDeVinculo {
+  productId: string;
+  plu: string;
+  articulo: string;
+  unidadLocal: 'KG' | 'UNIT';
+  /** El candidato, si hay uno solo. */
+  candidato: ArticuloDeVentas | null;
+  /** Todos los candidatos encontrados, cuando hay más de uno. */
+  candidatos: ArticuloDeVentas[];
+  criterio: CriterioDeVinculo | null;
+  estado: EstadoDeFila;
+  /** Qué hay que mirar antes de confirmar. Vacío cuando no hay nada. */
+  reparos: string[];
+}
+
+function pluNumerico(codigo: string): number | null {
+  const limpio = codigo.trim();
+  return /^\d{1,5}$/.test(limpio) ? Number(limpio) : null;
+}
+
+/**
+ * Cruza los artículos locales con el maestro. **Puro**: no toca la base.
+ *
+ * El PLU y el código comercial encuentran candidatos; nada más los encuentra.
+ * No se busca por nombre ni por parecido, por la misma razón que no lo hace la
+ * sincronización con Control de Stock: dos artículos que se llaman igual son
+ * dos artículos, y el que decide es el número.
+ */
+export function emparejar(
+  locales: readonly ArticuloLocal[],
+  deVentas: readonly ArticuloDeVentas[],
+): FilaDeVinculo[] {
+  const porPlu = new Map<number, ArticuloDeVentas[]>();
+  const porCodigo = new Map<string, ArticuloDeVentas[]>();
+  for (const a of deVentas) {
+    porPlu.set(a.plu, [...(porPlu.get(a.plu) ?? []), a]);
+    for (const c of a.codigos) {
+      porCodigo.set(c, [...(porCodigo.get(c) ?? []), a]);
+    }
+  }
+  const porId = new Map(deVentas.map((a) => [a.id, a]));
+
+  return locales.map((l) => {
+    const base = {
+      productId: l.id,
+      plu: l.internalCode,
+      articulo: l.normalizedName,
+      unidadLocal: l.purchaseUnit,
+    };
+
+    if (l.ventasArticuloId) {
+      const ya = porId.get(l.ventasArticuloId) ?? null;
+      return {
+        ...base,
+        candidato: ya,
+        candidatos: ya ? [ya] : [],
+        criterio: 'MANUAL' as const,
+        estado: 'VINCULADO' as const,
+        reparos: ya
+          ? []
+          : [
+              'Está vinculado a un artículo que el maestro no trae. Puede ser una ' +
+                'exportación vieja, o el artículo dejó de existir en Ventas.',
+            ],
+      };
+    }
+
+    const plu = pluNumerico(l.internalCode);
+    const porNumero = plu === null ? [] : (porPlu.get(plu) ?? []);
+    const porEan = l.barcode ? (porCodigo.get(l.barcode) ?? []) : [];
+
+    const todos = [...porNumero];
+    for (const a of porEan) if (!todos.some((x) => x.id === a.id)) todos.push(a);
+
+    if (todos.length === 0) {
+      return {
+        ...base,
+        candidato: null,
+        candidatos: [],
+        criterio: null,
+        estado: 'SIN_CANDIDATO' as const,
+        reparos:
+          plu === null
+            ? ['El código interno no es un PLU numérico, así que no hay por dónde buscarlo.']
+            : ['Ningún artículo de Ventas tiene este PLU ni este código comercial.'],
+      };
+    }
+
+    const reparos: string[] = [];
+    if (todos.length > 1) {
+      reparos.push(
+        'El PLU y el código comercial apuntan a artículos distintos de Ventas. ' +
+          'Lo resuelve una persona: automáticamente no se vincula ninguno.',
+      );
+    }
+
+    const unico = todos.length === 1 ? todos[0]! : null;
+    const criterio: CriterioDeVinculo | null =
+      unico === null
+        ? null
+        : porNumero.some((a) => a.id === unico.id) && porEan.some((a) => a.id === unico.id)
+          ? 'PLU_Y_CODIGO'
+          : porNumero.some((a) => a.id === unico.id)
+            ? 'PLU'
+            : 'CODIGO';
+
+    if (unico && unico.unidad !== l.purchaseUnit) {
+      reparos.push(
+        `La unidad no coincide: acá está en ${l.purchaseUnit} y en Ventas en ${unico.unidad}. ` +
+          'Un costo por kilo publicado como si fuera por unidad es un costo equivocado, ' +
+          'así que esto se decide a mano.',
+      );
+    }
+    if (unico && !unico.habilitado) {
+      reparos.push('El artículo está deshabilitado en Ventas.');
+    }
+
+    return {
+      ...base,
+      candidato: unico,
+      candidatos: todos,
+      criterio,
+      estado: reparos.length > 0 ? ('A_REVISAR' as const) : ('CANDIDATO' as const),
+      reparos,
+    };
+  });
+}
+
+/**
+ * El maestro de Ventas, desde donde se lo pueda leer hoy.
+ *
+ * Hoy no hay de dónde pedirlo: Ventas no expone una ruta con su maestro de
+ * artículos —`/api/v1/catalogo` es el de la caja: pide permiso de vender, va
+ * por sucursal y **deja afuera todo artículo sin precio vigente**, así que no
+ * sirve para vincular—. Mientras tanto esto lee una exportación: un JSON con
+ * la lista, que Ventas puede generar sin cambiar nada de su circuito.
+ *
+ * El pedido para que esto salga de una ruta está en el documento de la entrega.
+ */
+export function cargarMaestroDeVentas(ruta?: string): ArticuloDeVentas[] {
+  const archivo = (ruta ?? process.env.VENTAS_MAESTRO_SNAPSHOT ?? '').trim();
+  if (!archivo) {
+    throw new ValidationError(
+      'Falta la exportación del maestro de Ventas (VENTAS_MAESTRO_SNAPSHOT). ' +
+        'Sin el maestro no se puede proponer ningún vínculo, y adivinarlo sería inventarlo.',
+    );
+  }
+  const crudo = JSON.parse(readFileSync(archivo, 'utf8')) as unknown;
+  const lista = Array.isArray(crudo)
+    ? crudo
+    : ((crudo as { articulos?: unknown[] }).articulos ?? []);
+  return (lista as Record<string, unknown>[]).map((a, i) => {
+    const id = typeof a.id === 'string' ? a.id : null;
+    const plu = typeof a.plu === 'number' ? a.plu : Number(a.plu);
+    if (!id || !Number.isInteger(plu)) {
+      throw new ValidationError(
+        `La exportación del maestro trae un artículo sin identificador o sin PLU (posición ${i + 1}).`,
+      );
+    }
+    return {
+      id,
+      plu,
+      descripcion: String(a.descripcion ?? ''),
+      unidad: a.unidad === 'UNIT' ? 'UNIT' : 'KG',
+      codigos: Array.isArray(a.codigos) ? a.codigos.map(String) : [],
+      familiaComercial:
+        typeof a.familiaComercial === 'string'
+          ? a.familiaComercial
+          : typeof a.familia_comercial === 'string'
+            ? a.familia_comercial
+            : null,
+      habilitado: a.habilitado !== false,
+    };
+  });
+}
+
+export interface VistaPreviaDeVinculos {
+  maestro: number;
+  locales: number;
+  resumen: Record<EstadoDeFila, number>;
+  filas: FilaDeVinculo[];
+}
+
+/** Qué vínculos se propondrían. **No escribe nada.** */
+export async function vistaPreviaDeVinculos(
+  opciones: { ruta?: string; maestro?: ArticuloDeVentas[] } = {},
+): Promise<VistaPreviaDeVinculos> {
+  const deVentas = opciones.maestro ?? cargarMaestroDeVentas(opciones.ruta);
+  const locales = (await prisma.product.findMany({
+    orderBy: { internalCode: 'asc' },
+    select: {
+      id: true,
+      internalCode: true,
+      normalizedName: true,
+      barcode: true,
+      purchaseUnit: true,
+      active: true,
+      ventasArticuloId: true,
+      ventasVinculo: true,
+    },
+  })) as ArticuloLocal[];
+
+  const filas = emparejar(locales, deVentas);
+  const resumen: Record<EstadoDeFila, number> = {
+    CANDIDATO: 0,
+    A_REVISAR: 0,
+    SIN_CANDIDATO: 0,
+    VINCULADO: 0,
+  };
+  for (const f of filas) resumen[f.estado] += 1;
+
+  return { maestro: deVentas.length, locales: locales.length, resumen, filas };
+}
+
+/**
+ * Confirma el vínculo de una ficha local con un artículo de Ventas.
+ *
+ * Lo único que escribe son las columnas del vínculo. El id local, las
+ * facturas, los costos y los saldos quedan intactos: no se fusiona nada.
+ */
+export async function confirmarVinculo(
+  user: AuthUser,
+  entrada: {
+    productId: string;
+    ventasArticuloId: string;
+    plu: number;
+    unidadDeVentas: 'KG' | 'UNIT';
+    criterio?: CriterioDeVinculo;
+    /** Para dejarlo a revisión en vez de vincularlo, con su motivo. */
+    aRevisar?: string;
+  },
+) {
+  if (!hasPermission(user, PERMISSIONS.PRODUCTOS_GESTIONAR)) {
+    throw new ForbiddenError('No tenés permiso para vincular artículos con Ventas.');
+  }
+
+  const producto = await prisma.product.findUnique({ where: { id: entrada.productId } });
+  if (!producto) throw new ValidationError('Ese artículo no existe en Compras.');
+
+  const ocupado = await prisma.product.findFirst({
+    where: { ventasArticuloId: entrada.ventasArticuloId, id: { not: entrada.productId } },
+    select: { id: true, internalCode: true, normalizedName: true },
+  });
+  if (ocupado) {
+    throw new ValidationError(
+      `Ese artículo de Ventas ya está vinculado a «${ocupado.normalizedName}» (PLU ${ocupado.internalCode}). ` +
+        'Dos fichas apuntando al mismo maestro publicarían dos costos para el mismo artículo.',
+    );
+  }
+
+  const unidadDistinta = producto.purchaseUnit !== entrada.unidadDeVentas;
+  const nota =
+    entrada.aRevisar ??
+    (unidadDistinta
+      ? `La unidad no coincide: ${producto.purchaseUnit} acá, ${entrada.unidadDeVentas} en Ventas.`
+      : null);
+  const estado = entrada.aRevisar || unidadDistinta ? 'EN_REVISION' : 'VINCULADO';
+
+  const actualizado = await prisma.product.update({
+    where: { id: entrada.productId },
+    data: {
+      ventasArticuloId: entrada.ventasArticuloId,
+      ventasPlu: entrada.plu,
+      ventasVinculo: estado,
+      ventasVinculoPor: entrada.criterio ?? 'MANUAL',
+      ventasVinculoEn: ahora(),
+      ventasVinculoPorId: user.id,
+      ventasVinculoNota: nota,
+    },
+  });
+
+  await recordAudit({
+    userId: user.id,
+    action: AUDIT_ACTIONS.ARTICULO_VINCULADO_A_VENTAS,
+    entity: 'Product',
+    entityId: producto.id,
+    before: { ventasArticuloId: producto.ventasArticuloId, estado: producto.ventasVinculo },
+    after: {
+      ventasArticuloId: actualizado.ventasArticuloId,
+      ventasPlu: actualizado.ventasPlu,
+      estado: actualizado.ventasVinculo,
+      criterio: actualizado.ventasVinculoPor,
+      nota,
+    },
+  });
+
+  return {
+    productId: actualizado.id,
+    ventasArticuloId: actualizado.ventasArticuloId,
+    ventasPlu: actualizado.ventasPlu,
+    estado: actualizado.ventasVinculo,
+    nota,
+  };
+}
+
+/** Los que no se pueden publicar todavía, para tenerlos a la vista. */
+export async function pendientesDeVinculacion() {
+  const filas = await prisma.product.findMany({
+    where: { ventasVinculo: { not: 'VINCULADO' }, active: true },
+    orderBy: { internalCode: 'asc' },
+    select: {
+      id: true,
+      internalCode: true,
+      normalizedName: true,
+      purchaseUnit: true,
+      ventasVinculo: true,
+      ventasVinculoNota: true,
+    },
+  });
+  return filas.map((f) => ({
+    productId: f.id,
+    plu: f.internalCode,
+    articulo: f.normalizedName,
+    unidad: f.purchaseUnit,
+    estado: f.ventasVinculo,
+    motivo: f.ventasVinculoNota,
+  }));
+}

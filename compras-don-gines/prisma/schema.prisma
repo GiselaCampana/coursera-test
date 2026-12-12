@@ -70,6 +70,7 @@ model User {
   paymentEvents      PaymentEvent[]
   auditLogs          AuditLog[]
   salePricesApproved SalePriceHistory[]
+  articulosVinculados Product[]            @relation("ArticuloVinculadoPor")
   archivosArchivados DocumentFile[]        @relation("ArchivosArchivados")
 
   @@index([roleId])
@@ -239,6 +240,18 @@ enum PurchaseMode {
   ENTREGA_DIRECTA
 }
 
+/// En qué estado está el vínculo de un artículo de Compras con el maestro de Ventas.
+enum VentasLinkState {
+  /// Todavía sin vincular. No se le puede publicar un costo.
+  PENDIENTE
+  /// Vinculado y confirmado por una persona.
+  VINCULADO
+  /// Hay un conflicto —de identidad o de unidad— y lo mira una persona.
+  EN_REVISION
+  /// No corresponde a ningún artículo de Ventas y no se publica.
+  SIN_CORRESPONDENCIA
+}
+
 /// En qué estado está un costo publicado hacia Ventas y Caja.
 enum VentasPublicationStatus {
   /// Anotado, todavía no salió. Es el estado de todo mientras el envío real
@@ -321,6 +334,37 @@ model Product {
   id                           String         @id @default(cuid())
   /// Código interno o PLU
   internalCode                 String         @unique
+
+  // --- El vínculo con el maestro de artículos de Ventas y Caja -------------
+  //
+  // Ventas define el artículo: identificador estable, descripción, rubro, PLU,
+  // códigos comerciales, unidad base y estado. Compras conserva su ficha para
+  // operar —códigos por proveedor, presentaciones, tara, costos e historial— y
+  // la **ata** a ese identificador. El id local no cambia nunca: vincular
+  // agrega una referencia, no reemplaza la identidad.
+
+  /// El identificador estable del artículo en Ventas. Nulo: sin vincular.
+  ///
+  /// Es lo que se usa como referencia una vez confirmado el vínculo. El PLU
+  /// sirve para *encontrar* al candidato; para *referirse* al artículo manda
+  /// este identificador, que no cambia aunque cambie el número.
+  ventasArticuloId   String?         @unique
+  /// El PLU del artículo de Ventas al momento de vincular.
+  ///
+  /// Copiado a propósito: el contrato de costos publica por PLU, así que hace
+  /// falta resolverlo desde el artículo vinculado y no desde el código interno
+  /// de Compras, que puede no ser el mismo número.
+  ventasPlu          Int?
+  /// En qué estado está ese vínculo.
+  ventasVinculo      VentasLinkState @default(PENDIENTE)
+  /// Con qué criterio se encontró el candidato: PLU, código comercial, manual.
+  ventasVinculoPor   String?
+  /// Cuándo se confirmó, y quién.
+  ventasVinculoEn    DateTime?
+  ventasVinculoPorId String?
+  ventasVinculoUsuario User?        @relation("ArticuloVinculadoPor", fields: [ventasVinculoPorId], references: [id], onDelete: SetNull)
+  /// Por qué quedó en revisión, cuando quedó.
+  ventasVinculoNota  String?
   normalizedName               String
   category                     String?
   /// Subtipo del catálogo de origen, cuando lo trae. Es informativo.
@@ -968,6 +1012,12 @@ model VentasCostPublication {
   /// eligió.
   marcajePrevisto Decimal? @db.Decimal(9, 4)
   vigenteDesde    DateTime
+
+  /// El artículo de Ventas al que se le publicó, por trazabilidad.
+  ///
+  /// Copiado al publicar: si mañana se corrige el vínculo, este costo ya salió
+  /// hacia ese artículo y el registro tiene que decir hacia cuál.
+  ventasArticuloId String?
 
   /// La clave del sobre: un UUID determinista de (artículo, versión). Es lo
   /// que hace que un reintento sea el mismo evento para Ventas.

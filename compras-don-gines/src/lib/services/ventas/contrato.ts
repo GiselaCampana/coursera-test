@@ -52,9 +52,27 @@ export interface SobreDeVentas {
 export interface CostoPublicado {
   plu: number;
   version: number;
+  /** El costo comercial: neto con bonificaciones, IVA y percepciones. */
   costo: string;
   marcaje_previsto: string | null;
   vigente_desde: string;
+  /**
+   * El costo para margen, cuando Ventas pueda recibirlo.
+   *
+   * **No existe en v1**, cuyo esquema es `.strict()`: mandarlo hoy hace que
+   * Ventas rechace el costo entero con «El costo no cumple el contrato». Por
+   * eso viaja sólo con `VENTAS_CONTRATO_COSTO_V2=1`, que se enciende el día
+   * que la extensión esté acordada y desplegada del otro lado.
+   *
+   * Su base: el neto del renglón después de bonificaciones, sin IVA ni
+   * percepciones, que es el término correcto contra una venta neta.
+   */
+  costo_margen?: string;
+}
+
+/** ¿El contrato del otro lado ya admite los dos costos? */
+export function admiteCostoParaMargen(): boolean {
+  return (process.env.VENTAS_CONTRATO_COSTO_V2 ?? '').trim() === '1';
 }
 
 /**

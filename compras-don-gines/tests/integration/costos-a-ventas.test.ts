@@ -41,8 +41,16 @@ afterEach(() => {
 });
 
 async function articulo(plu: string, unidad: 'KG' | 'UNIT' = 'KG') {
+  /*
+   * Vinculado al maestro de Ventas, porque sin vínculo no se publica nada.
+   * Lo que se prueba acá es la forma del costo; el vínculo tiene su archivo.
+   * El identificador de Ventas es distinto del código interno a propósito.
+   */
   return prisma.product.create({
     data: {
+      ventasArticuloId: `ventas-${plu}`,
+      ventasPlu: Number(plu) || 1,
+      ventasVinculo: 'VINCULADO',
       internalCode: plu,
       normalizedName: `ARTICULO FICTICIO ${plu}`,
       purchaseUnit: unidad,
@@ -213,10 +221,14 @@ describe('un costo versionado por PLU', () => {
  * ========================================================================== */
 
 describe('lo que queda pendiente, con su motivo', () => {
-  it('un PLU que no es un entero de cinco cifras no se publica', async () => {
-    const p = await articulo('ART-00228');
+  it('un artículo sin vínculo con Ventas no se publica', async () => {
+    const p = await articulo('9630');
+    await prisma.product.update({
+      where: { id: p.id },
+      data: { ventasArticuloId: null, ventasPlu: null, ventasVinculo: 'PENDIENTE' },
+    });
     await factura({ renglones: [{ productId: p.id, cantidad: '10', precio: '9200' }] });
-    expect(await prisma.ventasCostPublication.count()).toBe(0);
+    expect(await prisma.ventasCostPublication.count(), 'publicar no da de alta nada').toBe(0);
   });
 
   it('una unidad distinta a la del artículo no se convierte sola', async () => {

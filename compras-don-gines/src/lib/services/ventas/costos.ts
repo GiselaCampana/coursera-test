@@ -6,6 +6,7 @@ import { Decimal } from '@/lib/money';
 import { ahora } from '@/lib/datetime';
 import {
   CONTRATO_CATALOGO,
+  admiteCostoParaMargen,
   canonico,
   claveDeCosto,
   sobreDeCosto,
@@ -68,6 +69,10 @@ import {
  */
 
 export type MotivoPendiente =
+  /** No está vinculado al maestro de Ventas: no hay a quién publicarle. */
+  | 'SIN_VINCULO_CON_VENTAS'
+  /** El vínculo está en revisión —identidad o unidad— y no se publica. */
+  | 'VINCULO_EN_REVISION'
   | 'PLU_NO_NUMERICO'
   | 'UNIDAD_DISTINTA_A_LA_DEL_ARTICULO'
   | 'COSTO_NO_POSITIVO'
@@ -130,6 +135,11 @@ export function importeDelContrato(valor: Decimal): string | null {
 
 interface RenglonACostear {
   productId: string;
+  /** El identificador estable del artículo en Ventas, si está vinculado. */
+  ventasArticuloId: string | null;
+  /** El PLU del artículo de Ventas, resuelto desde el vínculo. */
+  ventasPlu: number | null;
+  estadoDelVinculo: string;
   plu: string | null;
   descripcion: string;
   unidadDeLaFactura: string;
@@ -163,7 +173,16 @@ async function publicarUno(
     pendiente: { productId: r.productId, plu: r.plu, descripcion: r.descripcion, motivo },
   });
 
-  const plu = pluNumerico(r.plu);
+  /*
+   * El PLU sale del artículo VINCULADO, no del código interno de Compras.
+   *
+   * El contrato publica por PLU, pero el que manda es el maestro de Ventas: su
+   * número puede no ser el mismo que el código interno de esta aplicación, y
+   * publicar con el nuestro le pondría el costo a otro artículo.
+   */
+  if (!r.ventasArticuloId) return pendiente('SIN_VINCULO_CON_VENTAS');
+  if (r.estadoDelVinculo !== 'VINCULADO') return pendiente('VINCULO_EN_REVISION');
+  const plu = r.ventasPlu ?? pluNumerico(r.plu);
   if (plu === null) return pendiente('PLU_NO_NUMERICO');
   if (r.unidadDelArticulo === null || r.unidadDelArticulo !== r.unidadDeLaFactura) {
     return pendiente('UNIDAD_DISTINTA_A_LA_DEL_ARTICULO');
@@ -196,6 +215,11 @@ async function publicarUno(
     /* Sin acordar si es factor o porcentaje. El contrato admite el nulo. */
     marcaje_previsto: null,
     vigente_desde: r.vigenteDesde.toISOString(),
+    /*
+     * El segundo valor viaja sólo cuando el contrato lo admite: v1 es
+     * `.strict()` y rechazaría el costo entero por un campo de más.
+     */
+    ...(admiteCostoParaMargen() && costoNeto !== null ? { costo_margen: costoNeto } : {}),
   };
   const clave = claveDeCosto(r.productId, version);
   const sobre: SobreDeVentas = sobreDeCosto(contenido, {
@@ -213,6 +237,7 @@ async function publicarUno(
       version,
       costo,
       costoNeto,
+      ventasArticuloId: r.ventasArticuloId,
       marcajePrevisto: null,
       vigenteDesde: r.vigenteDesde,
       publicacionId: clave,
@@ -257,7 +282,15 @@ export async function anotarCostosDeFactura(
           netAmount: true,
           unitCost: true,
           expenseKind: true,
-          product: { select: { internalCode: true, purchaseUnit: true } },
+          product: {
+            select: {
+              internalCode: true,
+              purchaseUnit: true,
+              ventasArticuloId: true,
+              ventasPlu: true,
+              ventasVinculo: true,
+            },
+          },
         },
       },
     },
@@ -277,6 +310,9 @@ export async function anotarCostosDeFactura(
       tx,
       {
         productId: it.productId,
+        ventasArticuloId: it.product.ventasArticuloId,
+        ventasPlu: it.product.ventasPlu,
+        estadoDelVinculo: it.product.ventasVinculo,
         plu: it.product.internalCode,
         descripcion: it.description,
         unidadDeLaFactura: it.unit,
@@ -308,6 +344,9 @@ export interface FilaDeCargaInicial {
   costoNeto: string | null;
   unidad: string;
   unidadDelArticulo: string;
+  /** El artículo de Ventas al que iría, resuelto desde el vínculo. */
+  ventasArticuloId: string | null;
+  ventasPlu: number | null;
   fecha: string;
   comprobante: string | null;
   /**
@@ -345,7 +384,16 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
       documentId: true,
       unitCost: true,
       document: { select: { fullNumber: true } },
-      product: { select: { internalCode: true, normalizedName: true, purchaseUnit: true } },
+      product: {
+        select: {
+          internalCode: true,
+          normalizedName: true,
+          purchaseUnit: true,
+          ventasArticuloId: true,
+          ventasPlu: true,
+          ventasVinculo: true,
+        },
+      },
     },
   });
 
@@ -394,7 +442,10 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
     const costo = new Decimal(c.unitCost.toString());
     let pendientePor: MotivoPendiente | null = null;
     if (yaPublicados.has(c.productId)) pendientePor = 'YA_PUBLICADO';
-    else if (pluNumerico(c.product.internalCode) === null) pendientePor = 'PLU_NO_NUMERICO';
+    else if (!c.product.ventasArticuloId) pendientePor = 'SIN_VINCULO_CON_VENTAS';
+    else if (c.product.ventasVinculo !== 'VINCULADO') pendientePor = 'VINCULO_EN_REVISION';
+    else if ((c.product.ventasPlu ?? pluNumerico(c.product.internalCode)) === null)
+      pendientePor = 'PLU_NO_NUMERICO';
     else if (importeDelContrato(costo) === null) pendientePor = 'COSTO_NO_POSITIVO';
 
     filas.push({
@@ -405,6 +456,8 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
       costoNeto: neto ? neto.toDecimalPlaces(4).toFixed(4) : null,
       unidad,
       unidadDelArticulo: unidad,
+      ventasArticuloId: c.product.ventasArticuloId,
+      ventasPlu: c.product.ventasPlu,
       fecha: c.date.toISOString(),
       comprobante: c.document?.fullNumber ?? null,
       baseDelCosto: 'COSTO_DEL_HISTORIAL',
@@ -452,6 +505,9 @@ export async function anotarCargaInicial(opciones: { hasta?: Date } = {}) {
           descripcion: f.descripcion,
           unidadDeLaFactura: f.unidad,
           unidadDelArticulo: f.unidadDelArticulo,
+          ventasArticuloId: f.ventasArticuloId,
+          ventasPlu: f.ventasPlu,
+          estadoDelVinculo: 'VINCULADO',
           costoComercial: new Decimal(f.costo),
           costoNeto: f.costoNeto === null ? null : new Decimal(f.costoNeto),
           vigenteDesde: new Date(f.fecha),
