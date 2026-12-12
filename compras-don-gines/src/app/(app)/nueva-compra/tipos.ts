@@ -45,6 +45,16 @@ export interface ArticuloRevision {
   piezas: number | null;
   pesoTotal: string | null;
   pesoRecibidoKg?: string | null;
+  /** Lo que marcó la balanza con envase y todo. */
+  pesoBrutoKg?: string | null;
+  /** Lo que pesa un bulto vacío. Cero es un dato; nulo es «no se declaró». */
+  taraPorBultoKg?: string | null;
+  /** En qué está el peso que imprime el proveedor. */
+  basePesoFacturado?: 'NETO' | 'BRUTO' | null;
+  /** ¿Alguien confirmó que ese peso impreso es el que se pesó? */
+  pesoFacturadoEsLoPesado?: boolean;
+  /** Por qué se corrigió a mano el neto calculado. */
+  motivoDePeso?: string | null;
   pesoPorPieza: string | null;
   precioUnitario: string;
   bruto: string;

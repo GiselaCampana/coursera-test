@@ -6,6 +6,7 @@ import { consistentPerceptionLines, costItems, type RawItem } from '@/lib/domain
 import { validateDocument } from '@/lib/domain/validation';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from '@/lib/domain/payments';
 import { Decimal, formatARS, formatQty } from '@/lib/money';
+import { resolverPeso } from '@/lib/domain/pesos';
 import { AppError, toUserMessage } from '@/lib/errors';
 import { consultar, pedir } from '@/lib/cliente/red';
 import { filtrarCatalogo } from '@/lib/catalogo-busqueda';
@@ -42,7 +43,18 @@ interface ArticuloEditable {
   codigo: string | null;
   descripcion: string;
   cantidad: string;
+  /**
+   * El neto que entra al inventario.
+   *
+   * Con `pesoBrutoKg` cargado es una corrección del neto calculado y pide
+   * motivo; sin bruto medido es el neto pesado directo.
+   */
   pesoRecibidoKg: string;
+  pesoBrutoKg: string;
+  taraPorBultoKg: string;
+  basePesoFacturado: '' | 'NETO' | 'BRUTO';
+  pesoFacturadoEsLoPesado: boolean;
+  motivoDePeso: string;
   unidad: 'KG' | 'UNIT';
   piezas: string;
   precioUnitario: string;
@@ -171,6 +183,11 @@ export function PasoRevision({
        */
       cantidad: a.cantidadImpresa ? editable(a.cantidad) : '',
       pesoRecibidoKg: editable(a.pesoRecibidoKg),
+      pesoBrutoKg: editable(a.pesoBrutoKg),
+      taraPorBultoKg: editable(a.taraPorBultoKg),
+      basePesoFacturado: a.basePesoFacturado ?? '',
+      pesoFacturadoEsLoPesado: a.pesoFacturadoEsLoPesado ?? false,
+      motivoDePeso: a.motivoDePeso ?? '',
       cantidadImpresa: a.cantidadImpresa,
       pesoSugerido: a.pesoSugerido,
       unidad: a.unidad,
@@ -579,6 +596,11 @@ export function PasoRevision({
           descripcion: producto?.nombre ?? '',
           cantidad: '',
           pesoRecibidoKg: '',
+          pesoBrutoKg: '',
+          taraPorBultoKg: '',
+          basePesoFacturado: '' as const,
+          pesoFacturadoEsLoPesado: false,
+          motivoDePeso: '',
           cantidadImpresa: true,
           pesoSugerido: null,
           bruto: '',
@@ -678,9 +700,16 @@ export function PasoRevision({
           supplierCode: a.codigo,
           description: a.descripcion,
           quantity: a.cantidad || '0',
-          receivedWeightKg: !esNotaDeCredito && a.clasificacion === 'MERCADERIA' && a.unidad === 'KG'
-            ? a.pesoRecibidoKg || null
-            : null,
+          ...(!esNotaDeCredito && a.clasificacion === 'MERCADERIA' && a.unidad === 'KG'
+            ? {
+                receivedWeightKg: a.pesoRecibidoKg || null,
+                grossWeightKg: a.pesoBrutoKg || null,
+                tarePerPackageKg: a.taraPorBultoKg || null,
+                invoicedWeightBasis: a.basePesoFacturado || null,
+                invoicedWeightIsMeasured: a.pesoFacturadoEsLoPesado,
+                weightCorrectionReason: a.motivoDePeso || null,
+              }
+            : { receivedWeightKg: null }),
           quantityFromPrint: !cantidadPendiente(a),
           suggestedWeightKg: a.pesoSugerido ?? undefined,
           unit: a.unidad,
@@ -1737,18 +1766,10 @@ export function PasoRevision({
                 ) : null}
 
                 {!esNotaDeCredito && articulo.clasificacion === 'MERCADERIA' && articulo.unidad === 'KG' ? (
-                  <div className="campo">
-                    <label htmlFor={`peso-recibido-${articulo.clave}`}>Peso real recibido (kg)</label>
-                    <input
-                      id={`peso-recibido-${articulo.clave}`}
-                      type="text"
-                      inputMode="decimal"
-                      value={articulo.pesoRecibidoKg}
-                      aria-describedby={`peso-recibido-ayuda-${articulo.clave}`}
-                      onChange={(e) => actualizarArticulo(articulo.clave, 'pesoRecibidoKg', e.target.value)}
-                    />
-                    <p className="ayuda" id={`peso-recibido-ayuda-${articulo.clave}`}>Pesalo sin la caja. Si no lo pesaste, dejalo vacío.</p>
-                  </div>
+                  <PanelDePesables
+                    articulo={articulo}
+                    onCambio={(campo, valor) => actualizarArticulo(articulo.clave, campo, valor)}
+                  />
                 ) : null}
 
                 {cargaManual ? (
@@ -2410,5 +2431,158 @@ function CampoImporte({
         placeholder="—"
       />
     </div>
+  );
+}
+
+/**
+ * **El panel de pesables: cómo se llega al neto que entra al inventario.**
+ *
+ * Muestra los dos pesos que no son el mismo dato —el que imprime el proveedor
+ * y el que marca la balanza— y la cuenta que los une. Calcula con
+ * `resolverPeso`, el MISMO dominio que usa el servidor al confirmar: si cada
+ * uno hiciera su cuenta, la pantalla mostraría un neto y el inventario
+ * guardaría otro.
+ *
+ * Los problemas se muestran acá, con el campo que hay que corregir, en vez de
+ * esperar el rechazo de la confirmación.
+ */
+function PanelDePesables({
+  articulo,
+  onCambio,
+}: {
+  articulo: ArticuloEditable;
+  onCambio: (campo: keyof ArticuloEditable, valor: string | boolean) => void;
+}) {
+  const bultos = articulo.piezas.trim() === '' ? null : Number(articulo.piezas.replace(',', '.'));
+  const aPunto = (v: string) => (v.trim() === '' ? null : v.trim().replace(/\./g, '').replace(',', '.'));
+
+  const resuelto = resolverPeso({
+    basePesoFacturado: articulo.basePesoFacturado || null,
+    pesoFacturadoKg: aPunto(articulo.cantidad),
+    elPesoFacturadoEsLoPesado: articulo.pesoFacturadoEsLoPesado,
+    bultos: bultos !== null && Number.isFinite(bultos) ? bultos : null,
+    taraPorBultoKg: aPunto(articulo.taraPorBultoKg),
+    brutoMedidoKg: aPunto(articulo.pesoBrutoKg),
+    netoMedidoKg: aPunto(articulo.pesoBrutoKg) === null ? aPunto(articulo.pesoRecibidoKg) : null,
+    netoCorregidoKg: aPunto(articulo.pesoBrutoKg) === null ? null : aPunto(articulo.pesoRecibidoKg),
+    motivoDeLaCorreccion: articulo.motivoDePeso || null,
+    recepcionPositiva: true,
+  });
+
+  const hayAlgoCargado =
+    articulo.pesoBrutoKg.trim() !== '' ||
+    articulo.pesoRecibidoKg.trim() !== '' ||
+    articulo.taraPorBultoKg.trim() !== '' ||
+    articulo.basePesoFacturado !== '';
+
+  return (
+    <fieldset className="panel-pesables">
+      <legend>Peso recibido</legend>
+
+      <div className="campo">
+        <label htmlFor={`base-peso-${articulo.clave}`}>El peso del comprobante está en</label>
+        <select
+          id={`base-peso-${articulo.clave}`}
+          value={articulo.basePesoFacturado}
+          onChange={(e) => onCambio('basePesoFacturado', e.target.value)}
+        >
+          <option value="">No lo sé</option>
+          <option value="NETO">Neto (sin envase)</option>
+          <option value="BRUTO">Bruto (con envase)</option>
+        </select>
+      </div>
+
+      <div className="grilla-dos">
+        <CampoImporte
+          id={`peso-bruto-${articulo.clave}`}
+          etiqueta="Bruto medido (kg)"
+          valor={articulo.pesoBrutoKg}
+          onChange={(v: string) => onCambio('pesoBrutoKg', v)}
+        />
+        <CampoImporte
+          id={`tara-bulto-${articulo.clave}`}
+          etiqueta="Tara por bulto (kg)"
+          valor={articulo.taraPorBultoKg}
+          onChange={(v: string) => onCambio('taraPorBultoKg', v)}
+        />
+      </div>
+
+      {resuelto.taraTotalKg !== null ? (
+        <p className="ayuda">
+          Tara total {formatQty(resuelto.taraTotalKg, 3)} kg
+          {bultos !== null ? ` (${bultos} bultos)` : null}
+          {resuelto.netoCalculadoKg !== null
+            ? `. Peso sin caja ${formatQty(resuelto.netoCalculadoKg, 3)} kg.`
+            : '.'}
+        </p>
+      ) : null}
+
+      <div className="campo">
+        <label htmlFor={`peso-recibido-${articulo.clave}`}>
+          {articulo.pesoBrutoKg.trim() === ''
+            ? 'Neto real recibido (kg)'
+            : 'Corregir el neto calculado (kg)'}
+        </label>
+        <input
+          id={`peso-recibido-${articulo.clave}`}
+          type="text"
+          inputMode="decimal"
+          value={articulo.pesoRecibidoKg}
+          aria-describedby={`peso-recibido-ayuda-${articulo.clave}`}
+          onChange={(e) => onCambio('pesoRecibidoKg', e.target.value)}
+        />
+        <p className="ayuda" id={`peso-recibido-ayuda-${articulo.clave}`}>
+          {articulo.pesoBrutoKg.trim() === ''
+            ? 'Pesalo sin la caja. Si no lo pesaste, dejalo vacío.'
+            : 'Sólo si el neto calculado no es el que entró. Pide motivo.'}
+        </p>
+      </div>
+
+      {articulo.pesoBrutoKg.trim() !== '' && articulo.pesoRecibidoKg.trim() !== '' ? (
+        <div className="campo">
+          <label htmlFor={`motivo-peso-${articulo.clave}`}>Motivo de la corrección</label>
+          <input
+            id={`motivo-peso-${articulo.clave}`}
+            type="text"
+            value={articulo.motivoDePeso}
+            onChange={(e) => onCambio('motivoDePeso', e.target.value)}
+          />
+        </div>
+      ) : null}
+
+      {articulo.basePesoFacturado === 'BRUTO' &&
+      articulo.pesoBrutoKg.trim() === '' &&
+      articulo.pesoRecibidoKg.trim() === '' ? (
+        <label className="campo-casilla" htmlFor={`peso-impreso-pesado-${articulo.clave}`}>
+          <input
+            id={`peso-impreso-pesado-${articulo.clave}`}
+            type="checkbox"
+            checked={articulo.pesoFacturadoEsLoPesado}
+            onChange={(e) => onCambio('pesoFacturadoEsLoPesado', e.target.checked)}
+          />
+          <span>El peso impreso es el que se pesó: usarlo como bruto</span>
+        </label>
+      ) : null}
+
+      {resuelto.problemas.length > 0 ? (
+        <ul className="mensaje mensaje-error" role="status">
+          {resuelto.problemas.map((p) => (
+            <li key={`${p.code}-${p.field ?? ''}`}>{p.message}</li>
+          ))}
+        </ul>
+      ) : resuelto.netoRealKg !== null ? (
+        <p className="mensaje mensaje-ok" role="status">
+          Entran {formatQty(resuelto.netoRealKg, 3)} kg
+          {resuelto.origen === 'BRUTO_MENOS_TARA' ? ' (bruto menos tara)' : null}
+          {resuelto.origen === 'NETO_MEDIDO' ? ' (neto pesado)' : null}
+          {resuelto.origen === 'NETO_CORREGIDO' ? ' (neto corregido)' : null}.
+        </p>
+      ) : hayAlgoCargado ? (
+        <p className="ayuda" role="status">
+          Sin medición completa: el peso recibido queda pendiente y el costo por kilo
+          también. La factura se puede confirmar igual.
+        </p>
+      ) : null}
+    </fieldset>
   );
 }

@@ -43,9 +43,13 @@ import {
   enviarPendientes,
 } from '@/lib/services/contabilidad';
 import { enviaAlConfirmar, sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
+import { sePublicaAVentas } from '@/lib/services/ventas/configuracion';
+import { encolarCostosParaVentas } from '@/lib/services/ventas/salida';
+import { detectarSubasDeCosto } from '@/lib/services/revisiones-de-precio';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
 import { correccionesManuales } from '@/lib/domain/correcciones-manuales';
+import { resolverPeso } from '@/lib/domain/pesos';
 import { seAnotanIngresosEnLaBandeja } from '@/lib/services/integracion-de-escritura';
 import {
   planDeIngresos,
@@ -414,7 +418,24 @@ export async function createTaxLines(
 // ---------------------------------------------------------------------------
 
 export interface ConfirmItemInput extends RawItem {
+  /**
+   * El neto que entra al inventario, medido en la recepción.
+   *
+   * Con `grossWeightKg` presente es una **corrección** del neto calculado y
+   * exige motivo; sin bruto medido es el neto pesado directo, que es cómo
+   * entra la mercadería suelta.
+   */
   receivedWeightKg?: MoneyInput;
+  /** Lo que marcó la balanza con envase y todo. */
+  grossWeightKg?: MoneyInput;
+  /** Lo que pesa un bulto vacío. Cero es un dato; vacío es «no se declaró». */
+  tarePerPackageKg?: MoneyInput;
+  /** En qué está el peso que imprime el proveedor: 'NETO' o 'BRUTO'. */
+  invoicedWeightBasis?: 'NETO' | 'BRUTO' | null;
+  /** ¿La operación confirma que ese peso impreso es el que se pesó? */
+  invoicedWeightIsMeasured?: boolean;
+  /** Por qué se corrigió a mano el neto calculado. */
+  weightCorrectionReason?: string | null;
   productId?: string | null;
   /**
    * Cómo se llegó a esa asociación, cuando ya viene resuelta.
@@ -450,6 +471,12 @@ export interface ConfirmDocumentInput {
   supplierId: string;
   docType?: 'FACTURA' | 'REMITO';
   letter?: string | null;
+  /**
+   * `GENERAL` para la compra de la empresa, que no pertenece a un local;
+   * `ENTREGA_DIRECTA` —el valor por omisión— para el camión que descarga en la
+   * sucursal. Una compra general se confirma sin asignarle un local arbitrario.
+   */
+  purchaseMode?: 'GENERAL' | 'ENTREGA_DIRECTA';
   pointOfSale: string;
   number: string;
   issueDate: string;
@@ -915,18 +942,75 @@ export async function confirmDocument(
     ),
   );
 
-  const pesosRecibidos = renglonesNormalizados.map((source, i) => {
-    if (source.receivedWeightKg == null || String(source.receivedWeightKg).trim() === '') return null;
-    const valor = aCanonico(source.receivedWeightKg);
-    const peso = valor === null ? null : new Decimal(valor);
-    if (
-      source.unit !== 'KG' || gastoDeCadaRenglon[i].kind || !peso ||
-      !peso.isPositive() || peso.isZero() || peso.decimalPlaces() > 3 || peso.gte('100000000000')
-    ) {
-      throw new ValidationError(`Revisá el peso real del renglón ${source.lineNumber}: ingresá kilos positivos con hasta tres decimales, sólo para mercadería facturada por kilo.`);
+  /*
+   * --- Los pesos de la recepción -----------------------------------------
+   *
+   * El servidor resuelve el neto con la MISMA cuenta que la vista previa del
+   * celular (`src/lib/domain/pesos.ts`): si las dos no coincidieran, la
+   * pantalla mostraría un neto y el inventario guardaría otro.
+   *
+   * Un peso con problemas frena la confirmación acá, con el renglón y el campo
+   * nombrados, en vez de entrar al libro como un número cualquiera.
+   */
+  const pesosDeCadaRenglon = renglonesNormalizados.map((source, i) => {
+    const texto = (valor: MoneyInput) => {
+      if (valor == null || String(valor).trim() === '') return null;
+      return aCanonico(valor);
+    };
+    const netoDeclarado = texto(source.receivedWeightKg);
+    const bruto = texto(source.grossWeightKg);
+    const tara = texto(source.tarePerPackageKg);
+    const base = source.invoicedWeightBasis ?? null;
+    const esGasto = Boolean(gastoDeCadaRenglon[i].kind);
+
+    const vacio = {
+      receivedWeightKg: null as string | null,
+      grossWeightKg: null as string | null,
+      tarePerPackageKg: null as string | null,
+      invoicedWeightBasis: null as 'NETO' | 'BRUTO' | null,
+      invoicedWeightIsMeasured: false,
+      weightOrigin: null as string | null,
+      weightCorrectionReason: null as string | null,
+    };
+
+    if (netoDeclarado === null && bruto === null && tara === null && base === null) return vacio;
+
+    if (esGasto || source.unit !== 'KG') {
+      throw new ValidationError(
+        `Revisá el renglón ${source.lineNumber}: los pesos de recepción son sólo para mercadería facturada por kilo.`,
+      );
     }
-    return peso.toString();
+
+    /* Con bruto medido, el neto que llega es una corrección del calculado. */
+    const resuelto = resolverPeso({
+      basePesoFacturado: base,
+      pesoFacturadoKg: texto(source.totalWeightKg) ?? aCanonico(source.quantity),
+      elPesoFacturadoEsLoPesado: source.invoicedWeightIsMeasured === true,
+      bultos: source.pieceCount ?? null,
+      taraPorBultoKg: tara,
+      brutoMedidoKg: bruto,
+      netoMedidoKg: bruto === null ? netoDeclarado : null,
+      netoCorregidoKg: bruto === null ? null : netoDeclarado,
+      motivoDeLaCorreccion: source.weightCorrectionReason ?? null,
+      recepcionPositiva: true,
+    });
+
+    if (resuelto.problemas.length > 0) {
+      const p = resuelto.problemas[0]!;
+      throw new ValidationError(`Revisá el renglón ${source.lineNumber}: ${p.message}`);
+    }
+
+    return {
+      receivedWeightKg: resuelto.netoRealKg,
+      grossWeightKg: bruto,
+      tarePerPackageKg: tara,
+      invoicedWeightBasis: base,
+      invoicedWeightIsMeasured: source.invoicedWeightIsMeasured === true,
+      weightOrigin: resuelto.origen,
+      weightCorrectionReason: source.weightCorrectionReason?.trim() || null,
+    };
   });
+  const pesosRecibidos = pesosDeCadaRenglon.map((p) => p.receivedWeightKg);
 
   const productoDeCadaRenglon = renglonesNormalizados.map((source, i) => {
     // Un gasto no tiene artículo, y no se le busca uno.
@@ -1020,6 +1104,11 @@ export async function confirmDocument(
         supplierId: supplier.id,
         docType: input.docType ?? 'FACTURA',
         letter: normalizarLetra(input.letter),
+        /*
+         * Para qué se compró. `ENTREGA_DIRECTA` por omisión, que es el modo de
+         * siempre: así una carga que no lo informa se comporta igual que antes.
+         */
+        purchaseMode: input.purchaseMode ?? 'ENTREGA_DIRECTA',
         pointOfSale,
         number,
         fullNumber: `${pointOfSale}-${number}`,
@@ -1054,6 +1143,17 @@ export async function confirmDocument(
             documentId: document.id,
             ...itemToColumns(item),
             receivedWeightKg: pesosRecibidos[i],
+            grossWeightKg: pesosDeCadaRenglon[i].grossWeightKg,
+            tarePerPackageKg: pesosDeCadaRenglon[i].tarePerPackageKg,
+            invoicedWeightBasis: pesosDeCadaRenglon[i].invoicedWeightBasis,
+            invoicedWeightIsMeasured: pesosDeCadaRenglon[i].invoicedWeightIsMeasured,
+            weightOrigin: pesosDeCadaRenglon[i].weightOrigin as
+              | 'BRUTO_MENOS_TARA'
+              | 'NETO_MEDIDO'
+              | 'NETO_CORREGIDO'
+              | 'SIN_MEDICION'
+              | null,
+            weightCorrectionReason: pesosDeCadaRenglon[i].weightCorrectionReason,
             /*
              * La unidad de un gasto sale de su configuración, no del papel.
              *
@@ -1309,6 +1409,28 @@ export async function confirmDocument(
      */
     if (sePublicaAContabilidad()) {
       await encolarFacturaParaContabilidad(tx, document.id);
+    }
+
+    /*
+     * La suba de costo, para que la decidan los propietarios.
+     *
+     * Se detecta acá, dentro de la transacción, comparando contra el último
+     * precio **efectivamente abonado**. No frena nada: el operador ya guardó, y
+     * una suba no es un error de carga. Y no toca el precio de venta, que es de
+     * Ventas: lo único que deja es el aviso.
+     */
+    await detectarSubasDeCosto(tx, document.id, user.id);
+
+    /*
+     * Y el costo hacia Ventas, por la misma bandeja persistente.
+     *
+     * Apagado hasta que alguien verifique `compras.catalogo` v1 contra el
+     * receptor: la bandeja guarda el sobre firmado y no lo rearma al
+     * reintentar, así que encolar con la forma equivocada dejaría eventos
+     * rechazados para siempre con la clave tomada.
+     */
+    if (sePublicaAVentas()) {
+      await encolarCostosParaVentas(tx, document.id);
     }
 
     return { scheduleId: schedule?.id ?? null, dueDate: schedule?.dueDate ?? null };

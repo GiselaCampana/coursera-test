@@ -38,7 +38,7 @@ export function hashDelSobre(sobre: Sobre): string {
  */
 export async function encolar(
   tx: Prisma.TransactionClient,
-  destino: 'CONTABILIDAD',
+  destino: 'CONTABILIDAD' | 'VENTAS',
   sobre: Sobre,
   referencias: { documentId?: string | null; paymentEventId?: string | null } = {},
 ): Promise<{ encolado: boolean; motivo?: string }> {

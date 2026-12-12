@@ -106,6 +106,9 @@ model User {
   recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
   ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
   correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
+
+  revisionesDePrecioPedidas   PriceReview[] @relation("RevisionDePrecioPedidaPor")
+  revisionesDePrecioDecididas PriceReview[] @relation("RevisionDePrecioDecididaPor")
 }
 
 model Session {
@@ -211,6 +214,7 @@ model Supplier {
   purchaseMovements PurchaseMovement[]
   stockOutbox       StockOutbox[]
   costHistory       CostHistory[]
+  priceReviews      PriceReview[]
 
   @@index([tradeName])
   @@map("suppliers")
@@ -275,6 +279,36 @@ model SupplierTaxRule {
 enum PurchaseUnit {
   KG
   UNIT
+}
+
+/// Para qué se compró: la empresa o un local puntual.
+enum PurchaseMode {
+  GENERAL
+  ENTREGA_DIRECTA
+}
+
+/// En qué está expresado el peso que imprime el proveedor.
+enum WeightBasis {
+  NETO
+  BRUTO
+}
+
+/// De dónde salió el neto que entró al inventario (src/lib/domain/pesos.ts).
+enum WeightOrigin {
+  BRUTO_MENOS_TARA
+  NETO_MEDIDO
+  NETO_CORREGIDO
+  SIN_MEDICION
+}
+
+/// Qué decidió el propietario ante una suba de costo.
+enum PriceReviewDecision {
+  /// Avisado y sin decidir. Mientras tanto el precio de venta no se toca.
+  PENDIENTE
+  /// Quiere que Ventas revise el precio de venta.
+  REVISAR_VENTA
+  /// Deja el precio de venta como está. El costo real se registra igual.
+  MANTENER_PRECIO
 }
 
 /// FETEABLE: se vende feteado (precio por 100 g, 1/4 kg y por pieza).
@@ -414,6 +448,7 @@ model Product {
   purchaseMovements PurchaseMovement[]
   stockOutbox       StockOutbox[]
   costHistory       CostHistory[]
+  priceReviews      PriceReview[]
   pricingRules      PricingRule[]
   salePrices        SalePriceHistory[]
   salesMovements    SalesMovement[]
@@ -556,6 +591,19 @@ model Document {
   /// Letra de la factura: A, B, C, M, X…
   letter  String?
 
+  /// ¿Es una compra para la empresa o una entrega a un local?
+  ///
+  /// `GENERAL` es la compra que no pertenece a una sucursal: se confirma sin
+  /// asignarle un local arbitrario, y la mercadería se reparte después, cuando
+  /// alguien declara dónde entró. `ENTREGA_DIRECTA` es el camión que descarga
+  /// en el local y es el modo de siempre, por eso es el valor por omisión.
+  ///
+  /// `branchId` sigue siendo obligatorio porque es la sucursal donde se carga
+  /// el comprobante, no un reparto de la mercadería. Y no participa de la
+  /// deduplicación —`uniq_document_number` nunca la incluyó—, así que la misma
+  /// factura cargada desde otro local sigue siendo la misma factura.
+  purchaseMode PurchaseMode @default(ENTREGA_DIRECTA)
+
   /// Motivo de la nota de crédito. Null en facturas y remitos.
   creditReason      CreditReason?
   /// La factura que esta nota de crédito corrige, cuando se sabe cuál es.
@@ -639,6 +687,7 @@ model Document {
   stockOutbox       StockOutbox[]
   integrationOutbox IntegrationOutbox[]
   costHistory       CostHistory[]
+  priceReviews      PriceReview[]
   stockLedger       StockLedger[]
   stockOperations   StockOperation[]
 
@@ -752,6 +801,26 @@ model DocumentItem {
   totalWeightKg    Decimal?     @db.Decimal(14, 4)
   /// Peso neto medido en la recepción, separado de la cantidad del comprobante.
   receivedWeightKg Decimal?     @db.Decimal(14, 3)
+  /// ¿El peso que imprime el proveedor está en neto o en bruto?
+  ///
+  /// Nulo quiere decir que no se sabe, y entonces ese peso no entra en ningún
+  /// cálculo físico: restarle la tara a un peso que ya está en neto descuenta
+  /// las cajas dos veces.
+  invoicedWeightBasis WeightBasis?
+  /// ¿La operación confirmó que el peso impreso es el que se pesó?
+  ///
+  /// La base declarada sola no alcanza: el papel puede decir «bruto» y traer un
+  /// peso teórico. Sin esta confirmación el peso del comprobante queda como
+  /// dato del comprobante y nada más.
+  invoicedWeightIsMeasured Boolean @default(false)
+  /// Lo que marcó la balanza con envase y todo.
+  grossWeightKg Decimal? @db.Decimal(14, 3)
+  /// Lo que pesa un bulto vacío. Cero es un dato; nulo es «no se declaró».
+  tarePerPackageKg Decimal? @db.Decimal(14, 3)
+  /// De dónde salió `receivedWeightKg`. Ver src/lib/domain/pesos.ts.
+  weightOrigin WeightOrigin?
+  /// Por qué alguien corrigió a mano el neto calculado.
+  weightCorrectionReason String?
   avgPieceWeightKg Decimal?     @db.Decimal(14, 4)
   /// false si la cantidad NO salió del comprobante y el cero es un dato que falta.
   ///
@@ -1018,6 +1087,49 @@ model CostHistory {
   @@map("cost_history")
 }
 
+/// **Una suba de costo esperando que un propietario decida qué hacer.**
+///
+/// La fila nace al confirmar la factura, comparando el precio neto facturado
+/// contra el último **efectivamente abonado** del mismo proveedor, artículo y
+/// unidad. No bloquea nada: el operador guarda la compra normalmente y acá
+/// queda el aviso agrupado por factura.
+///
+/// Lo que esta tabla **no** hace es tocar el precio de venta. Ni cuando el
+/// propietario pide la revisión: eso sale como pedido hacia Ventas, que es el
+/// maestro de los precios de venta, y se publica sólo con su aprobación.
+model PriceReview {
+  id         String       @id @default(cuid())
+  documentId String
+  document   Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplierId String?
+  supplier   Supplier?    @relation(fields: [supplierId], references: [id])
+  unit       PurchaseUnit
+
+  /// El último precio neto efectivamente abonado. Nulo: sin referencia.
+  previousUnitNetPrice Decimal? @db.Decimal(18, 4)
+  /// El precio neto de esta factura: neto del renglón ÷ cantidad facturada.
+  currentUnitNetPrice  Decimal  @db.Decimal(18, 4)
+  /// Porcentaje, no fracción: 10.0000 = +10 %. Nulo sin referencia positiva.
+  increasePct          Decimal? @db.Decimal(12, 6)
+
+  decision    PriceReviewDecision @default(PENDIENTE)
+  decidedById String?
+  decidedBy   User?               @relation("RevisionDePrecioDecididaPor", fields: [decidedById], references: [id])
+  decidedAt   DateTime?
+
+  /// Quién confirmó la factura que disparó el aviso.
+  requestedById String
+  requestedBy   User     @relation("RevisionDePrecioPedidaPor", fields: [requestedById], references: [id])
+  createdAt     DateTime @default(now())
+
+  /// Un aviso por artículo, unidad y factura. Reconfirmar no duplica el aviso.
+  @@unique([documentId, productId, unit])
+  @@index([decision, createdAt])
+  @@map("price_reviews")
+}
+
 // ---------------------------------------------------------------------------
 // Precios de venta
 // ---------------------------------------------------------------------------
@@ -1182,6 +1294,8 @@ enum StockSyncStatus {
 
 enum DestinoIntegracion {
   CONTABILIDAD
+  /// Ventas y Caja: costos y pedidos de revisión de precio.
+  VENTAS
 }
 
 /// Estados del envío, con los nombres del publicador de referencia del contrato.
