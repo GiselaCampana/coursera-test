@@ -30,6 +30,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
        * una forma de pago ya elegidas por alguien. No las había elegido nadie.
        */
       vencimiento: dueDate ? toISODate(dueDate) : null,
+      /* El tipo de plazo, para que la pantalla sepa si es contra factura. */
+      tipoPlazo: term?.termType ?? null,
       plazo: term ? describeTerm(term) : 'Sin condición configurada',
       formaDePago: term?.paymentMethod ?? null,
       ivaTasa: conditions.tax?.ivaRate ?? null,

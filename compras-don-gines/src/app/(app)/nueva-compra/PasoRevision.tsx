@@ -281,7 +281,7 @@ export function PasoRevision({
       if (!respuesta.ok) throw new AppError(datos.error ?? 'No pudimos crear el proveedor.');
 
       setProveedoresDisponibles((prev) =>
-        prev.some((p) => p.id === datos.id) ? prev : [...prev, { id: datos.id, nombre: datos.nombre }],
+        prev.some((p) => p.id === datos.id) ? prev : [...prev, { id: datos.id, nombre: datos.nombre, cuit: proveedorCuit || null }],
       );
       setProveedorId(datos.id);
       setAltaProveedorAbierta(false);
@@ -383,7 +383,14 @@ export function PasoRevision({
    * inventados, sería agendar plata en un día que no acordó nadie. Se deja
    * vacía y la completa quien está mirando la factura, que es el que sabe.
    */
-  const contraFactura = comprobante.condiciones.plazo === 'NEXT_INVOICE';
+  /*
+   * El plazo es del proveedor ELEGIDO en la pantalla, no del que traía el
+   * comprobante. Con la carga por proveedor se puede cambiar acá mismo, y si
+   * esto quedara fijo en lo que vino cargado, elegir un proveedor que cobra
+   * contra factura no cambiaría el modo del campo de fecha.
+   */
+  const [tipoPlazo, setTipoPlazo] = useState(comprobante.condiciones.plazo);
+  const contraFactura = tipoPlazo === 'NEXT_INVOICE';
   /*
    * Sin condición configurada, los dos campos arrancan vacíos.
    *
@@ -538,6 +545,7 @@ export function PasoRevision({
          * cambiar de proveedor la fecha del viejo quedara puesta para el nuevo.
          */
         setVencimiento(datos.vencimiento ?? '');
+        setTipoPlazo(datos.tipoPlazo);
         setPlazoTexto(datos.plazo);
         setReferenciaPrecios({ proveedorId, precios: datos.preciosAbonados ?? [] });
         setFormaDePago(datos.formaDePago ?? '');
@@ -1410,51 +1418,7 @@ export function PasoRevision({
           ) : null}
           {altaProveedorAbierta ? (
             <>
-              <div className="fila fila-2">
-                <div className="campo">
-                  <label htmlFor="alta-proveedor-nombre">Nombre del proveedor</label>
-                  <input
-                    id="alta-proveedor-nombre"
-                    type="text"
-                    value={proveedorNombre}
-                    onChange={(e) => setProveedorNombre(e.target.value)}
-                  />
-                </div>
-                <div className="campo">
-                  <label htmlFor="alta-proveedor-cuit">CUIT</label>
-                  <input
-                    id="alta-proveedor-cuit"
-                    type="text"
-                    inputMode="numeric"
-                    value={proveedorCuit}
-                    onChange={(e) => setProveedorCuit(e.target.value)}
-                    placeholder="30-12345678-9"
-                  />
-                </div>
-              </div>
-              <p className="ayuda">
-                Queda con lo que se lee del papel. El plazo de pago y las tasas se cargan después en
-                Configuración → Proveedores; hasta entonces la fecha prevista de pago se completa a
-                mano.
-              </p>
-              <div className="acciones">
-                <button
-                  type="button"
-                  className="boton boton-secundario"
-                  onClick={() => setAltaProveedorAbierta(false)}
-                  disabled={proveedorGuardando}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  className="boton"
-                  onClick={crearProveedorRapido}
-                  disabled={proveedorGuardando}
-                >
-                  {proveedorGuardando ? 'Creando…' : 'Crear proveedor y continuar'}
-                </button>
-              </div>
+              {formularioProveedor}
             </>
           ) : (
             <div className="acciones">
@@ -1483,20 +1447,11 @@ export function PasoRevision({
           </p>
         ) : null}
         <div className="fila fila-2">
-          <div className="campo">
-            <label htmlFor="proveedor">Proveedor</label>
-            <select
-              id="proveedor"
-              value={proveedorId}
-              onChange={(e) => setProveedorId(e.target.value)}
-            >
-              <option value="">Elegí el proveedor…</option>
-              {proveedoresDisponibles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.nombre}
-                </option>
-              ))}
-            </select>
+          <div>
+            {selectorProveedor}
+            {cargaManual && proveedorElegido?.cuit ? (
+              <p className="ayuda">CUIT {proveedorElegido.cuit} · {plazoTexto ?? 'Consultando condición de pago…'}</p>
+            ) : null}
           </div>
           <div className="campo">
             <label htmlFor="fecha">Fecha de emisión</label>

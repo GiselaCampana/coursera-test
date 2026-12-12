@@ -11,6 +11,7 @@ import {
   createDocument,
   matchItemsToProducts,
   rejectDocument,
+  suggestDueDate,
   verificarDerivados,
   voidDocument,
   type ConfirmDocumentInput,
@@ -1740,6 +1741,21 @@ describe('factura contra factura', () => {
       data: { nextInvoiceDate: proximaFactura },
     });
   }
+
+  it('sugiere la próxima visita vigente y deja el pago sin fecha si falta', async () => {
+    const emision = '2026-08-22';
+    const sugerir = () => suggestDueDate(escenario.proveedorErrecaldeId, emision);
+
+    await condicionContraFactura(null);
+    expect((await sugerir()).dueDate).toBeNull();
+
+    await condicionContraFactura(new Date('2026-08-21T00:00:00Z'));
+    expect((await sugerir()).dueDate).toBeNull();
+
+    const proxima = new Date('2026-08-28T00:00:00Z');
+    await condicionContraFactura(proxima);
+    expect((await sugerir()).dueDate).toEqual(proxima);
+  });
 
   async function leerYAceptar() {
     const documento = await createDocument(escenario.operadorDevoto, escenario.sucursales.devoto);

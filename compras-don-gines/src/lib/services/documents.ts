@@ -2059,14 +2059,23 @@ export async function getDocumentForReview(user: AuthUser, documentId: string) {
 export async function suggestDueDate(supplierId: string, issueDateISO: string) {
   const issueDate = dateOnlyFromISO(issueDateISO);
   const conditions = await getSupplierConditions(supplierId, issueDate);
-  if (!conditions.term) return { dueDate: null, term: null, conditions };
-  return {
-    dueDate: computeDueDate(issueDate, conditions.term, {
-      proximaFactura: conditions.proximaFactura,
-    }),
-    term: conditions.term,
-    conditions,
-  };
+  const term = conditions.term;
+  const proximaFactura = conditions.proximaFactura;
+  /*
+   * Una próxima visita ANTERIOR a la emisión no sirve para agendar.
+   *
+   * Pasa con el proveedor que cobra factura contra factura: la visita que
+   * quedó cargada ya ocurrió, y calcular con ella da un vencimiento en el
+   * pasado. Sin fecha utilizable se devuelve nulo y la pantalla lo deja vacío,
+   * que es la misma regla de todo lo demás: una fecha que no eligió nadie no
+   * se inventa.
+   */
+  const dueDate = term
+    ? computeDueDate(issueDate, term, {
+        proximaFactura: proximaFactura && proximaFactura >= issueDate ? proximaFactura : null,
+      })
+    : null;
+  return { dueDate, term, conditions };
 }
 
 /**

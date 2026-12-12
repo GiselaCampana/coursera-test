@@ -66,6 +66,17 @@ test.describe('nueva compra desde el teléfono', () => {
     await expect(queso).toBeVisible();
     await expect(longaniza).toHaveCount(0);
     await page.getByRole('button', { name: 'Ver artículos habituales' }).click();
+
+    /*
+     * Cambiar de proveedor cambia los artículos habituales. Lo cubría la prueba
+     * de la línea productiva con su selector; acá se comprueba sobre la lista.
+     */
+    await proveedor.selectOption({ label: 'Distribución Errecalde' });
+    await expect(queso).toBeVisible();
+    await expect(longaniza).toHaveCount(0);
+    await proveedor.selectOption({ label: 'Los Calvos' });
+    await expect(longaniza).toBeVisible();
+
     await longaniza.click();
     await expect(page.getByText('1 artículo agregado')).toBeVisible();
     await sinScrollHorizontal(page);
