@@ -118,12 +118,34 @@ la extensión.
 
 ---
 
-## 5. Lo que falta del lado de Ventas
+## 5. El lado de Ventas, ya hecho
 
-Está detallado en `docs/PEDIDO-A-VENTAS-MAESTRO-Y-COSTOS.md`, listo para pegar en ese
-chat. En resumen: **una ruta** para leer el maestro, **una extensión del contrato** para
-los dos costos, y **una pantalla** en la ficha del artículo —hoy el costo se puede leer
-por API pero no hay ninguna pantalla que lo muestre—.
+Lo que pedía `docs/PEDIDO-A-VENTAS-MAESTRO-Y-COSTOS.md` está implementado en la rama
+`maestro-y-costos-compras` de `GiselaCampana/don-gines-ventas-caja` (pull request #6, en
+borrador), y el contrato quedó escrito en `docs/contrato-compras-costos.md` de ese
+repositorio:
+
+- `GET /api/v1/articulos` — el maestro, con todos los rubros, los artículos sin precio
+  vigente y los deshabilitados, paginado. Acá se lee con `pedirMaestroAVentas()`.
+- `articulo_id` y `costo_margen` en el contenido del costo, los dos opcionales. Acá viajan
+  con `VENTAS_CONTRATO_COSTO_V2=1`.
+- `POST /api/v1/compras/eventos` — la ruta de entrada, autenticada por la **firma** del
+  sobre.
+- La pantalla **Costos de Compras**, con los dos valores, la unidad y la vigencia.
+
+### El PLU se mueve, y el vínculo no
+
+`revisarVinculosContraElMaestro()` compara cada vínculo con el maestro:
+
+- Al artículo le cambiaron el PLU → se corrige la copia que guarda el vínculo. La
+  identidad es el identificador estable; el PLU es un atributo suyo.
+- El artículo ya no está en el maestro → el vínculo pasa a **revisión** y deja de
+  publicar. Si además su PLU viejo hoy es de otro artículo, el motivo lo nombra: publicar
+  por PLU le pondría nuestro costo a ese otro.
+
+Y la vigencia viaja como la **medianoche argentina** del día de la factura
+(`2026-12-12T03:00:00.000Z` para una factura del 12/12): con la medianoche UTC, la ficha
+de propietarios la mostraba el 11.
 
 ## 6. Lo que queda para el pase siguiente
 

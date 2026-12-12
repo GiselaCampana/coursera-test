@@ -245,6 +245,186 @@ export function cargarMaestroDeVentas(ruta?: string): ArticuloDeVentas[] {
   });
 }
 
+/**
+ * El maestro pedido a Ventas por su ruta, paginado.
+ *
+ * Es la ruta nueva de Ventas —`GET /api/v1/articulos`, con la capacidad
+ * `catalogo.maestro_consultar`—, separada del catálogo de la caja: trae todos
+ * los rubros, los artículos sin precio vigente y los deshabilitados, que son
+ * justo los que el catálogo de la caja deja afuera.
+ *
+ * La autorización va en dos encabezados: el token y el dispositivo. Ninguno se
+ * escribe acá ni queda en ningún registro.
+ */
+export async function pedirMaestroAVentas(
+  opciones: { url?: string; token?: string; dispositivo?: string; limite?: number } = {},
+): Promise<ArticuloDeVentas[]> {
+  const base = (opciones.url ?? process.env.VENTAS_MAESTRO_URL ?? '').trim();
+  const token = (opciones.token ?? process.env.VENTAS_MAESTRO_TOKEN ?? '').trim();
+  const dispositivo = (opciones.dispositivo ?? process.env.VENTAS_MAESTRO_DISPOSITIVO ?? '').trim();
+  if (!base || !token || !dispositivo) {
+    throw new ValidationError(
+      'Falta la ruta del maestro de Ventas o su autorización ' +
+        '(VENTAS_MAESTRO_URL, VENTAS_MAESTRO_TOKEN, VENTAS_MAESTRO_DISPOSITIVO).',
+    );
+  }
+
+  const limite = opciones.limite ?? 200;
+  const articulos: ArticuloDeVentas[] = [];
+  let cursor: number | null = null;
+  /* La paginación termina sola; la vuelta extra es para no colgarse si no. */
+  for (let pagina = 0; pagina < 200; pagina += 1) {
+    const url = new URL(base);
+    url.searchParams.set('limite', String(limite));
+    if (cursor !== null) url.searchParams.set('cursor', String(cursor));
+    const r = await fetch(url, {
+      headers: { authorization: `Bearer ${token}`, 'x-dispositivo': dispositivo },
+    });
+    if (!r.ok) {
+      throw new ValidationError(
+        `Ventas devolvió ${r.status} al pedirle el maestro de artículos. No se propuso ningún vínculo.`,
+      );
+    }
+    const cuerpo = (await r.json()) as { articulos?: unknown[]; cursor?: number | null };
+    for (const a of cuerpo.articulos ?? []) {
+      const o = a as Record<string, unknown>;
+      const id = typeof o.id === 'string' ? o.id : null;
+      const plu = typeof o.plu === 'number' ? o.plu : Number(o.plu);
+      if (!id || !Number.isInteger(plu)) {
+        throw new ValidationError('Ventas devolvió un artículo sin identificador o sin PLU.');
+      }
+      articulos.push({
+        id,
+        plu,
+        descripcion: String(o.descripcion ?? o.nombre ?? ''),
+        unidad: o.unidad === 'UNIT' ? 'UNIT' : 'KG',
+        codigos: Array.isArray(o.codigos) ? o.codigos.map(String) : [],
+        familiaComercial: typeof o.rubro === 'string' ? o.rubro : null,
+        habilitado: o.habilitado !== false,
+      });
+    }
+    cursor = typeof cuerpo.cursor === 'number' ? cuerpo.cursor : null;
+    if (cursor === null) break;
+  }
+  return articulos;
+}
+
+export interface RevisionDeVinculo {
+  productId: string;
+  articulo: string;
+  ventasArticuloId: string;
+  /** Qué se hizo: nada, se corrigió el PLU, o quedó a revisión. */
+  decision: 'SIN_CAMBIOS' | 'PLU_CORREGIDO' | 'A_REVISAR';
+  pluAnterior: number | null;
+  pluNuevo: number | null;
+  motivo: string | null;
+}
+
+/**
+ * **Revisa cada vínculo contra el maestro, y deja a revisión lo dudoso.**
+ *
+ * El PLU que guarda el vínculo es una copia del momento en que se vinculó, y
+ * el PLU se mueve: Ventas puede cambiárselo a un artículo, o reasignárselo a
+ * otro. Un costo publicado con la copia vieja puede llegar al artículo
+ * equivocado, y eso no se arregla después: queda un costo ajeno en la ficha de
+ * alguien.
+ *
+ * Qué hace con cada caso, y nada más que eso:
+ *
+ * - **El artículo sigue y su PLU cambió:** se corrige la copia. La identidad es
+ *   el identificador estable, no el número; el número es un atributo suyo.
+ * - **El artículo ya no está en el maestro:** queda a revisión. Si además su
+ *   PLU viejo hoy lo tiene otro artículo, se dice, porque es el caso peligroso:
+ *   publicar por PLU le pondría nuestro costo a ese otro.
+ *
+ * No fusiona nada, no cambia cantidades y no vincula a nadie. Un artículo a
+ * revisión no publica: `publicarUno` lo devuelve como `VINCULO_EN_REVISION`.
+ */
+export async function revisarVinculosContraElMaestro(
+  maestro: readonly ArticuloDeVentas[],
+  opciones: { aplicar?: boolean } = {},
+): Promise<{ revisados: number; corregidos: number; aRevisar: number; filas: RevisionDeVinculo[] }> {
+  const aplicar = opciones.aplicar !== false;
+  const porId = new Map(maestro.map((a) => [a.id, a]));
+  const porPlu = new Map<number, ArticuloDeVentas[]>();
+  for (const a of maestro) porPlu.set(a.plu, [...(porPlu.get(a.plu) ?? []), a]);
+
+  const vinculados = await prisma.product.findMany({
+    where: { ventasArticuloId: { not: null } },
+    orderBy: { internalCode: 'asc' },
+    select: {
+      id: true,
+      normalizedName: true,
+      ventasArticuloId: true,
+      ventasPlu: true,
+      ventasVinculo: true,
+    },
+  });
+
+  const filas: RevisionDeVinculo[] = [];
+  for (const p of vinculados) {
+    const ventasArticuloId = p.ventasArticuloId!;
+    const enMaestro = porId.get(ventasArticuloId);
+    const base = { productId: p.id, articulo: p.normalizedName, ventasArticuloId };
+
+    if (!enMaestro) {
+      const otro = (p.ventasPlu === null ? [] : (porPlu.get(p.ventasPlu) ?? [])).find(
+        (a) => a.id !== ventasArticuloId,
+      );
+      const motivo = otro
+        ? `El artículo vinculado no está en el maestro y su PLU ${p.ventasPlu} hoy es de ` +
+          `«${otro.descripcion}». Publicar por PLU le pondría este costo a ese otro artículo.`
+        : 'El artículo vinculado no está en el maestro de Ventas.';
+      if (aplicar && p.ventasVinculo !== 'EN_REVISION') {
+        await prisma.product.update({
+          where: { id: p.id },
+          data: { ventasVinculo: 'EN_REVISION', ventasVinculoNota: motivo },
+        });
+      }
+      filas.push({
+        ...base,
+        decision: 'A_REVISAR',
+        pluAnterior: p.ventasPlu,
+        pluNuevo: null,
+        motivo,
+      });
+      continue;
+    }
+
+    if (enMaestro.plu !== p.ventasPlu) {
+      if (aplicar) {
+        await prisma.product.update({
+          where: { id: p.id },
+          data: { ventasPlu: enMaestro.plu },
+        });
+      }
+      filas.push({
+        ...base,
+        decision: 'PLU_CORREGIDO',
+        pluAnterior: p.ventasPlu,
+        pluNuevo: enMaestro.plu,
+        motivo: `En Ventas el PLU de este artículo es ${enMaestro.plu}.`,
+      });
+      continue;
+    }
+
+    filas.push({
+      ...base,
+      decision: 'SIN_CAMBIOS',
+      pluAnterior: p.ventasPlu,
+      pluNuevo: enMaestro.plu,
+      motivo: null,
+    });
+  }
+
+  return {
+    revisados: filas.length,
+    corregidos: filas.filter((f) => f.decision === 'PLU_CORREGIDO').length,
+    aRevisar: filas.filter((f) => f.decision === 'A_REVISAR').length,
+    filas,
+  };
+}
+
 export interface VistaPreviaDeVinculos {
   maestro: number;
   locales: number;

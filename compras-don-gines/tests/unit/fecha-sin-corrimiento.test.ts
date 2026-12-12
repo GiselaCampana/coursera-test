@@ -1,5 +1,12 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { dateOnlyFromISO, formatDateAr, toDateOnly, toISODate, parseArDate } from '@/lib/datetime';
+import {
+  dateOnlyFromISO,
+  formatDateAr,
+  medianocheArgentina,
+  toDateOnly,
+  toISODate,
+  parseArDate,
+} from '@/lib/datetime';
 import { EZRA_ENCABEZADO } from '../fixtures/ezra';
 
 /**
@@ -130,5 +137,57 @@ describe('serializar y volver a leer devuelve el mismo día', () => {
         expect(toISODate(parseArDate(`${dia}/${mes}/${anio}`)!), `${iso} en ${huso}`).toBe(iso);
       }
     }
+  });
+});
+
+/**
+ * **Y lo que viaja a otro sistema es el instante, no la medianoche UTC.**
+ *
+ * Adentro, una fecha de calendario es la medianoche UTC de su día, y con los
+ * accesores UTC eso no se corre nunca. Afuera sí: la ficha de propietarios de
+ * Ventas muestra en hora argentina, y la medianoche UTC del 12/12 son las 21:00
+ * del 11/12 en Buenos Aires. Por eso lo que se publica es el instante en que
+ * ese día empezó acá.
+ */
+describe('la medianoche argentina de una fecha de calendario', () => {
+  it('es tres horas después de la medianoche UTC, en cualquier huso de la máquina', () => {
+    for (const huso of HUSOS) {
+      process.env.TZ = huso;
+      expect(
+        medianocheArgentina(dateOnlyFromISO('2026-12-12')).toISOString(),
+        `en ${huso}`,
+      ).toBe('2026-12-12T03:00:00.000Z');
+    }
+  });
+
+  it('se lee como ese mismo día en Buenos Aires, y un milisegundo antes no', () => {
+    const instante = medianocheArgentina(dateOnlyFromISO('2026-12-12'));
+    const dia = (d: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+    expect(dia(instante)).toBe('2026-12-12');
+    expect(dia(new Date(instante.getTime() - 1)), 'es el comienzo del día').toBe('2026-12-11');
+  });
+
+  it('la medianoche UTC, en cambio, se lee un día antes', () => {
+    /* El defecto que esto corrige, escrito para que no vuelva en silencio. */
+    const utc = dateOnlyFromISO('2026-12-12');
+    expect(
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(utc),
+    ).toBe('2026-12-11');
+  });
+
+  it('toma el día de la fecha, no la hora con que se anotó', () => {
+    const aMediodia = new Date('2026-03-15T12:00:00Z');
+    expect(medianocheArgentina(aMediodia).toISOString()).toBe('2026-03-15T03:00:00.000Z');
   });
 });

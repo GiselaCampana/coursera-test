@@ -68,11 +68,33 @@ export interface CostoPublicado {
    * percepciones, que es el término correcto contra una venta neta.
    */
   costo_margen?: string;
+  /**
+   * El identificador estable del artículo en el maestro de Ventas.
+   *
+   * **El PLU no alcanza para decir a quién se le pone el costo.** Es un número
+   * de catálogo: se cambia, y se reasigna a otro artículo. Un costo publicado
+   * sólo por PLU llega al artículo que hoy tiene ese número, que puede no ser
+   * el que compramos.
+   *
+   * Cuando este campo viaja, Ventas resuelve por él y el PLU queda informativo:
+   * el costo llega al artículo correcto aunque su PLU haya cambiado. Si el
+   * identificador no existe del otro lado, el costo queda en revisión en vez de
+   * caer en otro artículo.
+   *
+   * Va en la misma extensión que `costo_margen` —el mismo despliegue del otro
+   * lado— y por eso lo enciende la misma variable.
+   */
+  articulo_id?: string;
 }
 
 /** ¿El contrato del otro lado ya admite los dos costos? */
 export function admiteCostoParaMargen(): boolean {
   return (process.env.VENTAS_CONTRATO_COSTO_V2 ?? '').trim() === '1';
+}
+
+/** ¿Y el identificador estable del artículo? La misma extensión. */
+export function admiteArticuloEstable(): boolean {
+  return admiteCostoParaMargen();
 }
 
 /**

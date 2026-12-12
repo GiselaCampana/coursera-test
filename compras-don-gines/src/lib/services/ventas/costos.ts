@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { Decimal } from '@/lib/money';
-import { ahora } from '@/lib/datetime';
+import { ahora, medianocheArgentina } from '@/lib/datetime';
 import {
   CONTRATO_CATALOGO,
+  admiteArticuloEstable,
   admiteCostoParaMargen,
   canonico,
   claveDeCosto,
@@ -36,7 +37,13 @@ import {
  *    afirmar que sea la unidad del catálogo de Ventas. Antes de encender el
  *    envío hay que confirmar la unidad por PLU contra ese catálogo.
  * 2. **Sin PLU numérico no se publica.** El contrato pide un entero de 1 a
- *    99999 y nuestro código interno es texto.
+ *    99999 y nuestro código interno es texto. Y el PLU que viaja es el del
+ *    artículo **vinculado**, no el código interno de acá.
+ *
+ *    El que identifica al destino, igual, no es el PLU: es el identificador
+ *    estable del maestro, que viaja en `articulo_id` con la extensión del
+ *    contrato. El PLU es un número de catálogo —se cambia, se reasigna— y un
+ *    costo que viaje sólo con él llega al artículo que hoy tenga ese número.
  * 3. **No se inventa el marcaje.** `marcaje_previsto` admite nulo y viaja nulo
  *    hasta que esté acordado con Ventas si es factor o porcentaje.
  *
@@ -77,6 +84,15 @@ export type MotivoPendiente =
   | 'UNIDAD_DISTINTA_A_LA_DEL_ARTICULO'
   | 'COSTO_NO_POSITIVO'
   | 'SIN_FECHA_DE_VIGENCIA'
+  /**
+   * El identificador del maestro no tiene la forma que exige el contrato.
+   *
+   * Ventas lo valida como UUID y rechaza el costo **entero** si no lo es, con
+   * «el costo no cumple el contrato», que no dice cuál era el problema. Mejor
+   * no mandarlo y decirlo acá: mandarlo sin el identificador sería volver a
+   * publicar por PLU, que es justo lo que se está dejando de hacer.
+   */
+  | 'ARTICULO_SIN_IDENTIFICADOR_VALIDO'
   | 'YA_PUBLICADO';
 
 export interface CostoPendienteDePublicar {
@@ -191,6 +207,9 @@ async function publicarUno(
   if (costo === null) return pendiente('COSTO_NO_POSITIVO');
   const costoNeto = r.costoNeto === null ? null : importeDelContrato(r.costoNeto);
   if (!r.vigenteDesde) return pendiente('SIN_FECHA_DE_VIGENCIA');
+  if (admiteArticuloEstable() && !/^[0-9a-f-]{36}$/i.test(r.ventasArticuloId)) {
+    return pendiente('ARTICULO_SIN_IDENTIFICADOR_VALIDO');
+  }
 
   /* Reconfirmar una factura no publica otra versión del mismo costo. */
   if (documentId) {
@@ -214,12 +233,21 @@ async function publicarUno(
     costo,
     /* Sin acordar si es factor o porcentaje. El contrato admite el nulo. */
     marcaje_previsto: null,
-    vigente_desde: r.vigenteDesde.toISOString(),
     /*
-     * El segundo valor viaja sólo cuando el contrato lo admite: v1 es
-     * `.strict()` y rechazaría el costo entero por un campo de más.
+     * El instante en que empezó el día de la factura **en Buenos Aires**.
+     *
+     * Acá la fecha de emisión es la medianoche UTC de su día; mandada así, la
+     * ficha de propietarios —que muestra en hora argentina— la corría al día
+     * anterior: «vigente desde 11/12» para una factura del 12/12. Y el costo
+     * regía desde las 21:00 del día anterior, que tampoco era cierto.
+     */
+    vigente_desde: medianocheArgentina(r.vigenteDesde).toISOString(),
+    /*
+     * Los dos campos de la extensión viajan sólo cuando el contrato los admite:
+     * v1 es `.strict()` y rechazaría el costo entero por un campo de más.
      */
     ...(admiteCostoParaMargen() && costoNeto !== null ? { costo_margen: costoNeto } : {}),
+    ...(admiteArticuloEstable() ? { articulo_id: r.ventasArticuloId } : {}),
   };
   const clave = claveDeCosto(r.productId, version);
   const sobre: SobreDeVentas = sobreDeCosto(contenido, {

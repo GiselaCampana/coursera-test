@@ -1,5 +1,21 @@
 # Pedido a Ventas y Caja — maestro de artículos y los dos costos
 
+> **Estado: contestado y hecho.** Las tres cosas de abajo están implementadas del lado de
+> Ventas, en la rama `maestro-y-costos-compras` del repositorio
+> `GiselaCampana/don-gines-ventas-caja` (pull request #6, en borrador). El contrato
+> acordado quedó escrito en `docs/contrato-compras-costos.md` de ese repositorio. Lo que
+> se agregó además, y no estaba en este pedido:
+>
+> - `articulo_id` en el contenido del costo: el destino lo decide el **identificador
+>   estable**, no el PLU, que se cambia y se reasigna. Sin él, un costo puede llegar al
+>   artículo equivocado.
+> - `POST /api/v1/compras/eventos`: la ruta de entrada. El receptor existía pero sólo lo
+>   alcanzaba el simulador, así que no había por dónde publicar de verdad.
+> - La vigencia se manda como la **medianoche argentina** del día de la factura, y la
+>   pantalla fija ese huso. Antes se veía un día antes.
+>
+> Este documento queda como el pedido original, para leer qué se pidió y por qué.
+
 Para pegar en el chat de Ventas y Caja. Son **tres cosas**: una ruta de lectura, una
 extensión del contrato de costos y una pantalla. Nada de esto cambia un precio de venta.
 
