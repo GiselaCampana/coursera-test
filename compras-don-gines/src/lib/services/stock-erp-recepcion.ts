@@ -178,13 +178,35 @@ export interface RenglonDeRecepcion {
   unidadDeExistencia: string | null;
   factorUsado: string | null;
   piezas: number | null;
+  /**
+   * El peso medido en la recepción, si alguien lo pesó en balanza. Es el único
+   * peso que puede reemplazar la cantidad del comprobante.
+   */
   pesoRealKg: string | null;
+  /**
+   * El peso impreso en el comprobante. No reemplaza la cantidad: es lo que el
+   * proveedor dice que pesa, no lo que pesó la balanza.
+   */
+  pesoFacturadoKg: string | null;
   saldoAnterior: string | null;
   saldoPrevisto: string | null;
   /** Lo que entra por el otro papel vinculado (remito ↔ factura), en la unidad del papel. */
   cantidadCubierta: string;
   /** Qué papeles lo cubren, para mostrarlo. */
   cubiertoPor: string | null;
+}
+
+/**
+ * El peso físico que queda escrito en `StockLedger.realWeightKg`. Si la
+ * recepción se pesó, ese peso manda; si no, el peso impreso en el comprobante
+ * es el único dato de peso que existe y se guarda igual, porque perderlo
+ * dejaría el movimiento sin peso para valorizar. Nunca suma los dos.
+ */
+export function pesoQueEntraAlLibro(renglon: {
+  pesoRealKg: string | null;
+  pesoFacturadoKg: string | null;
+}): string | null {
+  return renglon.pesoRealKg ?? renglon.pesoFacturadoKg;
 }
 
 export interface VistaPreviaDeRecepcion {
@@ -303,6 +325,7 @@ export async function vistaPreviaDeRecepcion(
       factorUsado: null as string | null,
       piezas: it.pieceCount,
       pesoRealKg: it.receivedWeightKg?.toString() ?? null,
+      pesoFacturadoKg: it.totalWeightKg?.toString() ?? null,
       saldoAnterior: null as string | null,
       saldoPrevisto: null as string | null,
       cantidadCubierta: '0',
@@ -833,7 +856,9 @@ export function huellaDeRecepcion(datos: {
         new Decimal(r.cantidadFacturada).toString(),
         r.unidadFacturada,
         r.piezas === null ? 'sin-piezas' : String(r.piezas),
-        r.pesoRealKg === null ? 'sin-peso' : new Decimal(r.pesoRealKg).toString(),
+        pesoQueEntraAlLibro(r) === null
+          ? 'sin-peso'
+          : new Decimal(pesoQueEntraAlLibro(r)!).toString(),
         r.factorUsado ?? 'sin-presentacion',
         datos.receivedAt.toISOString(),
       ].join('|'),
@@ -1383,7 +1408,7 @@ async function aplicar(
                 ${`${clave}:${r.documentItemId}`}, ${posterior.toString()}::numeric,
                 ${doc.id}, ${r.documentItemId},
                 ${r.cantidadFacturada}::numeric, ${r.unidadFacturada}::"StockUnit",
-                ${r.piezas}, ${r.pesoRealKg}::numeric, ${r.factorUsado}::numeric,
+                ${r.piezas}, ${pesoQueEntraAlLibro(r)}::numeric, ${r.factorUsado}::numeric,
                 'Recepción de compra', now())`;
 
       if (saldoActual) {

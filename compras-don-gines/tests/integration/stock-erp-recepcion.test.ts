@@ -1774,6 +1774,31 @@ describe('escenarios completos', () => {
     expect(new Decimal(conPiezas.realWeightKg!.toString()).equals(new Decimal('2.5'))).toBe(true);
   });
 
+  it('el peso impreso en el comprobante llega al libro pero no reemplaza la cantidad', async () => {
+    /*
+     * Los dos pesos son datos distintos: el que imprime el proveedor y el que
+     * marca la balanza. Sólo el segundo puede cambiar lo que entra. El
+     * primero se guarda igual, porque si no el movimiento queda sin peso y
+     * después no hay con qué valorizar los kilos.
+     */
+    const p = await articulo('9101', 'KG');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad: '3', pesoKg: '2.8' }],
+    });
+
+    await recibir(doc.id);
+
+    const saldo = await prisma.stockBalance.findFirstOrThrow({ where: { productId: p.id } });
+    expect(new Decimal(saldo.quantity.toString()).equals(new Decimal('3')), 'entran 3').toBe(true);
+    const mov = await prisma.stockLedger.findFirstOrThrow({
+      where: { productId: p.id, type: 'PURCHASE_IN' },
+    });
+    expect(new Decimal(mov.realWeightKg!.toString()).equals(new Decimal('2.8'))).toBe(true);
+    expect(new Decimal(mov.invoicedQuantity!.toString()).equals(new Decimal('3'))).toBe(true);
+  });
+
   it('37. BOLSA GRANDE, código 4249, 3 UNIT: gasto sin impacto', async () => {
     /*
      * El caso que motivó separar gastos de mercadería. Una bolsa de embalaje
