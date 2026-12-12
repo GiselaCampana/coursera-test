@@ -233,6 +233,32 @@ enum PurchaseUnit {
   UNIT
 }
 
+/// Para qué se compró: la empresa o un local puntual.
+enum PurchaseMode {
+  GENERAL
+  ENTREGA_DIRECTA
+}
+
+/// En qué estado está un costo publicado hacia Ventas y Caja.
+enum VentasPublicationStatus {
+  /// Anotado, todavía no salió. Es el estado de todo mientras el envío real
+  /// está apagado.
+  PENDIENTE
+  /// Ventas lo aplicó, o contestó que ya lo tenía.
+  ENVIADO
+  /// Llegó y alguien tiene que mirarlo, o fue rechazado por algo nuestro.
+  /// Reintentarlo no cambiaría nada.
+  REVISION
+}
+
+/// De dónde salió un costo publicado.
+enum VentasCostOrigin {
+  /// De una factura confirmada.
+  COMPRA
+  /// De la carga inicial del último costo vigente por artículo.
+  CARGA_INICIAL
+}
+
 /// FETEABLE: se vende feteado (precio por 100 g, 1/4 kg y por pieza).
 /// AL_CORTE: se vende al corte (precio por kilo y por horma).
 enum SaleMode {
@@ -351,6 +377,7 @@ model Product {
   purchaseMovements PurchaseMovement[]
   stockOutbox       StockOutbox[]
   costHistory       CostHistory[]
+  ventasCosts       VentasCostPublication[]
   pricingRules      PricingRule[]
   salePrices        SalePriceHistory[]
   salesMovements    SalesMovement[]
@@ -482,6 +509,19 @@ model Document {
   /// Letra de la factura: A, B, C, M, X…
   letter  String?
 
+  /// ¿Es una compra para la empresa o una entrega a un local?
+  ///
+  /// `GENERAL` es la compra que no pertenece a una sucursal: se confirma sin
+  /// asignarle un local arbitrario. `ENTREGA_DIRECTA` es el camión que descarga
+  /// en el local, y es el modo de siempre: por eso es el valor por omisión y
+  /// una carga que no lo informa se comporta igual que antes.
+  ///
+  /// `branchId` sigue siendo la sucursal donde se carga el comprobante, no un
+  /// reparto de la mercadería, y no participa de la deduplicación
+  /// —`uniq_document_number` nunca la incluyó—, así que la misma factura
+  /// cargada desde otro local sigue siendo la misma factura.
+  purchaseMode PurchaseMode @default(ENTREGA_DIRECTA)
+
   /// Motivo de la nota de crédito. Null en facturas y remitos.
   creditReason      CreditReason?
   /// La factura que esta nota de crédito corrige, cuando se sabe cuál es.
@@ -555,6 +595,7 @@ model Document {
   purchaseMovements PurchaseMovement[]
   stockOutbox       StockOutbox[]
   costHistory       CostHistory[]
+  ventasCosts       VentasCostPublication[]
 
   @@unique([supplierId, docType, pointOfSale, number, dedupeKey], name: "uniq_document_number")
   @@index([branchId, issueDate])
@@ -884,6 +925,79 @@ model CostHistory {
   @@index([productId, date])
   @@map("cost_history")
 }
+/// **Un costo publicado hacia Ventas y Caja, con su versión.**
+///
+/// Es las dos cosas a la vez, a propósito: el registro de qué costo se le
+/// informó a Ventas para cada artículo, y la bandeja de salida de ese envío.
+/// Separarlas daría dos tablas que hay que mantener de acuerdo, y la pregunta
+/// que importa —«¿qué versión del costo de este PLU mandamos, y entró?»— se
+/// contesta mirando una sola fila.
+///
+/// La versión es **por artículo** y la asigna esta aplicación: Ventas la usa
+/// como clave junto al producto, ignora la repetida y guarda la que llega
+/// fuera de orden para que rija por su vigencia.
+model VentasCostPublication {
+  id String @id @default(cuid())
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  /// El PLU **tal como se publicó**, numérico, como lo exige el contrato.
+  ///
+  /// Copiado y no leído del artículo cada vez: si mañana alguien corrige el
+  /// código interno, esta publicación ya salió con el anterior y el registro
+  /// tiene que decir cuál se mandó.
+  plu Int
+
+  version Int
+
+  costo           Decimal  @db.Decimal(18, 4)
+  /// Nulo mientras no esté acordado con Ventas si es factor o porcentaje. El
+  /// contrato admite el nulo; inventarlo sería publicar un margen que nadie
+  /// eligió.
+  marcajePrevisto Decimal? @db.Decimal(9, 4)
+  vigenteDesde    DateTime
+
+  /// La clave del sobre: un UUID determinista de (artículo, versión). Es lo
+  /// que hace que un reintento sea el mismo evento para Ventas.
+  publicacionId String @unique
+
+  origen VentasCostOrigin
+
+  /// La factura que originó el costo. Nula en la carga inicial.
+  documentId String?
+  document   Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  /// El sobre entero, armado y firmado al encolar.
+  ///
+  /// No se reconstruye al reenviar: si se reconstruyera, un reintento de la
+  /// semana que viene lo armaría con otro `emitidoEn`, la firma cambiaría y el
+  /// receptor vería un contenido distinto con la misma clave.
+  sobre     Json
+  sobreHash String
+
+  estado   VentasPublicationStatus @default(PENDIENTE)
+  intentos Int                     @default(0)
+
+  proximoIntentoEn DateTime?
+  /// El motivo del último fallo. Nunca el pedido: no lleva secretos ni firmas.
+  ultimoError      String?
+  /// Qué contestó Ventas: APLICADA, YA_RECIBIDA, EN_REVISION,
+  /// IGNORADA_VERSION_ANTERIOR o RECHAZADA con su código.
+  respuesta        String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  lastTriedAt DateTime?
+  enviadoEn   DateTime?
+
+  /// Una sola publicación por artículo y versión, impuesta por la base.
+  @@unique([productId, version])
+  @@index([estado, createdAt])
+  @@index([plu])
+  @@map("ventas_cost_publications")
+}
+
 
 // ---------------------------------------------------------------------------
 // Precios de venta

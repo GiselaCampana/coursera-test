@@ -69,6 +69,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
           ? { nombre: document.readSupplierName, cuit: document.readSupplierCuit }
           : null,
       tipo: document.docType,
+      modalidadCompra: document.purchaseMode,
       letra: document.letter,
       motivoCredito: document.creditReason,
       comprobanteRelacionadoId: document.relatedDocumentId,

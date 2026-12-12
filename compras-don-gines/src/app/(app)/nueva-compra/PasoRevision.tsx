@@ -114,6 +114,14 @@ export function PasoRevision({
   const [tipo, setTipo] = useState<'FACTURA' | 'REMITO' | 'NOTA_CREDITO'>(comprobante.tipo);
   const esNotaDeCredito = tipo === 'NOTA_CREDITO';
   const [letra, setLetra] = useState(vacio(comprobante.letra));
+  /*
+   * Para qué se compró. Arranca en entrega directa, que es el modo de siempre:
+   * el camión que descarga en el local. «Compra general» es la compra de la
+   * empresa, que se confirma sin asignarle un local arbitrario.
+   */
+  const [modalidad, setModalidad] = useState<'GENERAL' | 'ENTREGA_DIRECTA'>(
+    comprobante.modalidadCompra ?? 'ENTREGA_DIRECTA',
+  );
   const [puntoDeVenta, setPuntoDeVenta] = useState(comprobante.puntoDeVenta);
   const [numero, setNumero] = useState(comprobante.numero);
   const [fecha, setFecha] = useState(comprobante.fecha ?? hoy);
@@ -578,6 +586,7 @@ export function PasoRevision({
         motivo: esNotaDeCredito ? motivoCredito : undefined,
         relatedDocumentId: esNotaDeCredito ? facturaRelacionada || null : undefined,
         letter: letra || null,
+        purchaseMode: esNotaDeCredito ? undefined : modalidad,
         pointOfSale: puntoDeVenta.trim(),
         number: numero.trim(),
         issueDate: fecha,
@@ -1086,6 +1095,23 @@ export function PasoRevision({
               <option value="REMITO">Remito</option>
               <option value="NOTA_CREDITO">Nota de crédito</option>
             </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="modalidad-compra">Destino de la compra</label>
+            <select
+              id="modalidad-compra"
+              value={modalidad}
+              onChange={(e) => setModalidad(e.target.value as 'GENERAL' | 'ENTREGA_DIRECTA')}
+            >
+              <option value="ENTREGA_DIRECTA">Entrega directa en el local</option>
+              <option value="GENERAL">Compra general de la empresa</option>
+            </select>
+            {modalidad === 'GENERAL' ? (
+              <p className="ayuda">
+                Una compra general no se asigna a un local: queda una sola factura y una sola
+                deuda, y la mercadería se reparte cuando se declara dónde entró.
+              </p>
+            ) : null}
           </div>
           <div className="campo">
             <label htmlFor="letra">Letra</label>

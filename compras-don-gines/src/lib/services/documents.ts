@@ -38,6 +38,7 @@ import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { findSupplierByReading, getSupplierConditions } from '@/lib/services/suppliers';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
+import { anotarCostosDeFactura } from '@/lib/services/ventas/costos';
 import { correccionesManuales } from '@/lib/domain/correcciones-manuales';
 import { seAnotanIngresosEnLaBandeja } from '@/lib/services/integracion-de-escritura';
 import {
@@ -439,6 +440,12 @@ export interface ConfirmDocumentInput {
   documentId: string;
   supplierId: string;
   docType?: 'FACTURA' | 'REMITO';
+  /**
+   * `GENERAL` para la compra de la empresa, que no pertenece a un local;
+   * `ENTREGA_DIRECTA` —el valor por omisión— para el camión que descarga en la
+   * sucursal. Una compra general se confirma sin asignarle un local arbitrario.
+   */
+  purchaseMode?: 'GENERAL' | 'ENTREGA_DIRECTA';
   letter?: string | null;
   pointOfSale: string;
   number: string;
@@ -854,6 +861,11 @@ export async function confirmDocument(
       data: {
         supplierId: supplier.id,
         docType: input.docType ?? 'FACTURA',
+        /*
+         * Para qué se compró. `ENTREGA_DIRECTA` por omisión, que es el modo de
+         * siempre: así una carga que no lo informa se comporta igual que antes.
+         */
+        purchaseMode: input.purchaseMode ?? 'ENTREGA_DIRECTA',
         letter: input.letter ?? null,
         pointOfSale,
         number,
@@ -1069,6 +1081,16 @@ export async function confirmDocument(
      * el estado que esto viene a impedir.
      */
     await verificarDerivados(tx, document.id, costed.length, toDecimal(report.computed.totalCost));
+
+    /*
+     * Y el costo de cada artículo, anotado para Ventas y Caja.
+     *
+     * Anotar no es enviar: deja la fila con el sobre exacto que pide
+     * `compras.catalogo` v1 y nada sale a la red. El envío de verdad está
+     * apagado hasta que exista el receptor —hoy Ventas no tiene ruta pública ni
+     * conexión real— y hasta que se revise qué costos históricos se mandan.
+     */
+    await anotarCostosDeFactura(tx, document.id);
 
     return { scheduleId: schedule.id };
   });
