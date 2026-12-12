@@ -58,6 +58,19 @@ hay medición se guarda el del comprobante, porque perderlo deja el movimiento s
 con el que valorizar. Nunca suma los dos. Más una prueba que fija la distinción con dos
 números distintos (cantidad 3, peso 2,8) para que no vuelva a pasar inadvertido.
 
+### Y tenía una prueba de CI rota que nadie había corrido
+
+El piloto cambió el flujo de `nueva-compra` (+462 líneas: metió un paso de artículos
+entre el proveedor y la revisión) y actualizó `tests/e2e/carga.spec.ts`, pero **no**
+`tests/e2e/carga-manual.spec.ts`, que **sí está en la lista de CI**. Esa prueba abría un
+comprobante leído, tocaba «completar a mano» y esperaba caer en «Revisar los datos»;
+ahora cae en los artículos del proveedor, y el paso de revisión del editor además se
+titula «Cargar artículos y comprobante». Fallaba por las dos cosas.
+
+Como la rama nunca tuvo una corrida de CI, nadie lo había visto. Actualizada acá: avanza
+por el paso nuevo y espera la sección de artículos, que es lo que la prueba verifica de
+verdad, en vez de un título que cambió de nombre.
+
 ---
 
 ## 2. Lo que construí en este pase
@@ -91,12 +104,23 @@ el modo de siempre: una carga que no la informa se comporta igual que antes).
 `supplierId, docType, pointOfSale, number, dedupeKey`). Verificado con una prueba: la
 misma factura general cargada desde otro local es rechazada como duplicado.
 
+En la pantalla es un selector «Destino de la compra» en la cabecera, con entrega directa
+primero. No aparece en una nota de crédito.
+
 ### 2.3 Pesos en la confirmación
 
 `DocumentItem` suma `invoicedWeightBasis`, `invoicedWeightIsMeasured`, `grossWeightKg`,
 `tarePerPackageKg`, `weightOrigin` y `weightCorrectionReason`, junto al
 `receivedWeightKg` que ya existía. `confirmDocument` resuelve el neto con el dominio de
 arriba y frena la confirmación nombrando el renglón y el campo corregible.
+
+En la pantalla es un panel por renglón pesable: base del peso del comprobante, bruto
+medido, tara por pieza, la tara total y el peso sin caja como ayuda, el neto real —o la
+corrección del calculado, con motivo— y el resultado en una línea: «Entran 9,700 kg
+(bruto menos tara)». Calcula con el **mismo** `resolverPeso` que el servidor, y muestra
+los problemas atados al campo que hay que corregir en vez de esperar el rechazo de la
+confirmación. Sin medición completa dice que el peso queda pendiente y que la factura se
+puede confirmar igual.
 
 ### 2.4 Suba de costo y decisión de los propietarios
 

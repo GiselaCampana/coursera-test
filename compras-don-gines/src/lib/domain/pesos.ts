@@ -178,7 +178,7 @@ export function resolverPeso(m: MedicionDeclarada): PesoResuelto {
     problemas.push({
       code: 'TARA_SIN_BULTOS',
       field: 'bultos',
-      message: 'Para repartir la tara hace falta saber cuántos bultos son.',
+      message: 'Completá las piezas del renglón para poder repartir la tara.',
     });
   }
 

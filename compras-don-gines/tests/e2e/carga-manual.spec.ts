@@ -247,7 +247,27 @@ test.describe('el editor de un comprobante leído sigue funcionando', () => {
     const puerta = page.locator('[data-prueba="completar-a-mano"]');
     await expect(puerta).toBeVisible();
     await puerta.click();
-    await expect(page.getByRole('heading', { name: 'Revisar los datos' })).toBeVisible();
+
+    /*
+     * La carga móvil metió un paso de artículos entre el proveedor y la
+     * revisión, así que completar a mano ya no cae directo en «Revisar los
+     * datos»: cae en los artículos del proveedor, y de ahí se avanza.
+     *
+     * Esta prueba quedó sin actualizar cuando se agregó ese paso —el commit que
+     * lo agregó tocó `carga.spec.ts` y no éste— y fallaba acá, en una prueba que
+     * sí corre en CI.
+     */
+    await expect(
+      page.getByRole('heading', { name: /Artículos de Distribuidora Ezra/ }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Revisar renglones' }).click();
+    /*
+     * El paso de revisión del editor se titula «Cargar artículos y
+     * comprobante», no «Revisar los datos» como el de la carga nueva. Lo que
+     * importa acá es la sección de artículos con sus clasificaciones, así que
+     * se espera eso y no un título que cambió de nombre.
+     */
+    await expect(page.getByRole('heading', { name: 'Artículos', exact: true })).toBeVisible();
 
     /* Seis renglones, cada uno con su clasificación ya resuelta. */
     const clases = page.locator('[data-prueba="clasificacion"]');

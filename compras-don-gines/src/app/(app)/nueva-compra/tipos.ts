@@ -142,6 +142,8 @@ export interface ComprobanteRevision {
    */
   proveedorLeido: { nombre: string | null; cuit: string | null } | null;
   tipo: 'FACTURA' | 'REMITO' | 'NOTA_CREDITO';
+  /** Para qué se compró: la empresa o un local puntual. */
+  modalidadCompra?: 'GENERAL' | 'ENTREGA_DIRECTA' | null;
   letra: string | null;
   puntoDeVenta: string;
   numero: string;
