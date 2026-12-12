@@ -504,7 +504,25 @@ export function PasoRevision({
     setArticulos((prev) => prev.filter((a) => a.clave !== clave));
   };
 
-  const cargaManual = comprobante.estado === 'BORRADOR' && comprobante.paginas.length === 0;
+  /**
+   * ¿Esto es una carga que empieza en blanco, o el editor de algo ya leído?
+   *
+   * Una carga manual es un comprobante que **no tiene nada**: ni imágenes ni
+   * renglones. Ahí la pantalla arranca por los artículos del proveedor, que es
+   * lo único por donde se puede empezar.
+   *
+   * Los renglones hacen falta en la condición, y no son un detalle. Sin ellos,
+   * un comprobante **leído** cuyas imágenes no están —la factura de Ezra que se
+   * siembra con sus seis renglones, o un borrador al que alguien le borró las
+   * fotos— se abría como si fuera una carga en blanco: título «Carga manual» y
+   * la lista de artículos del proveedor por delante, con sus seis renglones ya
+   * cargados más abajo. Volver a completar a mano lo que ya se leyó es
+   * exactamente lo que esa pantalla no tiene que pedir.
+   */
+  const cargaManual =
+    comprobante.estado === 'BORRADOR' &&
+    comprobante.paginas.length === 0 &&
+    comprobante.articulos.length === 0;
   const articulosDelProveedor = cargaManual && proveedorId
     ? productosDisponibles.filter((producto) => producto.proveedorIds?.includes(proveedorId))
     : [];

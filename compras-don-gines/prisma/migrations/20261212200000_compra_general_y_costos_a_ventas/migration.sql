@@ -50,3 +50,9 @@ ALTER TABLE "ventas_cost_publications"
     REFERENCES "products" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
   ADD CONSTRAINT "ventas_cost_publications_documentId_fkey" FOREIGN KEY ("documentId")
     REFERENCES "documents" ("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- El costo sin impuestos, al lado del comercial. No viaja: el contrato de
+-- Ventas tiene un solo campo de costo. Se guarda porque ese campo único
+-- alimenta dos cosas que piden números distintos —la ficha del propietario y el
+-- margen sobre venta neta— y hace falta tener los dos para poder separarlos.
+ALTER TABLE "ventas_cost_publications" ADD COLUMN "costoNeto" DECIMAL(18,4);

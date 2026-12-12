@@ -68,32 +68,49 @@ porque así se pidió.
 
 ---
 
-## 3. El costo que se publica es el NETO, no el de Compras
+## 3. El costo que se publica es el comercial, y el neto va guardado
 
-El hallazgo que más cambia el número. `DocumentItem.unitCost` lleva IVA y percepciones:
-para una factura de $9.200/kg al 21 %, vale **$11.132**. Y Ventas calcula
+**La definición funcional, que es la que manda.** El costo comercial —el que mira un
+propietario en la ficha para decidir un precio— es el **neto después de bonificaciones,
+más el IVA, más las percepciones atribuibles**. En el ejemplo probado, una factura de
+$9.200/kg al 21 %: la ficha muestra **$11.132/kg**. Es `DocumentItem.unitCost`, el costo
+que el dominio de costeo ya arma con la política vigente, y es el que viaja en
+`contenido.costo`. El mismo criterio rige para una factura nueva y para la carga inicial
+de costos históricos: ahí el número sale de `CostHistory.unitCost`, que es el costo
+comercial de aquella compra.
+
+**Y el mismo campo tiene otro uso.** `costo` es también lo que Ventas congela en cada
+renglón vendido (`costosVigentes` → `congelarRenglones`) y con lo que calcula
 
 > «Ganancia bruta comercial = venta **neta** − costo de lo vendido»
 
-congelando el costo vigente en cada renglón vendido (`congelarRenglones`, que usa
-`netoSinIva` del lado de la venta). Publicar el costo con IVA contra una venta neta
-infla el costo un 21 % y muestra un margen que no existe, en la ficha del artículo y en
-el informe de decisiones.
+Contra una venta neta, el término correcto de esa resta no es el costo comercial: el
+margen saldría más chico del que es. Son **dos usos distintos del mismo número**, y el
+contrato tiene un solo campo, `.strict()`, que no admite uno más.
 
-Así que se publica `netAmount ÷ cantidad`: el neto del renglón después de la
-bonificación, sin IVA ni percepciones.
+**Lo que se hizo mientras tanto.** Esta aplicación calcula y guarda los dos valores en
+`ventas_cost_publications` —`costo` (comercial) y `costoNeto`—, publica el comercial, que
+es el que pidió la ficha de propietarios, y **el envío queda apagado hasta que Ventas
+pueda recibir los dos por separado**. El día que el contrato los admita, el dato ya está.
 
-**Queda para acordar con Ventas** (no lo decidí yo):
+### Lo que hay que acordar con Ventas antes de activar el envío
 
-1. Si las **percepciones** —que no son recuperables como el IVA— tienen que sumarse al
-   costo publicado.
-2. Qué pasa si Don Ginés deja de ser responsable inscripto: ahí el IVA dejaría de ser
-   recuperable y el costo correcto sería otro.
-3. El **marcaje previsto** viaja `null`: el contrato lo admite y no está acordado si es
-   factor (1.45) o porcentaje (45.00). Inventarlo sería publicar un margen que nadie
-   eligió.
+1. **Separar los dos valores.** La forma más chica es que `compras.catalogo` v1 admita un
+   `costo_neto` nullable junto a `costo` —el esquema es `.strict()`, así que hoy lo
+   rechaza—, o una v2 con los dos. Compras ya los manda a los dos en cuanto haya dónde.
+2. **Qué usa cada cosa de su lado**: la ficha del artículo y el informe de decisiones
+   tienen que leer el comercial; `congelarRenglones` y la ganancia bruta, el neto. Si no
+   se separan, hay que elegir cuál de los dos queda mal, y eso no lo decide Compras.
+3. **Las percepciones**, que no son recuperables como el IVA: confirmar que van dentro
+   del comercial —hoy van, porque así las trata el costeo de Compras— y que no tienen que
+   entrar también en el neto.
+4. **El marcaje previsto** sigue viajando `null`: el contrato lo admite y no está
+   acordado si es factor (1.45) o porcentaje (45.00). Inventarlo sería publicar un margen
+   que nadie eligió.
 
----
+Mientras tanto, lo que la ficha de propietarios muestra es el costo comercial, que es lo
+pedido, y el margen de Ventas quedaría calculado con ese mismo número: **ése es
+exactamente el motivo por el que el envío no se enciende todavía**.
 
 ## 4. Unidad, vigencia y reintentos
 
@@ -144,7 +161,7 @@ No contra una maqueta: contra su base de pruebas, su esquema de integración y s
 `ServicioCompras.recibir`, con los sobres **tal como los deja esta aplicación en su
 bandeja**.
 
-1. Una **factura nueva** (compra general, 10 kg a $9.200, PLU 9701).
+1. Una **factura nueva** (compra general, 10 kg a $9.200 + 21 %, PLU 9701).
 2. Una **carga inicial** de un costo histórico del 15/03/2026 (PLU 9702).
 
 Resultado, de la corrida:
@@ -159,26 +176,50 @@ capacidad `COSTOS_CONSULTAR`):
 
 ```json
 { "plu": 9701, "descripcion": "LONGANIZA CORTA (PRUEBA)", "familiaComercial": "Fiambres (PRUEBA)",
-  "costos": [ { "version": 1, "costo": "9200.0000", "marcajePrevisto": null,
+  "costos": [ { "version": 1, "costo": "11132.0000", "marcajePrevisto": null,
                 "vigenteDesde": "2026-12-12T00:00:00.000Z" } ] }
 
 { "plu": 9702, "descripcion": "QUESO SARDO (PRUEBA)", "familiaComercial": "Fiambres (PRUEBA)",
-  "costos": [ { "version": 1, "costo": "7000.0000", "marcajePrevisto": null,
+  "costos": [ { "version": 1, "costo": "8470.0000", "marcajePrevisto": null,
                 "vigenteDesde": "2026-03-15T12:00:00.000Z" } ] }
 ```
+
+**$11.132/kg**, que es el costo comercial pedido. El neto de ese mismo renglón
+—$9.200/kg— quedó guardado en Compras, sin publicar, esperando que el contrato pueda
+llevar los dos.
+
+Ventas **no tiene todavía una pantalla** para esta ficha: hoy es ese endpoint y su
+capacidad. La imagen que acompaña la entrega es el contenido de esa respuesta, no una
+captura de su aplicación.
 
 La prueba que lo hizo fue **temporal y no quedó en el repositorio de Ventas**: ese
 repositorio quedó sin cambios.
 
----
+### La reapertura de la factura de Ezra
+
+El CI `48993153762` falló en `carga-manual.spec.ts`: al reabrir la factura de Ezra con
+«Completar o corregir a mano», la pantalla no mostraba «Revisar los datos». **Era el
+flujo, no la expectativa de la prueba.**
+
+`cargaManual` se decidía con `estado === 'BORRADOR' && paginas.length === 0`. La factura
+de Ezra se siembra en borrador, con sus seis renglones leídos y **sin imágenes
+guardadas**, así que caía del lado de «carga manual»: título «Carga manual» y la lista de
+artículos del proveedor por delante, como si hubiera que cargarla desde cero. Lo mismo le
+pasaría a cualquier borrador al que alguien le borrara las fotos.
+
+Una carga manual es un comprobante que no tiene **nada**: ni imágenes ni renglones. Con
+los renglones en la condición, la factura de Ezra abre otra vez en la revisión, con sus
+seis renglones y sus clasificaciones. La prueba quedó **sin tocar**: lo que cambió es lo
+que estaba mal.
 
 ### Las pruebas de esta rama
 
 | Qué | Resultado |
 |---|---|
 | `npx tsc --noEmit` | limpio |
-| `npx vitest run` (suite completa) | **94 archivos, 1753 pruebas, 0 fallas**, 6 omitidas |
-| Receptor real de Ventas (su base de integración) | 2 sobres `APLICADA`, 2 reenvíos `YA_RECIBIDA`, 2 fichas leídas |
+| `npx vitest run` (suite completa) | **1753 pruebas, 0 fallas**, 6 omitidas |
+| Playwright, carga manual y carga móvil, iPhone y escritorio | **28 pasan, 0 fallan** |
+| Receptor real de Ventas | 2 sobres `APLICADA`, 2 reenvíos `YA_RECIBIDA`, 2 fichas leídas |
 
 ## 6. El listado exacto de cambios
 
@@ -199,7 +240,7 @@ repositorio quedó sin cambios.
 |---|---|
 | `prisma/schema.prisma` | `Document.purchaseMode`; enums `PurchaseMode`, `VentasPublicationStatus`, `VentasCostOrigin`; modelo `VentasCostPublication`. |
 | `src/lib/services/documents.ts` | `purchaseMode` en la confirmación, y la anotación del costo dentro de la misma transacción. |
-| `src/app/(app)/nueva-compra/PasoRevision.tsx` | El selector «Destino de la compra» y su envío. |
+| `src/app/(app)/nueva-compra/PasoRevision.tsx` | El selector «Destino de la compra» y su envío, y la condición de carga manual (ver §5). |
 | `src/app/(app)/nueva-compra/tipos.ts` | `modalidadCompra` en el comprobante. |
 | `src/app/api/comprobantes/[id]/route.ts` | Devuelve `modalidadCompra` para retomar un borrador. |
 
@@ -212,6 +253,8 @@ repositorio quedó sin cambios.
   `ENTREGA_DIRECTA`: ninguna fila existente cambia de comportamiento.
 - `CREATE TABLE "ventas_cost_publications"` con su único `(productId, version)`, su único
   `publicacionId`, dos índices y dos claves foráneas.
+- `ADD COLUMN "costoNeto"` en esa tabla: el costo sin impuestos al lado del comercial, que
+  no viaja hasta que el contrato pueda llevar los dos.
 
 Nada se reescribe y nada se borra. Con ella, la rama tiene **22** migraciones (las 21 de
 producción más ésta).
@@ -228,10 +271,10 @@ viejo corre sobre la base migrada sin tocar nada.
    está encendida y escribe en `ventas_cost_publications` lo que se enviaría. Nada sale a
    la red.
 3. **Mirar la bandeja y la vista previa de la carga inicial**, que es lo que pediste
-   revisar antes de mandar nada: cada fila dice el costo, de dónde salió
-   (`NETO_DEL_RENGLON` o `PRECIO_NETO_IMPRESO`), la fecha, el comprobante y, si no se
-   puede publicar, el motivo.
-4. **Acordar con Ventas** las tres cosas de §3 y la unidad por PLU de §4.
+   revisar antes de mandar nada: cada fila dice el costo comercial, el neto cuando se
+   puede establecer, la fecha, el comprobante y, si no se puede publicar, el motivo.
+4. **Acordar con Ventas** las cuatro cosas de §3 —empezando por separar el costo
+   comercial del neto— y la unidad por PLU de §4. Sin eso el envío no se enciende.
 5. **Fijar el punto de corte** de la conexión en Ventas, antes de encender nada.
 6. **Encender el envío**: `VENTAS_EVENTOS_URL`, `VENTAS_AMBIENTE`,
    `VENTAS_SECRETO_COMPRAS` y `VENTAS_CONTRATO_VERIFICADO=1` — y la ruta pública del lado

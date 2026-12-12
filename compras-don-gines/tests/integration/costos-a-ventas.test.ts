@@ -158,22 +158,25 @@ describe('el sobre que espera Ventas', () => {
     expect(claveDeCosto(p.id, 1)).not.toBe(claveDeCosto(p.id, 2));
   });
 
-  it('publica el costo NETO, no el costo con IVA', async () => {
+  it('publica el costo comercial y guarda el neto al lado', async () => {
     /*
-     * Ventas calcula la ganancia como «venta neta − costo»: con el costo de
-     * Compras, que lleva IVA y percepciones, el margen saldría 21 % más chico
-     * del que es. El número que viaja es el neto del renglón por unidad.
+     * El costo comercial —neto con bonificaciones, IVA y percepciones— es el
+     * que mira un propietario para poner precio, y es el que viaja. El neto se
+     * guarda porque el mismo campo de Ventas alimenta el margen sobre venta
+     * neta, y ahí el término correcto es el otro.
      */
     const p = await articulo('9603');
     const r = await factura({ renglones: [{ productId: p.id, cantidad: '10', precio: '9200' }] });
     const item = await prisma.documentItem.findFirstOrThrow({ where: { documentId: r.documentId } });
     const fila = await prisma.ventasCostPublication.findFirstOrThrow();
 
-    expect(fila.costo.toFixed(4)).toBe('9200.0000');
-    expect(
-      new Decimal(item.unitCost.toString()).toFixed(4),
-      'el costo de Compras sí lleva los impuestos',
-    ).toBe('11132.0000');
+    expect(fila.costo.toFixed(4), '9.200 + 21 % de IVA').toBe('11132.0000');
+    expect(fila.costo.toFixed(4)).toBe(new Decimal(item.unitCost.toString()).toFixed(4));
+    expect(fila.costoNeto?.toFixed(4), 'el neto, guardado y sin publicar').toBe('9200.0000');
+
+    const contenido = (fila.sobre as Record<string, unknown>).contenido as Record<string, unknown>;
+    expect(contenido.costo, 'lo que viaja es el comercial').toBe('11132.0000');
+    expect(Object.keys(contenido), 'y el contenido sigue teniendo cinco claves').toHaveLength(5);
   });
 });
 
@@ -267,9 +270,9 @@ describe('carga inicial del último costo vigente', () => {
     expect(vista.filas[0]!.fecha.slice(0, 10)).toBe('2026-09-01');
     expect(vista.filas[0]!.comprobante).toBe('0004-82002');
     expect(vista.filas[0]!.pendientePor).toBe('YA_PUBLICADO');
-    expect(vista.filas[0]!.baseDelCosto, 'el neto exacto, con su renglón a la vista').toBe(
-      'NETO_DEL_RENGLON',
-    );
+    expect(vista.filas[0]!.baseDelCosto).toBe('COSTO_DEL_HISTORIAL');
+    expect(vista.filas[0]!.costo, 'el comercial, igual que en una compra nueva: 9.000 + 21 %').toBe('10890.0000');
+    expect(vista.filas[0]!.costoNeto, 'y el neto, con su renglón a la vista').toBe('9000.0000');
     expect(vista.publicables).toBe(0);
   });
 
@@ -289,10 +292,11 @@ describe('carga inicial del último costo vigente', () => {
 
     const vista = await vistaPreviaDeCargaInicial();
     expect(vista.publicables).toBe(1);
+    expect(vista.filas[0]!.baseDelCosto).toBe('COSTO_DEL_HISTORIAL');
     expect(
-      vista.filas[0]!.baseDelCosto,
-      'sin comprobante, el precio impreso: no refleja bonificaciones',
-    ).toBe('PRECIO_NETO_IMPRESO');
+      vista.filas[0]!.costoNeto,
+      'sin su renglón no se puede establecer el neto, y no se inventa',
+    ).toBe(null);
 
     const r = await anotarCargaInicial();
     expect(r.publicados.length).toBe(1);
@@ -301,7 +305,8 @@ describe('carga inicial del último costo vigente', () => {
     const fila = await prisma.ventasCostPublication.findFirstOrThrow();
     expect(fila.origen).toBe('CARGA_INICIAL');
     expect(fila.documentId).toBe(null);
-    expect(fila.costo.toFixed(4), 'el precio neto impreso, sin IVA').toBe('7000.0000');
+    expect(fila.costo.toFixed(4), 'el costo comercial del historial').toBe('8470.0000');
+    expect(fila.costoNeto, 'sin renglón, el neto queda sin establecer').toBe(null);
     const sobre = fila.sobre as Record<string, unknown>;
     const contenido = sobre.contenido as Record<string, unknown>;
     expect(String(contenido.vigente_desde).slice(0, 10), 'la vigencia es la vieja').toBe('2026-03-15');

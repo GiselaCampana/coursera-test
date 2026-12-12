@@ -39,21 +39,28 @@ import {
  * 3. **No se inventa el marcaje.** `marcaje_previsto` admite nulo y viaja nulo
  *    hasta que esté acordado con Ventas si es factor o porcentaje.
  *
- * Y una decisión que cambia el número, no sólo su forma: **se publica el costo
- * NETO**, no el costo final de Compras.
+ * **Qué número viaja: el costo comercial.**
  *
- * `DocumentItem.unitCost` es el costo con IVA y percepciones incluidos: para
- * una factura de $9.200/kg al 21 % vale $11.132. Ventas calcula la ganancia
- * bruta como «venta **neta** − costo de lo vendido» y congela el costo vigente
- * en cada renglón vendido. Publicar el costo con IVA contra una venta neta
- * inflaría el costo un 21 % y mostraría un margen que no existe, en la ficha
- * del artículo y en el informe de decisiones.
+ * El costo comercial es el que mira un propietario para decidir un precio:
+ * neto después de bonificaciones, **más IVA y más las percepciones
+ * atribuibles**. Para una factura de $9.200/kg al 21 %, son $11.132/kg. Es
+ * `DocumentItem.unitCost`, el costo que el dominio de costeo ya arma con la
+ * política vigente, y es el que va en `contenido.costo`.
  *
- * Así que se publica `netAmount ÷ cantidad`: el neto del renglón después de la
- * bonificación, sin IVA ni percepciones. Queda **pendiente de acordar** si las
- * percepciones —que no son recuperables como el IVA— tienen que sumarse, y qué
- * pasa si Don Ginés deja de ser responsable inscripto: ahí el IVA dejaría de
- * ser recuperable y el costo correcto sería otro.
+ * **Y por qué guardamos además el neto.**
+ *
+ * Ese mismo campo `costo` es el que Ventas congela en cada renglón vendido y
+ * con el que calcula «ganancia bruta = venta **neta** − costo de lo vendido».
+ * Contra una venta neta, el costo comercial no es el término correcto de esa
+ * resta: el margen saldría más chico del que es. Son dos usos distintos del
+ * mismo número, y el contrato tiene un solo campo.
+ *
+ * Mientras ese campo sea uno solo, esta aplicación guarda los dos —`costo` y
+ * `costoNeto`— en `ventas_cost_publications`, publica el comercial, que es el
+ * que pidió la ficha de propietarios, y **el envío queda apagado hasta que
+ * Ventas pueda recibir los dos por separado**. Lo que hay que acordar con
+ * Ventas está en el documento de la entrega; esta aplicación ya tiene los dos
+ * valores calculados para el día que el contrato los admita.
  *
  * El sobre se guarda **sin firma**. La firma se calcula al enviar, sobre el
  * sobre guardado: es determinista, así que el reintento firma lo mismo, y de
@@ -127,7 +134,10 @@ interface RenglonACostear {
   descripcion: string;
   unidadDeLaFactura: string;
   unidadDelArticulo: string | null;
-  costoUnitario: Decimal;
+  /** El que viaja: neto con bonificaciones, IVA y percepciones atribuibles. */
+  costoComercial: Decimal;
+  /** El mismo renglón sin IVA ni percepciones. Se guarda, no se publica. */
+  costoNeto: Decimal | null;
   vigenteDesde: Date | null;
 }
 
@@ -158,8 +168,9 @@ async function publicarUno(
   if (r.unidadDelArticulo === null || r.unidadDelArticulo !== r.unidadDeLaFactura) {
     return pendiente('UNIDAD_DISTINTA_A_LA_DEL_ARTICULO');
   }
-  const costo = importeDelContrato(r.costoUnitario);
+  const costo = importeDelContrato(r.costoComercial);
   if (costo === null) return pendiente('COSTO_NO_POSITIVO');
+  const costoNeto = r.costoNeto === null ? null : importeDelContrato(r.costoNeto);
   if (!r.vigenteDesde) return pendiente('SIN_FECHA_DE_VIGENCIA');
 
   /* Reconfirmar una factura no publica otra versión del mismo costo. */
@@ -201,6 +212,7 @@ async function publicarUno(
       plu,
       version,
       costo,
+      costoNeto,
       marcajePrevisto: null,
       vigenteDesde: r.vigenteDesde,
       publicacionId: clave,
@@ -243,6 +255,7 @@ export async function anotarCostosDeFactura(
           unit: true,
           quantity: true,
           netAmount: true,
+          unitCost: true,
           expenseKind: true,
           product: { select: { internalCode: true, purchaseUnit: true } },
         },
@@ -268,10 +281,10 @@ export async function anotarCostosDeFactura(
         descripcion: it.description,
         unidadDeLaFactura: it.unit,
         unidadDelArticulo: it.product.purchaseUnit,
-        /* El neto del renglón por unidad: sin IVA ni percepciones. */
-        costoUnitario: new Decimal(it.netAmount.toString()).div(
-          new Decimal(it.quantity.toString()),
-        ),
+        /* El costo comercial: lo que mira un propietario para poner precio. */
+        costoComercial: new Decimal(it.unitCost.toString()),
+        /* El mismo renglón sin impuestos, para el día que el contrato lo admita. */
+        costoNeto: new Decimal(it.netAmount.toString()).div(new Decimal(it.quantity.toString())),
         vigenteDesde: doc.issueDate,
       },
       'COMPRA',
@@ -289,7 +302,10 @@ export interface FilaDeCargaInicial {
   productId: string;
   plu: string | null;
   descripcion: string;
+  /** El costo comercial: con bonificaciones, IVA y percepciones atribuibles. */
   costo: string;
+  /** El mismo costo sin impuestos, cuando su renglón todavía existe. */
+  costoNeto: string | null;
   unidad: string;
   unidadDelArticulo: string;
   fecha: string;
@@ -297,14 +313,15 @@ export interface FilaDeCargaInicial {
   /**
    * De dónde salió el número, que es lo que hay que revisar antes de mandarlo.
    *
-   * `NETO_DEL_RENGLON`: el neto del renglón de su factura dividido la cantidad.
-   * Es el costo neto exacto, con la bonificación ya descontada.
+   * `COSTO_DEL_HISTORIAL`: el costo comercial que guardó el historial de
+   * costos cuando se confirmó aquella factura. Es el mismo criterio que una
+   * compra nueva.
    *
-   * `PRECIO_NETO_IMPRESO`: el precio unitario impreso que guardó el historial,
-   * porque su comprobante ya no está o el renglón no se puede ubicar. **No
-   * refleja bonificaciones**, así que puede ser mayor que el costo real.
+   * Siempre es ése: el historial lo guarda en todas sus filas. Lo que puede
+   * faltar es el **neto** de al lado, cuando el renglón de su comprobante ya no
+   * se puede ubicar; entonces `costoNeto` viene nulo y se dice acá.
    */
-  baseDelCosto: 'NETO_DEL_RENGLON' | 'PRECIO_NETO_IMPRESO';
+  baseDelCosto: 'COSTO_DEL_HISTORIAL';
   /** Null si se puede publicar; el motivo si no. */
   pendientePor: MotivoPendiente | null;
 }
@@ -326,7 +343,7 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
       productId: true,
       date: true,
       documentId: true,
-      unitNetPrice: true,
+      unitCost: true,
       document: { select: { fullNumber: true } },
       product: { select: { internalCode: true, normalizedName: true, purchaseUnit: true } },
     },
@@ -335,10 +352,9 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
   /*
    * El neto exacto de cada renglón, cuando su comprobante todavía está.
    *
-   * `CostHistory` guarda el precio unitario impreso y el costo con impuestos,
-   * y ninguno de los dos es el costo neto después de la bonificación. Ese
-   * número vive en el renglón, así que se busca ahí; donde no esté, la fila lo
-   * dice y queda para revisar antes de mandarla.
+   * El costo comercial sale del historial, que lo guarda en todas sus filas.
+   * El neto de al lado no: ése vive en el renglón, así que se busca ahí, y
+   * donde no esté la fila lo dice en vez de inventarlo.
    */
   const pares = ultimos
     .filter((c) => c.documentId)
@@ -374,9 +390,8 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
     vistos.add(c.productId);
 
     const unidad = c.product.purchaseUnit;
-    const exacto = c.documentId ? netoDelRenglon.get(`${c.documentId}|${c.productId}`) : undefined;
-    const costo = exacto ?? new Decimal(c.unitNetPrice.toString());
-    const baseDelCosto = exacto ? 'NETO_DEL_RENGLON' : 'PRECIO_NETO_IMPRESO';
+    const neto = c.documentId ? netoDelRenglon.get(`${c.documentId}|${c.productId}`) : undefined;
+    const costo = new Decimal(c.unitCost.toString());
     let pendientePor: MotivoPendiente | null = null;
     if (yaPublicados.has(c.productId)) pendientePor = 'YA_PUBLICADO';
     else if (pluNumerico(c.product.internalCode) === null) pendientePor = 'PLU_NO_NUMERICO';
@@ -387,11 +402,12 @@ export async function vistaPreviaDeCargaInicial(opciones: { hasta?: Date } = {})
       plu: c.product.internalCode,
       descripcion: c.product.normalizedName,
       costo: costo.toDecimalPlaces(4).toFixed(4),
+      costoNeto: neto ? neto.toDecimalPlaces(4).toFixed(4) : null,
       unidad,
       unidadDelArticulo: unidad,
       fecha: c.date.toISOString(),
       comprobante: c.document?.fullNumber ?? null,
-      baseDelCosto,
+      baseDelCosto: 'COSTO_DEL_HISTORIAL',
       pendientePor,
     });
   }
@@ -436,7 +452,8 @@ export async function anotarCargaInicial(opciones: { hasta?: Date } = {}) {
           descripcion: f.descripcion,
           unidadDeLaFactura: f.unidad,
           unidadDelArticulo: f.unidadDelArticulo,
-          costoUnitario: new Decimal(f.costo),
+          costoComercial: new Decimal(f.costo),
+          costoNeto: f.costoNeto === null ? null : new Decimal(f.costoNeto),
           vigenteDesde: new Date(f.fecha),
         },
         'CARGA_INICIAL',

@@ -951,7 +951,18 @@ model VentasCostPublication {
 
   version Int
 
+  /// El costo **comercial**: neto con bonificaciones, IVA y percepciones
+  /// atribuibles. Es el que viaja en el contrato y el que mira un propietario
+  /// para poner un precio.
   costo           Decimal  @db.Decimal(18, 4)
+  /// El mismo costo **sin IVA ni percepciones**.
+  ///
+  /// No viaja: el contrato de Ventas tiene un solo campo de costo y es
+  /// `.strict()`. Se guarda porque ese campo único tiene dos usos que piden
+  /// números distintos —la ficha del propietario quiere el comercial, el margen
+  /// sobre venta neta quiere el neto— y el día que Ventas pueda recibir los dos
+  /// este dato ya está calculado. Nulo cuando no se puede establecer.
+  costoNeto       Decimal? @db.Decimal(18, 4)
   /// Nulo mientras no esté acordado con Ventas si es factor o porcentaje. El
   /// contrato admite el nulo; inventarlo sería publicar un margen que nadie
   /// eligió.
