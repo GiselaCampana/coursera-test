@@ -189,8 +189,16 @@ piloto, una de este pase).
 
 ## 4. Pruebas
 
-Ver la sección «Pruebas ejecutadas» del mensaje de entrega para los números de la
-corrida. Lo que cubren los archivos nuevos:
+Corridas en este contenedor, contra una base aislada (`don_gines_movil_test`) y con
+datos inventados:
+
+| Qué | Resultado |
+|---|---|
+| `npx tsc --noEmit` | limpio |
+| `npx vitest run` (suite completa) | **120 archivos, 2316 pruebas, 0 fallas**, 6 omitidas |
+| Playwright `--project=iphone`, carga móvil y carga manual | **15 pasan, 0 fallan** |
+
+Lo que cubren los archivos nuevos:
 
 - `tests/unit/pesos.test.ts` (24 casos): la tara, el neto y las nueve cosas que no
   pueden pasar, más el porcentaje de aumento.
@@ -206,7 +214,35 @@ corrida. Lo que cubren los archivos nuevos:
 
 ---
 
-## 5. Lo que depende de Ventas y Caja
+## 5. Plan de activación
+
+Nada de esto se despliega sin tu aprobación. El orden propuesto, de menos a más
+reversible:
+
+1. **CI en verde sobre `candidata-movil`.** Es el primer CI que corre sobre esta línea:
+   el piloto nunca tuvo uno.
+2. **Homologación, no producción.** Aplicar la migración en el servicio de
+   homologación —`compras-homologacion`, cuando exista— y cargar ahí dos o tres
+   facturas inventadas con tara. Ninguna variable nueva hace falta para esto: las
+   columnas son nulas y el aviso de suba no necesita configuración.
+3. **Encender el aviso a los propietarios**: `COMPRAS_EMAILS_PROPIETARIOS` con los
+   correos de Gisela y Mathías. Sin esa variable los avisos se registran igual pero
+   nadie los ve, que es el estado seguro.
+4. **Afinar el umbral**, si hace falta: `COMPRAS_AUMENTO_MINIMO_PCT`. Hoy avisa
+   cualquier suba.
+5. **Ventas, sólo cuando el contrato esté verificado**: `VENTAS_EVENTOS_URL`,
+   `VENTAS_AMBIENTE`, `VENTAS_SECRETO_COMPRAS` y `VENTAS_CONTRATO_VERIFICADO=1`. El
+   último se pone **después** de confirmar contra el receptor que el sobre tiene la
+   forma que `compras.catalogo` v1 espera, no antes: la bandeja no rearma el sobre al
+   reintentar.
+6. **Producción**, con tu aprobación, y sin cargar datos históricos en la misma pasada:
+   la carga inicial de costos es un acto aparte y todavía depende de Ventas.
+
+Para revertir: las columnas nuevas son nulas y el valor por omisión de `purchaseMode`
+reproduce el comportamiento anterior, así que desplegar el código viejo sobre la base
+migrada funciona. Lo que no vuelve solo es la migración; está dicho en la sección 3.
+
+## 6. Lo que depende de Ventas y Caja
 
 Nada de esto se puede cerrar desde esta aplicación:
 
@@ -221,7 +257,7 @@ Nada de esto se puede cerrar desde esta aplicación:
    consulta desde Compras. Si el aviso tiene que llegar por el canal de Ventas, hace
    falta su contrato.
 
-## 6. Lo que queda para el pase 2
+## 7. Lo que queda para el pase 2
 
 - **Recepción multi-depósito**: `recepcion.destinos[]` del payload sugerido. Hoy el
   modelo no tiene depósitos: `StockBalance` es por `(artículo, sucursal)` y no hay
