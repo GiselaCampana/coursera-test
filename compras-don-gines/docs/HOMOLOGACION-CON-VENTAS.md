@@ -106,14 +106,35 @@ Compras.
 - **vigente desde 12/12/2026**, el día de la factura.
 - Costo comercial **$ 11.132,00/kg** · Costo para margen **$ 9.200,00/kg**.
 
+## La venta, con la caja abierta
+
+Hecha desde la pantalla de la caja del mismo servidor, no por API: la cajera sintética entra
+en la PC de Villa Pueyrredón, abre el turno con el conteo ciego del fondo, elige el vendedor de
+línea, carga **un kilo** del queso a mano y cobra con ticket.
+
+| Venta         | Cuándo                        | Costo congelado  | Versión | Comercial al lado |
+| ------------- | ----------------------------- | ---------------- | ------- | ----------------- |
+| `PUE-1-0002`  | con la versión 1 vigente      | **$ 9.200,0000** | 1       | $ 11.132,0000     |
+| `PUE-1-0003`  | después de llegar la versión 2 | **$ 10.000,0000** | 2       | $ 12.100,0000     |
+
+Entre las dos, Compras confirmó una segunda factura —10 kg a $10.000 el kilo— y la mandó por la
+misma ruta: `APLICADA`, versión 2, y la ficha pasó a mostrar las dos versiones con la nueva
+primero (`costo-nuevo.test.ts`).
+
+Lo que importa de esa tabla:
+
+- La venta congela el **costo para margen**, no el comercial. Con 1 kg a $12.300 el neto es
+  $9.657,02, así que la ganancia bruta es $457,02 y no −$1.474,98, que es lo que daría con el
+  comercial.
+- **La venta cerrada conserva el suyo.** `PUE-1-0002` siguió en $9.200 después de que entrara
+  la versión 2, y un `UPDATE` directo contra la base la rebota: «Los renglones de una venta
+  confirmada no se modifican».
+- El renglón guarda **los dos** valores: `costoUnitario` 9.200 y `costoComercial` 11.132.
+
+Captura: `docs/capturas/costos-de-compras/homologacion-venta.png`, en el repositorio de Ventas.
+
 ## Lo que esta corrida no cubre
 
-- **La venta.** Que una venta nueva congele el costo **para margen** ($9.200) y que una venta
-  cerrada conserve el suyo cuando llega un costo nuevo está probado en el repositorio de
-  Ventas, contra su servidor y su base reales
-  (`apps/server/src/compras-maestro-costos.integracion.test.ts`), con los dos números. Acá no
-  se repitió porque vender pide una caja abierta en un dispositivo registrado, y un pesable
-  además el mapa de vendedores firmado por esa PC: es otro circuito.
 - **El envío automático.** Acá el sobre anotado se manda desde la prueba, con las mismas
   funciones del contrato. La bandeja de salida que lo manda sola está en la línea de
   `candidata-movil` y llega con la convergencia.
