@@ -113,19 +113,39 @@ export function seAnotanCostosParaVentas(): boolean {
 }
 
 /**
+ * **El único artículo habilitado a salir.**
+ *
+ * El pase empieza con un artículo y nada más: uno que Gisela o Mathías
+ * eligieron, por su identificador estable de Ventas. Todo lo demás se anota en
+ * la bandeja y **se queda pendiente**, sin salir y sin quedar en revisión: no
+ * es un error, es que todavía no está habilitado.
+ *
+ * Es una lista de uno a propósito. Ampliarla es otra aprobación, y que sea una
+ * variable —y no una lista en el código— hace que ampliarla no sea un
+ * despliegue con cambios adentro.
+ *
+ * Sin este identificador **no se manda nada**: un pase de un solo artículo que
+ * se queda sin el artículo no es un pase a todo, es un pase a nada.
+ */
+export function articuloHabilitadoParaVentas(): string | null {
+  const valor = process.env.VENTAS_ARTICULO_HABILITADO?.trim();
+  return valor ? valor : null;
+}
+
+/**
  * ¿Se envía de verdad?
  *
- * Apagado hasta que exista el receptor. Hoy Ventas **no tiene ruta pública ni
- * conexión real** —lo dice su propio código— así que encenderlo no tendría a
- * dónde mandar. Hacen falta las cuatro variables, y la última se pone recién
- * después de verificar el receptor.
+ * Apagado hasta que exista el receptor y hasta que haya un artículo habilitado.
+ * Hacen falta las cuatro variables de destino —la última se pone recién después
+ * de verificar el receptor— y el identificador del artículo del pase.
  */
 export function seEnviaAVentas(): boolean {
   return (
     Boolean(process.env.VENTAS_EVENTOS_URL?.trim()) &&
     Boolean(process.env.VENTAS_SECRETO_COMPRAS?.trim()) &&
     Boolean(process.env.VENTAS_AMBIENTE?.trim()) &&
-    (process.env.VENTAS_CONTRATO_VERIFICADO ?? '').trim() === '1'
+    (process.env.VENTAS_CONTRATO_VERIFICADO ?? '').trim() === '1' &&
+    articuloHabilitadoParaVentas() !== null
   );
 }
 

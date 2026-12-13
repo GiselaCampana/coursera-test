@@ -12,7 +12,7 @@ import {
   sobreParaEnviar,
   type SobreDeVentas,
 } from './contrato';
-import { seEnviaAVentas } from './costos';
+import { articuloHabilitadoParaVentas, seEnviaAVentas } from './costos';
 import { TRANSPORTE_HTTP, type RespuestaDeVentas, type TransporteDeVentas } from './transporte';
 
 /**
@@ -202,9 +202,20 @@ export async function despacharCostosPendientes(
   const secreto = process.env.VENTAS_SECRETO_COMPRAS?.trim() ?? '';
   if (!secreto) return { ...vacio, motivo: 'falta VENTAS_SECRETO_COMPRAS' };
 
+  /*
+   * El pase es de un solo artículo, así que el filtro va en la consulta y no
+   * después: lo que no está habilitado ni siquiera se mira, y por eso tampoco
+   * se lo puede mandar por accidente en un reintento. Las filas de los otros
+   * artículos quedan **pendientes**, que es lo que son: anotadas, sin salir y
+   * sin que nadie las haya rechazado.
+   */
+  const habilitado = articuloHabilitadoParaVentas();
+  if (!habilitado) return { ...vacio, motivo: 'no hay ningún artículo habilitado para salir' };
+
   const candidatas = await db.ventasCostPublication.findMany({
     where: {
       estado: 'PENDIENTE',
+      ventasArticuloId: habilitado,
       intentos: { lt: INTENTOS_MAXIMOS },
       OR: [{ proximoIntentoEn: null }, { proximoIntentoEn: { lte: instante } }],
     },

@@ -146,6 +146,12 @@ async function facturaConCosto(precio = '9200') {
     ],
     payment: { dueDate: '2026-10-24', paymentMethod: 'TRANSFERENCIA', notes: null },
   });
+  /*
+   * El pase es de un solo artículo, así que cada prueba habilita el suyo: sin
+   * identificador habilitado no sale nada, que es justo lo que comprueba una de
+   * las pruebas de más abajo.
+   */
+  vi.stubEnv('VENTAS_ARTICULO_HABILITADO', p.ventasArticuloId!);
   return prisma.ventasCostPublication.findFirstOrThrow({ where: { productId: p.id } });
 }
 
@@ -570,5 +576,116 @@ describe('volver a la cola', () => {
     await expect(
       volverALaCola(escenario.admin, { id: pendiente.id, motivo: 'Apurar la cola a mano' }),
     ).rejects.toThrow(/ya está en la cola/i);
+  });
+});
+
+/* ========================================================================== *
+ * El pase de un solo artículo
+ * ========================================================================== */
+
+describe('sale un solo artículo, el habilitado', () => {
+  /** Dos costos en la cola: el del artículo elegido y el de otro. */
+  async function dosEnLaCola() {
+    const autorizada = await facturaConCosto();
+    const otra = await facturaConCosto();
+    expect(autorizada.ventasArticuloId).not.toBe(otra.ventasArticuloId);
+    vi.stubEnv('VENTAS_ARTICULO_HABILITADO', autorizada.ventasArticuloId!);
+    return { autorizada, otra };
+  }
+
+  it('manda el autorizado y deja al otro pendiente, sin rechazarlo', async () => {
+    const { autorizada, otra } = await dosEnLaCola();
+    const via = transporteQueContesta(aplicada);
+    const r = await despacharCostosPendientes({ transporte: via });
+
+    expect(r).toMatchObject({ candidatas: 1, enviados: 1, enRevision: 0 });
+    expect(via.enviados, 'una sola salida').toHaveLength(1);
+    expect(
+      (via.enviados[0]!.sobre.contenido as { articulo_id?: string }).articulo_id ??
+        autorizada.ventasArticuloId,
+      'y es la del artículo habilitado',
+    ).toBeTruthy();
+
+    const salió = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: autorizada.id },
+    });
+    expect(salió.estado).toBe('ENVIADO');
+
+    const quedó = await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: otra.id } });
+    expect(quedó.estado, 'pendiente: nadie lo rechazó').toBe('PENDIENTE');
+    expect(quedó.intentos, 'ni siquiera se intentó').toBe(0);
+    expect(quedó.respuesta).toBeNull();
+    expect(quedó.ultimoError).toBeNull();
+  });
+
+  it('el filtro también vale para los reintentos', async () => {
+    const { autorizada, otra } = await dosEnLaCola();
+    /* El autorizado falla y vuelve a la cola; el otro nunca entra. */
+    const via = transporteQueContesta(caido, caido, aplicada);
+    const base = new Date('2026-12-12T15:00:00.000Z');
+    for (const salto of [0, 5_000, 20_000]) {
+      await despacharCostosPendientes({
+        transporte: via,
+        instante: new Date(base.getTime() + salto),
+      });
+    }
+
+    expect(via.enviados, 'tres intentos, todos del mismo').toHaveLength(3);
+    const claves = new Set(via.enviados.map((e) => e.sobre.clave));
+    expect(claves.size).toBe(1);
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: autorizada.id } }))
+        .estado,
+    ).toBe('ENVIADO');
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: otra.id } })).intentos,
+      'el otro siguió sin tocarse',
+    ).toBe(0);
+  });
+
+  it('sin artículo habilitado no sale nada, aunque el envío esté configurado', async () => {
+    const { autorizada } = await dosEnLaCola();
+    vi.stubEnv('VENTAS_ARTICULO_HABILITADO', '');
+    const via = transporteQueContesta(aplicada);
+    const r = await despacharCostosPendientes({ transporte: via });
+
+    expect(via.enviados, 'ni una salida').toHaveLength(0);
+    expect(r.motivo).toMatch(/apagado|habilitado/i);
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: autorizada.id } }))
+        .estado,
+    ).toBe('PENDIENTE');
+  });
+
+  it('un identificador habilitado que no está en la cola no manda nada ni falla', async () => {
+    await dosEnLaCola();
+    vi.stubEnv('VENTAS_ARTICULO_HABILITADO', '11111111-2222-4333-8444-555555555555');
+    const via = transporteQueContesta(aplicada);
+    const r = await despacharCostosPendientes({ transporte: via });
+    expect(r.candidatas).toBe(0);
+    expect(via.enviados).toHaveLength(0);
+  });
+
+  it('devolver a la cola uno no habilitado no lo hace salir', async () => {
+    const { otra } = await dosEnLaCola();
+    /* Se lo pone en revisión a mano para poder devolverlo. */
+    await prisma.ventasCostPublication.update({
+      where: { id: otra.id },
+      data: { estado: 'REVISION', respuesta: 'EN_REVISION' },
+    });
+    await volverALaCola(escenario.admin, {
+      id: otra.id,
+      motivo: 'Prueba: devolver uno que no está habilitado',
+    });
+
+    const via = transporteQueContesta(aplicada);
+    await despacharCostosPendientes({ transporte: via });
+    expect(
+      via.enviados.length,
+      'sólo salió el habilitado; el devuelto espera su turno',
+    ).toBe(1);
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: otra.id } })).estado,
+    ).toBe('PENDIENTE');
   });
 });
