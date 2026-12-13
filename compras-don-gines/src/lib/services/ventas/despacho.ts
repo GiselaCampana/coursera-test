@@ -2,6 +2,10 @@ import 'server-only';
 import type { PrismaClient } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ahora } from '@/lib/datetime';
+import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { PERMISSIONS } from '@/lib/auth/permissions';
+import { hasPermission, type AuthUser } from '@/lib/auth/session';
+import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import {
   decisionPorResultado,
   firmar,
@@ -44,6 +48,103 @@ import { TRANSPORTE_HTTP, type RespuestaDeVentas, type TransporteDeVentas } from
 
 /** Cuántas veces se insiste antes de dejarlo a la vista de una persona. */
 export const INTENTOS_MAXIMOS = 8;
+
+/** Lo mínimo que tiene que decir quien devuelve un costo a la cola. */
+const MOTIVO_MINIMO = 5;
+
+/**
+ * **Volver a la cola: lo que arregló una persona vuelve a salir.**
+ *
+ * Una fila queda en revisión cuando insistir no arreglaba nada: la firma no
+ * verificaba, el ambiente no coincidía, el artículo no existía del otro lado.
+ * Eso lo arregla alguien —un secreto mal cargado, un vínculo que faltaba— y
+ * entonces el costo tiene que poder salir. Sin esto se quedaba en revisión para
+ * siempre, porque el despachador sólo mira lo pendiente.
+ *
+ * Tres cosas que esta función **no** hace, y son las que la hacen segura:
+ *
+ * 1. **No arma el sobre de nuevo.** Sale el mismo, con la misma clave. Si el
+ *    intento anterior hubiera llegado —nunca se sabe del todo—, Ventas contesta
+ *    `YA_RECIBIDA` y no queda una segunda versión del costo. Rearmarlo sería
+ *    mandar otro contenido con la misma clave, que es lo único que la
+ *    idempotencia del receptor no puede resolver.
+ * 2. **No toca el costo.** Ni el número, ni la versión, ni la vigencia: lo que
+ *    se arregló está afuera, no en lo que se publicó.
+ * 3. **No la manda.** La devuelve a la cola; la manda la bandeja, en su pasada,
+ *    como a todo lo demás. No hay un camino de envío distinto para esto.
+ *
+ * Pide permiso, motivo y queda auditada, con el estado anterior adentro: una
+ * fila que vuelve a la cola sin que nadie sepa por qué es una fila que nadie
+ * puede revisar después.
+ */
+export async function volverALaCola(
+  user: AuthUser,
+  entrada: { id: string; motivo: string },
+): Promise<{
+  id: string;
+  clave: string;
+  estado: string;
+  intentos: number;
+  respuestaAnterior: string | null;
+}> {
+  if (!hasPermission(user, PERMISSIONS.PRODUCTOS_GESTIONAR)) {
+    throw new ForbiddenError('No tenés permiso para devolver un costo a la cola de Ventas.');
+  }
+  const motivo = entrada.motivo?.trim() ?? '';
+  if (motivo.length < MOTIVO_MINIMO) {
+    throw new ValidationError(
+      'Escribí por qué vuelve a la cola: qué se corrigió. Queda en la auditoría.',
+    );
+  }
+
+  const fila = await prisma.ventasCostPublication.findUnique({ where: { id: entrada.id } });
+  if (!fila) throw new NotFoundError('Ese costo no está en la bandeja.');
+  if (fila.estado !== 'REVISION') {
+    throw new ValidationError(
+      fila.estado === 'ENVIADO'
+        ? 'Ese costo ya salió: no se vuelve a mandar.'
+        : 'Ese costo ya está en la cola, esperando su turno.',
+    );
+  }
+
+  /*
+   * Los intentos arrancan de cero: lo que quedó en revisión por agotarlos
+   * necesita una vuelta nueva, y lo que quedó por un rechazo no gastó ninguno.
+   */
+  const actualizada = await prisma.ventasCostPublication.update({
+    where: { id: fila.id },
+    data: {
+      estado: 'PENDIENTE',
+      intentos: 0,
+      proximoIntentoEn: null,
+      ultimoError: null,
+      respuesta: null,
+    },
+  });
+
+  await recordAudit({
+    userId: user.id,
+    action: AUDIT_ACTIONS.COSTO_DEVUELTO_A_LA_COLA,
+    entity: 'VentasCostPublication',
+    entityId: fila.id,
+    before: {
+      estado: fila.estado,
+      intentos: fila.intentos,
+      respuesta: fila.respuesta,
+      ultimoError: fila.ultimoError,
+    },
+    after: { estado: actualizada.estado, intentos: actualizada.intentos, clave: fila.publicacionId },
+    reason: motivo,
+  });
+
+  return {
+    id: actualizada.id,
+    clave: actualizada.publicacionId,
+    estado: actualizada.estado,
+    intentos: actualizada.intentos,
+    respuestaAnterior: fila.respuesta,
+  };
+}
 
 /** La espera base entre reintentos. Se duplica y tiene techo. */
 function esperaBaseMs(): number {

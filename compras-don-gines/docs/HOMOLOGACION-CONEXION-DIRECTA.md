@@ -83,11 +83,11 @@ Y la ficha de propietarios, en el mismo servidor, muestra lo que llegó: el pate
 
 ## Lo que esta corrida dejó anotado
 
-1. **Una fila en revisión no vuelve sola a la cola, y hoy tampoco hay cómo devolverla.** Está
-   bien que no se reintente —si la firma estaba mal, insistir no la arregla—, pero una vez
-   corregido el secreto ese costo se queda en revisión para siempre: el despachador sólo mira lo
-   `PENDIENTE`. Falta la acción «volver a la cola» sobre la bandeja, con su motivo y su registro.
-   Es chico y es de Compras.
+1. **Una fila en revisión no vuelve sola a la cola** —está bien que no se reintente: si la firma
+   estaba mal, insistir no la arregla—, **y ahora hay cómo devolverla a mano.** La acción «volver
+   a la cola» pide permiso y motivo, queda auditada con el estado anterior, y manda **el mismo
+   sobre con la misma clave**: probado de punta a punta, con la credencial corregida, Ventas
+   aplicó **una sola versión** del costo (`envio-automatico-6-volver-a-la-cola.test.ts`).
 2. **El límite es por proceso.** Con varias instancias de Ventas, el límite efectivo se multiplica
    por la cantidad. Alcanza para que nadie haga trabajar al servidor de arriba; un límite
    compartido es otra cosa y necesita dónde guardarlo.

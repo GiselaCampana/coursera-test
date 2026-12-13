@@ -6,6 +6,7 @@ import {
   despacharCostosPendientes,
   esperaDeReintento,
   INTENTOS_MAXIMOS,
+  volverALaCola,
 } from '@/lib/services/ventas/despacho';
 import { bandejaDeCostos } from '@/lib/services/ventas/costos';
 import {
@@ -454,5 +455,120 @@ describe('cuando Ventas pide esperar', () => {
     });
     expect(despues.estado).toBe('REVISION');
     expect(despues.ultimoError).toContain('404');
+  });
+});
+
+/* ========================================================================== *
+ * Volver a la cola lo que una persona arregló
+ * ========================================================================== */
+
+describe('volver a la cola', () => {
+  it('lo que quedó en revisión vuelve a salir, con la misma clave', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(firmaInvalida, aplicada);
+    await despacharCostosPendientes({ transporte: via });
+
+    const enRevision = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(enRevision.estado).toBe('REVISION');
+
+    /* Alguien corrige el secreto y la devuelve a la cola. */
+    const r = await volverALaCola(escenario.admin, {
+      id: fila.id,
+      motivo: 'Se corrigió el secreto de firma con Ventas',
+    });
+    expect(r.estado).toBe('PENDIENTE');
+    expect(r.intentos, 'una vuelta nueva de intentos').toBe(0);
+    expect(r.respuestaAnterior).toBe('RECHAZADA: FIRMA_INVALIDA');
+
+    const devuelta = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(devuelta.ultimoError, 'el error viejo no queda colgado').toBeNull();
+    expect(devuelta.respuesta).toBeNull();
+
+    /* Y sale en la pasada siguiente, con el mismo sobre y la misma clave. */
+    const salida = await despacharCostosPendientes({ transporte: via });
+    expect(salida.enviados).toBe(1);
+    expect(via.enviados).toHaveLength(2);
+    expect(
+      via.enviados[1]!.sobre.clave,
+      'la misma clave: por eso Ventas no guarda dos versiones',
+    ).toBe(via.enviados[0]!.sobre.clave);
+    expect(via.enviados[1]!.sobre.contenido, 'y el mismo contenido').toEqual(
+      via.enviados[0]!.sobre.contenido,
+    );
+
+    const final = await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: fila.id } });
+    expect(final.estado).toBe('ENVIADO');
+    expect(final.respuesta).toBe('APLICADA');
+    expect(await prisma.ventasCostPublication.count(), 'una sola publicación').toBe(1);
+  });
+
+  it('exige motivo, y uno que diga algo', async () => {
+    const fila = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(firmaInvalida) });
+
+    for (const motivo of ['', '   ', 'ok']) {
+      await expect(
+        volverALaCola(escenario.admin, { id: fila.id, motivo }),
+        `motivo «${motivo}»`,
+      ).rejects.toThrow(/por qué/i);
+    }
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: fila.id } })).estado,
+      'sigue en revisión',
+    ).toBe('REVISION');
+  });
+
+  it('un operador sin permiso no la devuelve', async () => {
+    const fila = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(firmaInvalida) });
+
+    await expect(
+      volverALaCola(escenario.operadorDevoto, {
+        id: fila.id,
+        motivo: 'Intento sin permiso de gestionar artículos',
+      }),
+    ).rejects.toThrow(/permiso/i);
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: fila.id } })).estado,
+    ).toBe('REVISION');
+  });
+
+  it('queda auditada, con el estado anterior y el motivo', async () => {
+    const fila = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(firmaInvalida) });
+    await volverALaCola(escenario.admin, {
+      id: fila.id,
+      motivo: 'Se corrigió el secreto de firma con Ventas',
+    });
+
+    const evento = await prisma.auditLog.findFirstOrThrow({
+      where: { action: 'costo_a_ventas.devuelto_a_la_cola' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(evento.entityId).toBe(fila.id);
+    expect(evento.userId).toBe(escenario.admin.id);
+    expect(evento.reason).toBe('Se corrigió el secreto de firma con Ventas');
+    expect(evento.before).toMatchObject({
+      estado: 'REVISION',
+      respuesta: 'RECHAZADA: FIRMA_INVALIDA',
+    });
+    expect(evento.after).toMatchObject({ estado: 'PENDIENTE', intentos: 0 });
+  });
+
+  it('no se devuelve lo que ya salió ni lo que ya está en la cola', async () => {
+    const enviada = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(aplicada) });
+    await expect(
+      volverALaCola(escenario.admin, { id: enviada.id, motivo: 'Querer mandarlo dos veces' }),
+    ).rejects.toThrow(/ya salió/i);
+
+    const pendiente = await facturaConCosto();
+    await expect(
+      volverALaCola(escenario.admin, { id: pendiente.id, motivo: 'Apurar la cola a mano' }),
+    ).rejects.toThrow(/ya está en la cola/i);
   });
 });

@@ -39,6 +39,7 @@ export const AUDIT_ACTIONS = {
   PAYMENT_CANCELLED: 'pago.cancelado',
   PRICE_APPROVED: 'precio.aprobado',
   ARTICULO_VINCULADO_A_VENTAS: 'articulo.vinculado_a_ventas',
+  COSTO_DEVUELTO_A_LA_COLA: 'costo_a_ventas.devuelto_a_la_cola',
   USER_CREATED: 'usuario.creado',
   USER_UPDATED: 'usuario.modificado',
   PASSWORD_CHANGED: 'usuario.contrasena_cambiada',
