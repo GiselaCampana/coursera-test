@@ -136,8 +136,11 @@ export async function despacharCostosPendientes(
       respuesta = { clase: 'RECUPERABLE', motivo: 'No hubo respuesta de Ventas.' };
     }
 
-    const aReintentar = async (motivo: string) => {
+    const aReintentar = async (motivo: string, esperaSugeridaMs?: number) => {
       const agotado = intentos >= INTENTOS_MAXIMOS;
+      /* Si el otro lado pidió esperar más, se espera más: insistir antes es
+       * gastar un intento para que lo rechace de nuevo. */
+      const espera = Math.max(esperaDeReintento(intentos), esperaSugeridaMs ?? 0);
       await db.ventasCostPublication.update({
         where: { id: fila.id },
         data: agotado
@@ -148,15 +151,24 @@ export async function despacharCostosPendientes(
             }
           : {
               ultimoError: motivo,
-              proximoIntentoEn: new Date(instante.getTime() + esperaDeReintento(intentos)),
+              proximoIntentoEn: new Date(instante.getTime() + espera),
             },
       });
       if (agotado) resumen.enRevision += 1;
       else resumen.reintentos += 1;
     };
 
+    if (respuesta.clase === 'RECUPERABLE' || respuesta.clase === 'SIN_CONFIGURAR') {
+      await aReintentar(respuesta.motivo, respuesta.esperaSugeridaMs);
+      continue;
+    }
     if (respuesta.clase !== 'RESPONDIO') {
-      await aReintentar(respuesta.motivo);
+      /* Contestó algo que no es su contrato: lo mira una persona. */
+      await db.ventasCostPublication.update({
+        where: { id: fila.id },
+        data: { estado: 'REVISION', ultimoError: respuesta.motivo, proximoIntentoEn: null },
+      });
+      resumen.enRevision += 1;
       continue;
     }
 

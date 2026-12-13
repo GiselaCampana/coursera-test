@@ -8,7 +8,11 @@ import {
   INTENTOS_MAXIMOS,
 } from '@/lib/services/ventas/despacho';
 import { bandejaDeCostos } from '@/lib/services/ventas/costos';
-import type { RespuestaDeVentas, TransporteDeVentas } from '@/lib/services/ventas/transporte';
+import {
+  esperaPedida,
+  type RespuestaDeVentas,
+  type TransporteDeVentas,
+} from '@/lib/services/ventas/transporte';
 import type { SobreDeVentas } from '@/lib/services/ventas/contrato';
 import { Decimal } from '@/lib/money';
 
@@ -381,5 +385,74 @@ describe('el registro del envío', () => {
     expect(salida.respuesta).toBe('APLICADA');
     expect(salida.enviadoEn).not.toBeNull();
     expect(salida.articuloDeVentas, 'a qué artículo de Ventas fue').not.toBeNull();
+  });
+});
+
+describe('cuando Ventas pide esperar', () => {
+  it('el límite de pedidos vuelve a la cola, no a revisión, y respeta la espera', async () => {
+    const fila = await facturaConCosto();
+    const limite: RespuestaDeVentas = {
+      clase: 'RECUPERABLE',
+      motivo: 'Ventas pidió esperar (429). Se reintenta con la misma clave.',
+      esperaSugeridaMs: 120_000,
+    };
+    const instante = new Date('2026-12-12T15:00:00.000Z');
+    const r = await despacharCostosPendientes({
+      transporte: transporteQueContesta(limite),
+      instante,
+    });
+
+    expect(r).toMatchObject({ enviados: 0, reintentos: 1, enRevision: 0 });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado, 'un costo bueno no va a revisión por estar apurado').toBe('PENDIENTE');
+    expect(
+      despues.proximoIntentoEn?.getTime(),
+      'se espera lo que pidió, no lo nuestro, que era menos',
+    ).toBe(instante.getTime() + 120_000);
+  });
+
+  it('una espera más corta que la nuestra no acorta la nuestra', async () => {
+    const fila = await facturaConCosto();
+    const instante = new Date('2026-12-12T15:00:00.000Z');
+    await despacharCostosPendientes({
+      transporte: transporteQueContesta({
+        clase: 'RECUPERABLE',
+        motivo: 'Ventas pidió esperar (429).',
+        esperaSugeridaMs: 10,
+      }),
+      instante,
+    });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.proximoIntentoEn?.getTime()).toBe(instante.getTime() + 1000);
+  });
+
+  it('lee `Retry-After` en segundos y como fecha, y descarta lo que no entiende', () => {
+    const ahora = Date.parse('2026-12-12T15:00:00.000Z');
+    expect(esperaPedida('30', ahora)).toBe(30_000);
+    expect(esperaPedida('Sat, 12 Dec 2026 15:02:00 GMT', ahora)).toBe(120_000);
+    expect(esperaPedida('ya mismo', ahora), 'no se entiende: no se usa').toBeNull();
+    expect(esperaPedida('-5', ahora), 'una espera pasada no es una espera').toBeNull();
+    expect(esperaPedida('86400', ahora), 'con techo de una hora').toBe(60 * 60_000);
+    expect(esperaPedida(null, ahora)).toBeNull();
+  });
+
+  it('una respuesta que no es el contrato queda a la vista, no en la cola', async () => {
+    const fila = await facturaConCosto();
+    const r = await despacharCostosPendientes({
+      transporte: transporteQueContesta({
+        clase: 'INESPERADO',
+        motivo: 'Ventas contestó 404 con algo que no es su contrato.',
+      }),
+    });
+    expect(r.enRevision).toBe(1);
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('REVISION');
+    expect(despues.ultimoError).toContain('404');
   });
 });

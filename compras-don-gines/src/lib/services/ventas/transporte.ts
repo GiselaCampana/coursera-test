@@ -33,7 +33,10 @@ const RESPUESTA_LIMITE_BYTES = 100_000;
 export type ClaseDeRespuesta =
   /** Ventas contestó con su resultado. Lo que diga se interpreta después. */
   | 'RESPONDIO'
-  /** No se sabe si llegó: corte, tiempo agotado o un 5xx. Se reintenta. */
+  /**
+   * No se sabe si llegó, o llegó y pidió esperar: corte, tiempo agotado, un
+   * 5xx o un 429 del límite de pedidos. Se reintenta con la misma clave.
+   */
   | 'RECUPERABLE'
   /** Falta configuración nuestra. No se intentó nada. */
   | 'SIN_CONFIGURAR'
@@ -48,10 +51,41 @@ export interface RespuestaDeVentas {
   codigo?: string | null;
   /** Para el registro. Nunca lleva el sobre, la firma ni el secreto. */
   motivo: string;
+  /**
+   * Cuánto pidió esperar el otro lado, en milisegundos.
+   *
+   * Sale de `Retry-After` cuando el límite de pedidos lo manda. La bandeja lo
+   * respeta si es más largo que su propia espera: insistir antes de lo que el
+   * receptor pidió es gastar intentos para que los rechace de nuevo.
+   */
+  esperaSugeridaMs?: number;
 }
 
 export interface TransporteDeVentas {
   enviar(sobre: SobreDeVentas, firma: string): Promise<RespuestaDeVentas>;
+}
+
+/**
+ * Lee `Retry-After`, en segundos o como fecha, y lo acota.
+ *
+ * Es un encabezado que escribe el otro lado, así que se trata como todo lo que
+ * viene de afuera: si no se entiende, no se usa; y si pide esperar un día, se
+ * recorta a una hora, porque una espera sin techo es una fila que nadie mira.
+ */
+export function esperaPedida(
+  crudo: string | null,
+  ahoraMs: number = Date.now(),
+): number | null {
+  if (!crudo) return null;
+  const texto = crudo.trim();
+  const segundos = Number(texto);
+  const ms = Number.isFinite(segundos)
+    ? segundos * 1000
+    : Number.isNaN(Date.parse(texto))
+      ? null
+      : Date.parse(texto) - ahoraMs;
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return null;
+  return Math.min(ms, 60 * 60_000);
 }
 
 /** Qué falta configurar. **Devuelve nombres, nunca valores.** */
@@ -110,10 +144,22 @@ export const TRANSPORTE_HTTP: TransporteDeVentas = {
       clearTimeout(reloj);
     }
 
-    if (respuesta.status >= 500) {
+    /*
+     * El límite de pedidos no es un rechazo del costo: es «ahora no».
+     *
+     * Tiene que volver a la cola, no a revisión. Si no se tratara así, una
+     * ráfaga de la bandeja contra un receptor con límite mandaría costos
+     * buenos a revisión por estar apurados.
+     */
+    if (respuesta.status === 429 || respuesta.status >= 500) {
+      const espera = esperaPedida(respuesta.headers.get('retry-after'));
       return {
         clase: 'RECUPERABLE',
-        motivo: `Ventas contestó ${respuesta.status}. Se reintenta con la misma clave.`,
+        motivo:
+          respuesta.status === 429
+            ? `Ventas pidió esperar (${respuesta.status}). Se reintenta con la misma clave.`
+            : `Ventas contestó ${respuesta.status}. Se reintenta con la misma clave.`,
+        ...(espera === null ? {} : { esperaSugeridaMs: espera }),
       };
     }
 

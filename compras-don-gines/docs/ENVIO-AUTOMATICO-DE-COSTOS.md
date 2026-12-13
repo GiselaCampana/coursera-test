@@ -127,7 +127,10 @@ un desarrollo.
 | - | ------ | ----- |
 | 1 | **Migración**: la base tiene `CHECK ("modo" = 'SIMULADOR')` en `conexiones_integracion`. Mientras esté, ninguna conexión directa se puede guardar. | `prisma/migrations/…_contratos_informes` |
 | 2 | **Admitir el modo** en la activación, hoy rechazado a mano, y mostrarlo en `modosDisponibles`. | `servicios/integraciones.ts` |
-| 3 | **Límite de pedidos por minuto** en `POST /api/v1/compras/eventos`. Es público a propósito —la credencial es la firma— y hoy no tiene ninguno. Para una red privada alcanza; para abrirla a internet, no. | `rutas/integraciones.ts` |
+| 3 | **Límite de pedidos por minuto** en `POST /api/v1/compras/eventos`, con `429` y `Retry-After`. Es público a propósito —la credencial es la firma— y hoy no tiene ninguno. Para una red privada alcanza; para abrirla a internet, no. | `rutas/integraciones.ts` |
+
+El pedido, con la migración escrita y listo para pegar en ese chat, está en
+`docs/PEDIDO-A-VENTAS-MODO-DIRECTO.md`.
 
 Lo que **no** hace falta tocar: el receptor, el contrato, la idempotencia ni la ficha. Todo eso ya
 corrió contra los eventos de verdad.
@@ -155,7 +158,8 @@ Ningún cambio de código: lo que se probó acá es lo que saldría.
      quedar en revisión **sin reintentar**, porque es un error nuestro.
    - **Límite de pedidos**: con la bandeja empujando, el límite tiene que devolver algo
      recuperable —no un rechazo definitivo— para que el costo salga en la pasada siguiente y no
-     termine en revisión por estar apurado.
+     termine en revisión por estar apurado. De este lado ya está: un `429` vuelve a la cola y la
+     espera de `Retry-After` se respeta si es más larga que la nuestra.
 5. Recién con eso verde, decidir el encendido en producción, que es tuyo.
 
 ---
