@@ -1,0 +1,385 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { prisma } from '@/lib/db';
+import { limpiarBase, sembrarEscenario, type Escenario } from './ayudas';
+import { confirmDocument, createDocument } from '@/lib/services/documents';
+import {
+  despacharCostosPendientes,
+  esperaDeReintento,
+  INTENTOS_MAXIMOS,
+} from '@/lib/services/ventas/despacho';
+import { bandejaDeCostos } from '@/lib/services/ventas/costos';
+import type { RespuestaDeVentas, TransporteDeVentas } from '@/lib/services/ventas/transporte';
+import type { SobreDeVentas } from '@/lib/services/ventas/contrato';
+import { Decimal } from '@/lib/money';
+
+/**
+ * **La bandeja de salida manda sola, y sabe qué no reintentar.**
+ *
+ * Acá el transporte es de mentira a propósito: lo que se mide es la máquina de
+ * estados de la bandeja —qué se manda, qué se reintenta, qué queda a revisión y
+ * qué se guarda de cada intento—, no que el HTTP funcione. El HTTP de verdad
+ * contra el receptor de verdad está en la prueba de homologación.
+ */
+
+let escenario: Escenario;
+
+beforeEach(async () => {
+  await limpiarBase();
+  escenario = await sembrarEscenario();
+  /* Las cuatro variables que enciende el envío real. */
+  vi.stubEnv('VENTAS_EVENTOS_URL', 'http://127.0.0.1:65000/api/v1/compras/eventos');
+  vi.stubEnv('VENTAS_SECRETO_COMPRAS', 'secreto-de-prueba-0123456789-0123456789');
+  vi.stubEnv('VENTAS_AMBIENTE', 'pruebas');
+  vi.stubEnv('VENTAS_CONTRATO_VERIFICADO', '1');
+  vi.stubEnv('VENTAS_REINTENTO_BASE_MS', '1000');
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+/** Un transporte que contesta lo que se le diga y anota qué le mandaron. */
+function transporteQueContesta(...respuestas: RespuestaDeVentas[]): TransporteDeVentas & {
+  enviados: { sobre: SobreDeVentas; firma: string }[];
+} {
+  const enviados: { sobre: SobreDeVentas; firma: string }[] = [];
+  let i = 0;
+  return {
+    enviados,
+    enviar(sobre, firma) {
+      enviados.push({ sobre, firma });
+      const r = respuestas[Math.min(i, respuestas.length - 1)]!;
+      i += 1;
+      return Promise.resolve(r);
+    },
+  };
+}
+
+const aplicada: RespuestaDeVentas = {
+  clase: 'RESPONDIO',
+  resultado: 'APLICADA',
+  codigo: null,
+  motivo: 'APLICADA',
+};
+const yaRecibida: RespuestaDeVentas = {
+  clase: 'RESPONDIO',
+  resultado: 'YA_RECIBIDA',
+  codigo: null,
+  motivo: 'YA_RECIBIDA',
+};
+const sinConexion: RespuestaDeVentas = {
+  clase: 'RESPONDIO',
+  resultado: 'RECHAZADA',
+  codigo: 'SIN_CONEXION_ACTIVA',
+  motivo: 'Compras no está conectado',
+};
+const firmaInvalida: RespuestaDeVentas = {
+  clase: 'RESPONDIO',
+  resultado: 'RECHAZADA',
+  codigo: 'FIRMA_INVALIDA',
+  motivo: 'Publicación rechazada',
+};
+const articuloInexistente: RespuestaDeVentas = {
+  clase: 'RESPONDIO',
+  resultado: 'EN_REVISION',
+  codigo: null,
+  motivo: 'ARTICULO_INEXISTENTE',
+};
+const caido: RespuestaDeVentas = {
+  clase: 'RECUPERABLE',
+  motivo: 'Ventas no respondió a tiempo. Se reintenta con la misma clave.',
+};
+
+let numero = 70000;
+
+async function facturaConCosto(precio = '9200') {
+  const p = await prisma.product.create({
+    data: {
+      ventasArticuloId: `3f8b1c20-9d44-4a1e-8b77-2c5e9a104${String(numero).slice(-3)}`,
+      ventasPlu: 4101,
+      ventasVinculo: 'VINCULADO',
+      internalCode: String(numero),
+      normalizedName: `ARTICULO ${numero}`,
+      purchaseUnit: 'KG',
+      saleMode: 'AL_CORTE',
+      active: true,
+      targetMarginPct: '0.45',
+      marginBasis: 'SOBRE_COSTO',
+      cashDiscountPct: '0',
+      roundingRule: 'NEAREST_100',
+    },
+  });
+  const borrador = await createDocument(escenario.admin, escenario.sucursales.devoto);
+  const neto = new Decimal('10').mul(precio);
+  await confirmDocument(escenario.admin, {
+    documentId: borrador.id,
+    supplierId: escenario.proveedorId,
+    docType: 'FACTURA',
+    letter: 'A',
+    purchaseMode: 'GENERAL',
+    pointOfSale: '0004',
+    number: String(numero++),
+    issueDate: '2026-09-24',
+    printed: {
+      netTotal: neto.toFixed(2),
+      ivaTotal: neto.mul('0.21').toFixed(2),
+      total: neto.mul('1.21').toFixed(2),
+    },
+    items: [
+      {
+        lineNumber: 1,
+        supplierCode: 'X1',
+        description: 'ARTICULO',
+        quantity: '10',
+        unit: 'KG' as const,
+        unitNetPrice: precio,
+        discountPct: '0',
+        ivaRate: '0.21',
+        productId: p.id,
+        matchMethod: 'MANUAL',
+        clasificacion: 'MERCADERIA' as const,
+        expenseKind: null,
+      },
+    ],
+    payment: { dueDate: '2026-10-24', paymentMethod: 'TRANSFERENCIA', notes: null },
+  });
+  return prisma.ventasCostPublication.findFirstOrThrow({ where: { productId: p.id } });
+}
+
+describe('lo anotado sale solo', () => {
+  it('manda lo pendiente y lo deja enviado, con una sola vuelta', async () => {
+    const fila = await facturaConCosto();
+    expect(fila.estado).toBe('PENDIENTE');
+
+    const via = transporteQueContesta(aplicada);
+    const r = await despacharCostosPendientes({ transporte: via });
+
+    expect(r).toMatchObject({ candidatas: 1, enviados: 1, reintentos: 0, enRevision: 0 });
+    expect(via.enviados).toHaveLength(1);
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('ENVIADO');
+    expect(despues.respuesta).toBe('APLICADA');
+    expect(despues.intentos).toBe(1);
+    expect(despues.enviadoEn).not.toBeNull();
+    expect(despues.proximoIntentoEn).toBeNull();
+  });
+
+  it('manda el sobre guardado, con la hora vuelta a sellar y nada más cambiado', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(aplicada);
+    await despacharCostosPendientes({ transporte: via });
+
+    const guardado = fila.sobre as unknown as SobreDeVentas;
+    const mandado = via.enviados[0]!.sobre;
+    expect(mandado.clave, 'la clave no cambia: es la identidad del evento').toBe(guardado.clave);
+    expect(mandado.contenido).toEqual(guardado.contenido);
+    expect(mandado.emitidoEn, 'la hora sí, por el punto de corte').not.toBe(guardado.emitidoEn);
+    expect(via.enviados[0]!.firma).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('«ya recibida» también cierra: el reintento de algo que había llegado', async () => {
+    const fila = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(yaRecibida) });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('ENVIADO');
+    expect(despues.respuesta).toBe('YA_RECIBIDA');
+  });
+
+  it('con el envío apagado no manda nada, y lo dice', async () => {
+    vi.stubEnv('VENTAS_CONTRATO_VERIFICADO', '');
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(aplicada);
+    const r = await despacharCostosPendientes({ transporte: via });
+    expect(r.motivo).toContain('apagado');
+    expect(via.enviados).toHaveLength(0);
+    expect(
+      (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: fila.id } })).estado,
+    ).toBe('PENDIENTE');
+  });
+});
+
+describe('lo que no se arregla reintentando', () => {
+  it('un artículo que Ventas no reconoce queda en revisión, sin insistir', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(articuloInexistente);
+    const r = await despacharCostosPendientes({ transporte: via });
+
+    expect(r).toMatchObject({ enviados: 0, enRevision: 1, reintentos: 0 });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('REVISION');
+    expect(despues.respuesta).toBe('EN_REVISION');
+    expect(despues.ultimoError).toBe('ARTICULO_INEXISTENTE');
+    expect(despues.proximoIntentoEn, 'no vuelve a la cola').toBeNull();
+
+    /* Y una pasada más no lo toca. */
+    const otra = await despacharCostosPendientes({ transporte: via });
+    expect(otra.candidatas).toBe(0);
+    expect(via.enviados).toHaveLength(1);
+  });
+
+  it('una firma inválida es nuestra y queda a la vista, no en la cola', async () => {
+    const fila = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(firmaInvalida) });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('REVISION');
+    expect(despues.respuesta).toBe('RECHAZADA: FIRMA_INVALIDA');
+  });
+});
+
+describe('cuando Ventas no está', () => {
+  it('un corte deja la fila en la cola, con espera y sin darla por enviada', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(caido);
+    const instante = new Date('2026-12-12T15:00:00.000Z');
+    const r = await despacharCostosPendientes({ transporte: via, instante });
+
+    expect(r).toMatchObject({ enviados: 0, reintentos: 1, enRevision: 0 });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado, 'sigue pendiente').toBe('PENDIENTE');
+    expect(despues.intentos).toBe(1);
+    expect(despues.ultimoError).toContain('no respondió');
+    expect(despues.proximoIntentoEn?.getTime()).toBe(instante.getTime() + 1000);
+    expect(despues.enviadoEn).toBeNull();
+  });
+
+  it('«Compras no está conectado» se reintenta: lo arregla el otro lado', async () => {
+    const fila = await facturaConCosto();
+    await despacharCostosPendientes({ transporte: transporteQueContesta(sinConexion) });
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('PENDIENTE');
+    expect(despues.respuesta).toBe('RECHAZADA: SIN_CONEXION_ACTIVA');
+    expect(despues.proximoIntentoEn).not.toBeNull();
+  });
+
+  it('no se toca una fila que todavía no venció', async () => {
+    await facturaConCosto();
+    const instante = new Date('2026-12-12T15:00:00.000Z');
+    const via = transporteQueContesta(caido);
+    await despacharCostosPendientes({ transporte: via, instante });
+
+    /* Medio segundo después: la espera es de un segundo. */
+    const r = await despacharCostosPendientes({
+      transporte: via,
+      instante: new Date(instante.getTime() + 500),
+    });
+    expect(r.candidatas).toBe(0);
+    expect(via.enviados).toHaveLength(1);
+
+    /* Pasada la espera, sí. */
+    const otra = await despacharCostosPendientes({
+      transporte: via,
+      instante: new Date(instante.getTime() + 1500),
+    });
+    expect(otra.candidatas).toBe(1);
+  });
+
+  it('cuando Ventas vuelve, la misma fila sale y queda una sola versión', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(caido, caido, aplicada);
+    const base = new Date('2026-12-12T15:00:00.000Z');
+
+    await despacharCostosPendientes({ transporte: via, instante: base });
+    await despacharCostosPendientes({
+      transporte: via,
+      instante: new Date(base.getTime() + 2_000),
+    });
+    const r = await despacharCostosPendientes({
+      transporte: via,
+      instante: new Date(base.getTime() + 10_000),
+    });
+
+    expect(r.enviados).toBe(1);
+    expect(via.enviados, 'tres intentos del mismo evento').toHaveLength(3);
+    expect(
+      new Set(via.enviados.map((e) => e.sobre.clave)).size,
+      'siempre la misma clave: por eso no hay dos versiones',
+    ).toBe(1);
+
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.estado).toBe('ENVIADO');
+    expect(despues.intentos).toBe(3);
+    expect(await prisma.ventasCostPublication.count(), 'una sola publicación').toBe(1);
+  });
+
+  it('después de insistir de más, queda a la vista de una persona', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(caido);
+    let instante = new Date('2026-12-12T15:00:00.000Z');
+    for (let i = 0; i < INTENTOS_MAXIMOS; i += 1) {
+      await despacharCostosPendientes({ transporte: via, instante });
+      instante = new Date(instante.getTime() + 60 * 60_000);
+    }
+
+    const despues = await prisma.ventasCostPublication.findUniqueOrThrow({
+      where: { id: fila.id },
+    });
+    expect(despues.intentos).toBe(INTENTOS_MAXIMOS);
+    expect(despues.estado).toBe('REVISION');
+    expect(despues.ultimoError).toContain(`${INTENTOS_MAXIMOS} intentos`);
+
+    const r = await despacharCostosPendientes({ transporte: via, instante });
+    expect(r.candidatas, 'ya no vuelve a la cola').toBe(0);
+  });
+
+  it('la espera crece y tiene techo', () => {
+    expect(esperaDeReintento(1, 1000)).toBe(1000);
+    expect(esperaDeReintento(2, 1000)).toBe(2000);
+    expect(esperaDeReintento(3, 1000)).toBe(4000);
+    /* El exponente también tiene tope, así que no se desborda nunca. */
+    expect(esperaDeReintento(20, 1000)).toBe(1024 * 1000);
+    expect(esperaDeReintento(20, 30_000), 'media hora como mucho').toBe(30 * 60_000);
+    expect(esperaDeReintento(99, 60_000)).toBe(30 * 60_000);
+  });
+});
+
+describe('dos pasadas a la vez', () => {
+  it('no mandan lo mismo dos veces', async () => {
+    await facturaConCosto();
+    const via = transporteQueContesta(aplicada);
+    const [a, b] = await Promise.all([
+      despacharCostosPendientes({ transporte: via }),
+      despacharCostosPendientes({ transporte: via }),
+    ]);
+    expect(via.enviados, 'una sola salida').toHaveLength(1);
+    expect(a.enviados + b.enviados).toBe(1);
+  });
+});
+
+describe('el registro del envío', () => {
+  it('la bandeja cuenta los intentos, el error y cuándo salió', async () => {
+    await facturaConCosto();
+    const via = transporteQueContesta(caido, aplicada);
+    const base = new Date('2026-12-12T15:00:00.000Z');
+    await despacharCostosPendientes({ transporte: via, instante: base });
+
+    const enEspera = (await bandejaDeCostos()).filas[0]!;
+    expect(enEspera.estado).toBe('PENDIENTE');
+    expect(enEspera.intentos).toBe(1);
+    expect(enEspera.ultimoError).toContain('no respondió');
+    expect(enEspera.proximoIntentoEn).not.toBeNull();
+    expect(enEspera.enviadoEn).toBeNull();
+
+    await despacharCostosPendientes({
+      transporte: via,
+      instante: new Date(base.getTime() + 5_000),
+    });
+    const salida = (await bandejaDeCostos()).filas[0]!;
+    expect(salida.estado).toBe('ENVIADO');
+    expect(salida.intentos).toBe(2);
+    expect(salida.respuesta).toBe('APLICADA');
+    expect(salida.enviadoEn).not.toBeNull();
+    expect(salida.articuloDeVentas, 'a qué artículo de Ventas fue').not.toBeNull();
+  });
+});

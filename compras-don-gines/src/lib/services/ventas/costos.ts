@@ -568,6 +568,12 @@ export async function bandejaDeCostos() {
       respuesta: true,
       publicacionId: true,
       createdAt: true,
+      intentos: true,
+      proximoIntentoEn: true,
+      ultimoError: true,
+      lastTriedAt: true,
+      enviadoEn: true,
+      ventasArticuloId: true,
       product: { select: { normalizedName: true } },
     },
   });
@@ -578,6 +584,7 @@ export async function bandejaDeCostos() {
       id: f.id,
       plu: f.plu,
       articulo: f.product.normalizedName,
+      articuloDeVentas: f.ventasArticuloId,
       version: f.version,
       costo: f.costo.toFixed(4),
       vigenteDesde: f.vigenteDesde.toISOString(),
@@ -586,6 +593,12 @@ export async function bandejaDeCostos() {
       respuesta: f.respuesta,
       clave: f.publicacionId,
       anotadoEn: f.createdAt.toISOString(),
+      /* El registro del envío: cuántas veces se intentó y cómo terminó. */
+      intentos: f.intentos,
+      ultimoIntentoEn: f.lastTriedAt?.toISOString() ?? null,
+      proximoIntentoEn: f.proximoIntentoEn?.toISOString() ?? null,
+      ultimoError: f.ultimoError,
+      enviadoEn: f.enviadoEn?.toISOString() ?? null,
     })),
   };
 }
