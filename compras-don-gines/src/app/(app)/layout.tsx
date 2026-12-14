@@ -5,6 +5,7 @@ import { PERMISSIONS } from '@/lib/auth/permissions';
 import { prisma } from '@/lib/db';
 import { branchScopeFilter } from '@/lib/auth/session';
 import { Navegacion, type ItemNavegacion } from '@/components/Navegacion';
+import { PERMISOS_ADMINISTRATIVOS } from '@/lib/auth/perfiles';
 
 export default async function LayoutAplicacion({ children }: { children: React.ReactNode }) {
   // Toda página bajo este layout exige sesión. El control vive en el servidor:
@@ -33,10 +34,15 @@ export default async function LayoutAplicacion({ children }: { children: React.R
   if (hasPermission(user, PERMISSIONS.PAGOS_VER)) {
     items.push({ href: '/pagos', etiqueta: 'Pagos', icono: 'pagos' });
   }
-  // Admin es la entrada a las áreas (Compras, Stock, Ventas). Va en "Más" y no
-  // en la barra porque la barra del teléfono tope en cinco destinos y los cuatro
-  // que ya están son los de uso diario; el atajo corto vive en el inicio.
-  items.push({ href: '/admin', etiqueta: 'Admin', icono: 'configuracion', soloEnMas: true });
+  /*
+   * Admin es la entrada a las áreas (Compras, Stock, Ventas), y es administrativa:
+   * desde ahí se llega a lo económico. Aparece sólo para quien tiene algo que
+   * hacer ahí. El perfil operativo no la ve, y tampoco entra escribiendo la
+   * dirección: la página exige los mismos permisos en el servidor.
+   */
+  if (hasAnyPermission(user, PERMISOS_ADMINISTRATIVOS)) {
+    items.push({ href: '/admin', etiqueta: 'Admin', icono: 'configuracion', soloEnMas: true });
+  }
   if (hasPermission(user, PERMISSIONS.PRECIOS_VER)) {
     items.push({ href: '/precios', etiqueta: 'Precios', icono: 'precios', soloEnMas: true });
   }

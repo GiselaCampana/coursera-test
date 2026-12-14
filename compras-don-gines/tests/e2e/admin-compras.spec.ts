@@ -90,23 +90,31 @@ test.describe('Admin → Compras', () => {
   });
 
   /*
-   * El control que de verdad importa: la entrada nueva no amplía permisos.
+   * El control que de verdad importa, y que cambió: el área administrativa NO es del operador.
    *
-   * El operador tiene Compras completo y Stock ERP ninguno. Si esta pantalla le
-   * abriera Stock, sería una puerta lateral alrededor del modelo de permisos.
+   * Antes esta prueba comprobaba que el operador viera la tarjeta de Compras en `/admin` y sus
+   * tres trabajos en `/admin/compras`. Desde el perfil operativo eso dejó de ser cierto a
+   * propósito: `/admin/compras` muestra los vencimientos y la deuda con proveedores, que es
+   * justamente lo que se le sacó. Las dos pantallas se cierran en el SERVIDOR —no se esconde el
+   * enlace— y lo devuelven a su inicio.
+   *
+   * Que no pierda su trabajo se comprueba en la misma prueba: sigue teniendo lo suyo a mano.
    */
-  test('el operador ve Compras y no se le abre ninguna puerta nueva', async ({ page }) => {
+  test('al operador el área administrativa lo devuelve a su inicio', async ({ page }) => {
     await ingresar(page, 'operador');
+
     await page.goto('/admin');
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Hola');
 
-    await expect(page.locator('main a[href="/admin/compras"]')).toBeVisible();
-    await expect(page.locator('main a[href="/stock-erp"]')).toHaveCount(0);
-
-    // Y sus tres trabajos de Compras siguen estando: no se le quitó nada.
+    /* Y la de adentro tampoco, que es la que trae el tablero con la plata. */
     await page.goto('/admin/compras');
-    await expect(page.getByRole('link', { name: 'Cargar una factura' }).first()).toBeVisible();
-    await expect(page.getByRole('link', { name: /Revisar costos/ })).toBeVisible();
-    await expect(page.getByRole('link', { name: /Consultar vencimientos/ })).toBeVisible();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByText(/Vencidos|Deuda con proveedores/)).toHaveCount(0);
+
+    /* Lo suyo sigue entero: fotografiar y ver sus comprobantes. */
+    await expect(page.getByRole('link', { name: /Fotografiar factura o remito/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Ver mis comprobantes/ })).toBeVisible();
   });
 
 });

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
+import { requireUserOrRedirect, hasAnyPermission, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import {
   vistaPreviaDeRecepcion,
@@ -28,7 +28,7 @@ export default async function Page({ params }: { params: Promise<{ documentId: s
   const { documentId } = await params;
   const user = await requireUserOrRedirect();
 
-  if (!hasPermission(user, PERMISSIONS.STOCKERP_VER)) {
+  if (!hasAnyPermission(user, [PERMISSIONS.STOCKERP_RECEPCION_VER, PERMISSIONS.STOCKERP_VER])) {
     return (
       <main className="contenido">
         <p className="mensaje mensaje-error">

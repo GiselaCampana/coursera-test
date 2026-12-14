@@ -386,6 +386,18 @@ export async function cancelPayment(user: AuthUser, scheduleId: string, reason: 
 
 /** Agenda agrupada por estado, respetando el alcance por sucursal del usuario. */
 export async function listPayments(user: AuthUser) {
+  /*
+   * El permiso, acá y no sólo en la pantalla.
+   *
+   * Era el único de los tres caminos de la agenda que no lo exigía: `getPaymentCalendar` y
+   * `getProximosPagos` lo piden desde siempre, y éste confiaba en que `/pagos` ya lo había
+   * comprobado. Mientras el único que llamaba era esa pantalla no se notaba; lo que pasa con una
+   * puerta así es que un día la usa otro —una acción de servidor, una ruta nueva— y nadie se
+   * acuerda de que la cerradura estaba del otro lado.
+   */
+  if (!hasPermission(user, PERMISSIONS.PAGOS_VER)) {
+    throw new ForbiddenError('Tu usuario no puede ver la agenda de pagos.');
+  }
   await refreshPaymentStatuses();
   const scope = branchScopeFilter(user);
 

@@ -1134,10 +1134,27 @@ export async function confirmarLineaDeRecuento(
   user: AuthUser,
   input: { lineaId: string; confirmado: boolean; motivo: string },
 ): Promise<ResultadoDeCorreccion> {
-  await exigirPermiso(user, PERMISSIONS.STOCKERP_AJUSTE, {
+  /*
+   * **Dos permisos, según lo que la línea vaya a hacer.**
+   *
+   * Entrar pide sólo `recuento.preparar`, el permiso de quien cuenta. El de ajuste se exige más
+   * abajo, DENTRO de la transacción, y únicamente si el servidor ve una diferencia real contra el
+   * saldo que tiene bloqueado.
+   *
+   * Por qué se movió: un recuento de control que da bien no cambia nada —escribe «sin diferencia»
+   * y ni un movimiento en el libro—, y sin embargo no se podía cerrar sin un propietario, porque
+   * cerrar exige que cada línea tenga respuesta y responder exigía el permiso de ajuste. El
+   * empleado contaba y el recuento quedaba abierto para siempre. Ahora cierra lo que no cambia
+   * nada, y lo que sí mueve el saldo sigue necesitando el permiso de ajuste.
+   *
+   * La decisión de cuál de los dos casos es NO la toma quien llama: la toma el servidor con el
+   * saldo bloqueado, después de comparar. Pedir la confirmación de una línea que da cero no es una
+   * forma de ajustar sin permiso.
+   */
+  await exigirPermiso(user, PERMISSIONS.STOCKERP_RECUENTO_PREPARAR, {
     entity: 'StockCountLine',
     entityId: input.lineaId,
-    detalle: 'confirmar un ajuste de recuento',
+    detalle: 'responder una línea de recuento',
   });
   if (!input.confirmado) {
     throw new ValidationError(
@@ -1289,6 +1306,28 @@ async function aplicarAjusteDeRecuento(
     }
 
     /* --- Había diferencia: se asienta SÓLO la diferencia ------------------ */
+    /*
+     * Acá sí: esto mueve el saldo definitivo sin ningún comprobante detrás, que es exactamente lo
+     * que los propietarios se reservaron. Se comprueba con el saldo ya bloqueado y la diferencia
+     * ya calculada por el servidor, no antes.
+     */
+    if (!hasPermission(user, PERMISSIONS.STOCKERP_AJUSTE)) {
+      await recordAudit({
+        userId: user.id,
+        action: AUDIT_ACTIONS.STOCKERP_INTENTO_RECHAZADO,
+        entity: 'StockCountLine',
+        entityId: linea.id,
+        after: {
+          detalle: 'ajustar una diferencia de recuento',
+          permiso: PERMISSIONS.STOCKERP_AJUSTE,
+          diferencia: diferencia.toString(),
+        },
+      });
+      throw new ForbiddenError(
+        'Contar lo podés hacer vos; ajustar la diferencia la decide un propietario. Lo que contaste quedó guardado.',
+      );
+    }
+
     const posterior = contado;
     if (posterior.isNegative()) {
       throw new ValidationError('Un recuento no puede dejar el saldo negativo.');

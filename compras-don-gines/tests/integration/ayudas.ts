@@ -92,6 +92,9 @@ export interface Escenario {
   operadorDevoto: AuthUser;
   operadorPueyrredon: AuthUser;
   supervisor: AuthUser;
+  /** Sintético de pruebas: mira lo económico, pero sólo de su sucursal. No existe en producción. */
+  economicoDevoto: AuthUser;
+  economicoPueyrredon: AuthUser;
   sucursales: { devoto: string; pueyrredon: string; sanMartin: string };
   proveedorId: string;
   /**
@@ -111,7 +114,7 @@ export interface Escenario {
  * operadores, un supervisor y el proveedor Los Calvos con sus condiciones.
  */
 export async function sembrarEscenario(): Promise<Escenario> {
-  const [rolAdmin, rolOperador, rolSupervisor] = await Promise.all([
+  const [rolAdmin, rolOperador, rolSupervisor, rolEconomico] = await Promise.all([
     prisma.role.create({
       data: {
         code: 'ADMIN',
@@ -138,6 +141,27 @@ export async function sembrarEscenario(): Promise<Escenario> {
         scopeAllBranches: true,
       },
     }),
+    /*
+     * Rol SINTÉTICO de pruebas: mira lo económico, pero sólo de SU sucursal.
+     *
+     * No existe en la semilla ni en ninguna base real, y el nombre lo dice para que nadie lo
+     * confunda con un rol de la operación. Ningún empleado tiene esto: Operador y Cajero no ven
+     * nada económico.
+     *
+     * Existe para poder seguir probando el alcance por sucursal de los informes y de la agenda
+     * de pagos. Antes esa prueba usaba al operador, que tenía `informes.ver` y `pagos.ver`; desde
+     * que el perfil operativo no los tiene, probar el alcance con él ya no prueba nada —no ve el
+     * informe por falta de permiso, no por la sucursal—. El invariante sigue importando, así que
+     * se prueba con alguien que sí lo pueda abrir.
+     */
+    prisma.role.create({
+      data: {
+        code: 'PRUEBAS_ECONOMICO_SUCURSAL',
+        name: 'Sintético de pruebas: económico, una sucursal',
+        permissions: SUPERVISOR_PERMISSIONS,
+        scopeAllBranches: false,
+      },
+    }),
   ]);
 
   const [devoto, pueyrredon, sanMartin] = await Promise.all([
@@ -148,7 +172,8 @@ export async function sembrarEscenario(): Promise<Escenario> {
 
   const hash = await hashPassword('PruebasDonGines1');
 
-  const [admin, opDevoto, opPueyrredon, supervisor] = await Promise.all([
+  /* El orden sigue al del arreglo de abajo, no al del objeto que se devuelve. */
+  const [admin, opDevoto, opPueyrredon, economicoDev, economicoPue, supervisor] = await Promise.all([
     prisma.user.create({
       data: { email: 'admin@test.local', name: 'Admin', passwordHash: hash, roleId: rolAdmin.id },
     }),
@@ -167,6 +192,24 @@ export async function sembrarEscenario(): Promise<Escenario> {
         name: 'Operador Pueyrredón',
         passwordHash: hash,
         roleId: rolOperador.id,
+        branchId: pueyrredon.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: 'economico.devoto@test.local',
+        name: 'Prueba Económico Devoto',
+        passwordHash: hash,
+        roleId: rolEconomico.id,
+        branchId: devoto.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: 'economico.pueyrredon@test.local',
+        name: 'Prueba Económico Pueyrredón',
+        passwordHash: hash,
+        roleId: rolEconomico.id,
         branchId: pueyrredon.id,
       },
     }),
@@ -352,6 +395,8 @@ export async function sembrarEscenario(): Promise<Escenario> {
     operadorDevoto: usuario(opDevoto, rolOperador),
     operadorPueyrredon: usuario(opPueyrredon, rolOperador),
     supervisor: usuario(supervisor, rolSupervisor),
+    economicoDevoto: usuario(economicoDev, rolEconomico),
+    economicoPueyrredon: usuario(economicoPue, rolEconomico),
     sucursales: { devoto: devoto.id, pueyrredon: pueyrredon.id, sanMartin: sanMartin.id },
     proveedorId: proveedor.id,
     proveedorErrecaldeId: errecalde.id,

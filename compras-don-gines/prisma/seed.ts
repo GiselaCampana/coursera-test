@@ -19,6 +19,7 @@ import { checkPasswordStrength, hashPassword } from '../src/lib/auth/password';
 import { recoverAdminPasswordOnce } from '../src/lib/auth/admin-recovery';
 import {
   ADMIN_PERMISSIONS,
+  CAJERO_PERMISSIONS,
   OPERADOR_PERMISSIONS,
   SUPERVISOR_PERMISSIONS,
 } from '../src/lib/auth/permissions';
@@ -58,6 +59,19 @@ async function main() {
         description:
           'Carga y revisa comprobantes de su sucursal. No confirma pagos ni toca la configuración.',
         permissions: OPERADOR_PERMISSIONS,
+        scopeAllBranches: false,
+        isSystem: true,
+      },
+    }),
+    prisma.role.upsert({
+      where: { code: 'CAJERO' },
+      update: {},
+      create: {
+        code: 'CAJERO',
+        name: 'Cajero',
+        description:
+          'Carga y revisa comprobantes de su sucursal y controla la mercadería que recibe. No ve pagos, precios ni informes.',
+        permissions: CAJERO_PERMISSIONS,
         scopeAllBranches: false,
         isSystem: true,
       },

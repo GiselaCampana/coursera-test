@@ -370,9 +370,19 @@ function Renglon({ x }: { x: VistaPreviaDeRecepcion['renglones'][number] }) {
           <strong data-prueba="cantidad-existencia">
             {x.cantidadDeExistencia} {x.unidadDeExistencia}
           </strong>{' '}
-          (factor {x.factorUsado}) · Saldo{' '}
-          <span data-prueba="saldo-anterior">{x.saldoAnterior}</span> →{' '}
-          <strong data-prueba="saldo-previsto">{x.saldoPrevisto}</strong>
+          (factor {x.factorUsado})
+          {/*
+            El saldo sólo aparece si el servidor lo mandó. Al perfil operativo no se lo manda:
+            es la existencia teórica, y el que recibe hoy es el que cuenta mañana. Sin el dato,
+            la línea dice lo que tiene que decir —cuánto entra— y nada más.
+          */}
+          {x.saldoAnterior !== null && x.saldoPrevisto !== null && (
+            <>
+              {' · Saldo '}
+              <span data-prueba="saldo-anterior">{x.saldoAnterior}</span> →{' '}
+              <strong data-prueba="saldo-previsto">{x.saldoPrevisto}</strong>
+            </>
+          )}
         </p>
       )}
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { requireUser } from '@/lib/auth/session';
+import { branchScopeFilter, requirePermission } from '@/lib/auth/session';
+import { PERMISSIONS } from '@/lib/auth/permissions';
 import { prisma } from '@/lib/db';
 import { handle } from '@/lib/api';
 import { toISODate } from '@/lib/datetime';
@@ -15,11 +16,28 @@ import { creditoAplicadoA } from '@/lib/services/notas-credito';
  */
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   return handle(async () => {
-    await requireUser();
+    /*
+     * El permiso y la sucursal, acá y no sólo en la pantalla que la consume.
+     *
+     * Antes bastaba con estar adentro: cualquier usuario con sesión pedía esta dirección con el
+     * identificador de un proveedor y recibía sus últimas cincuenta facturas con los importes, de
+     * las tres sucursales. Es justo la información económica que el perfil operativo no tiene que
+     * ver, servida por una dirección que ninguna pantalla suya ofrece —y que por eso nadie miró—.
+     *
+     * Queda con el mismo permiso que la lista de comprobantes, `comprobantes.ver`, y con el mismo
+     * alcance por sucursal: quien carga una nota de crédito en su local ve las facturas de su
+     * local, que son las únicas a las que se la podría relacionar.
+     */
+    const user = await requirePermission(PERMISSIONS.COMPROBANTES_VER);
     const { id } = await params;
 
     const facturas = await prisma.document.findMany({
-      where: { supplierId: id, status: 'VALIDADO', docType: { in: ['FACTURA', 'REMITO'] } },
+      where: {
+        ...branchScopeFilter(user),
+        supplierId: id,
+        status: 'VALIDADO',
+        docType: { in: ['FACTURA', 'REMITO'] },
+      },
       orderBy: [{ issueDate: 'desc' }],
       take: 50,
       select: { id: true, fullNumber: true, issueDate: true, total: true, docType: true },

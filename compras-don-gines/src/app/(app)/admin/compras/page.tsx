@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
+import { exigirPerfilAdministrativo } from '@/lib/auth/perfiles';
 import { getDashboard } from '@/lib/services/reports';
 import { formatARS } from '@/lib/money';
 
@@ -29,6 +30,7 @@ export const dynamic = 'force-dynamic';
  */
 export default async function PaginaAreaCompras() {
   const user = await requireUserOrRedirect();
+  exigirPerfilAdministrativo(user);
   const data = await getDashboard(user);
 
   const puedeCargar = hasPermission(user, PERMISSIONS.COMPROBANTES_CARGAR);

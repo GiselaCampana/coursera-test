@@ -14,6 +14,7 @@ import {
   verRecuento,
   confirmarLineaDeRecuento,
   cerrarRecuento,
+  recuentosDeLaSucursal,
   operacionReversible,
   operacionesReversibles,
   revertirOperacion,
@@ -1688,5 +1689,93 @@ describe('lo que la fase no rompe', () => {
     await expect(
       prisma.$executeRawUnsafe(`DELETE FROM "stock_waste" WHERE id = $1`, merma.id),
     ).rejects.toThrow(/no se borra/);
+  });
+});
+
+/* ========================================================================== *
+ * El perfil operativo no entra a las correcciones ni a los recuentos
+ * ========================================================================== */
+
+/**
+ * **El que cuenta no puede saber de antemano qué le tiene que dar.**
+ *
+ * Esta es la regla que precisó Gisela, y es más fuerte que «no puede ajustar»: el recuento tiene
+ * que ser CIEGO. El recuento que existe hoy no lo es —le devuelve la diferencia contra el libro
+ * apenas guarda la cantidad, y la pantalla del recuento muestra el saldo esperado de cada línea—,
+ * así que hasta que exista el circuito de auditoría ciega, contar no es tarea del perfil
+ * operativo y los permisos no se le dan.
+ *
+ * Lo que sí conserva es recibir mercadería contra una factura o un remito, que es otra cosa: ahí
+ * el papel del proveedor dice cuánto tenía que llegar, y controlarlo no revela ninguna existencia.
+ * Eso se prueba en `stock-erp-recepcion.test.ts`.
+ */
+describe('el perfil operativo no llega a los recuentos ni a las existencias', () => {
+  it('no abre un recuento, no carga cantidades y no responde líneas', async () => {
+    const art = await escenarioSimple();
+
+    await expect(
+      abrirRecuento(escenario.operadorDevoto, { branchId: sucursalId }),
+    ).rejects.toThrow();
+
+    /* Y si un propietario lo abrió, tampoco puede escribir adentro. */
+    const { sessionId } = await abrirRecuento(contador, { branchId: sucursalId });
+    await expect(
+      guardarCantidadFisica(escenario.operadorDevoto, {
+        sessionId,
+        productId: art.id,
+        cantidadFisica: '8',
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('no ve el recuento de nadie: ahí está el saldo esperado de cada línea', async () => {
+    const art = await escenarioSimple();
+    const { sessionId } = await abrirRecuento(contador, { branchId: sucursalId });
+    await guardarCantidadFisica(contador, {
+      sessionId,
+      productId: art.id,
+      cantidadFisica: '8',
+    });
+
+    await expect(verRecuento(escenario.operadorDevoto, sessionId)).rejects.toThrow();
+    await expect(recuentosDeLaSucursal(escenario.operadorDevoto, {})).rejects.toThrow();
+  });
+
+  it('no ve las mermas registradas: traen el saldo anterior y el resultante', async () => {
+    const art = await escenarioSimple();
+    await mermaDe(art);
+
+    await expect(mermasRegistradas(escenario.operadorDevoto, {})).rejects.toThrow();
+
+    /* Y no es que no haya nada que ver: un propietario sí la ve. */
+    const suyas = await mermasRegistradas(mermador, {});
+    expect(suyas.length).toBeGreaterThan(0);
+  });
+
+  it('tampoco registra mermas ni revierte operaciones', async () => {
+    const art = await escenarioSimple();
+
+    await expect(
+      registrarMerma(escenario.operadorDevoto, {
+        mermaId: proximaMerma(),
+        branchId: sucursalId,
+        productId: art.id,
+        cantidad: '1',
+        categoria: 'ROTURA',
+        motivo: 'Se cayó una horma',
+        confirmado: true,
+      }),
+    ).rejects.toThrow();
+
+    const { operationId } = await mermaDe(art);
+    await expect(
+      revertirOperacion(escenario.operadorDevoto, {
+        operationId,
+        motivo: 'Me equivoqué de artículo.',
+        confirmado: true,
+      }),
+    ).rejects.toThrow();
+
+    expect(await saldo(art.id, sucursalId)).toBe('8');
   });
 });

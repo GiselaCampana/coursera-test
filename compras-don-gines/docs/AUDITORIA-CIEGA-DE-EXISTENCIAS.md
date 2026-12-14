@@ -1,0 +1,119 @@
+# Auditoría ciega de existencias
+
+El requerimiento, lo que ya existe y sirve, lo que hay que construir, y en qué orden.
+
+---
+
+## 1. La regla
+
+**El operador y el cajero no conocen las existencias teóricas.** De ahí sale todo lo demás: el
+recuento tiene que ser ciego, las tareas de recuento las piden los propietarios, y el resultado no
+toca el stock definitivo hasta que un propietario lo aprueba.
+
+La regla no es sobre la pantalla: es sobre el servidor. Cualquier camino que devuelva un saldo
+esperado, una diferencia, una tolerancia o un resultado anterior —pantalla, API o exportación— es
+una violación de la regla, aunque la pantalla no lo dibuje.
+
+---
+
+## 2. Qué ya está hecho, y por qué importa
+
+Lo que se cerró en la entrega del perfil operativo es el **piso** de esta regla:
+
+- El perfil operativo **ya no tiene** `stockerp.ver` ni `stockerp.recuento.preparar`. Los dos
+  dejaban deducir el saldo: el primero abre mermas con saldo anterior y resultante, recuentos con
+  saldo esperado y aperturas con lo contado; el segundo le devuelve la diferencia al guardar.
+- Se creó `stockerp.recepcion.ver`, acotado a la bandeja de recepciones y su vista previa.
+- La vista previa de una recepción **borra `saldoAnterior` y `saldoPrevisto`** para quien no tiene
+  `stockerp.ver`, en el servidor, así que tampoco viajan por la API.
+- Las recepciones filtran por sucursal, en las listas y al abrir una por su dirección.
+- `confirmarLineaDeRecuento` comprueba el permiso de ajuste **dentro de la transacción**, contra
+  la diferencia que calcula el servidor con el saldo bloqueado. Es la base de «el recuento no
+  ajusta solo».
+
+Lo que **ya existe y se reutiliza** en vez de rehacerse:
+
+| Pieza existente | Para qué sirve acá |
+|---|---|
+| `stock_count_session` / `stock_count_line` | la planilla de un recuento y sus líneas |
+| `abrirRecuento`, `guardarCantidadFisica`, `cerrarRecuento` | cargar lo contado |
+| `confirmarLineaDeRecuento` + `stockOperation` | el ajuste con su asiento y su clave de idempotencia |
+| `huellaDeRecuento`, `claveDeRecuento` | que un ajuste no se aplique dos veces |
+| `auditLog` + `AUDIT_ACTIONS` | el historial de recuentos, reconteos y autorizaciones |
+| Notificaciones de la aplicación de propietarios (Ventas y Caja) | las alertas push |
+| Tareas de Gestión Operativa (Ventas y Caja) | el circuito donde aparece la tarea de recuento |
+
+**Stock ERP sigue siendo la fuente de existencias y ajustes.** Ventas y Caja muestra la tarea y
+entrega la notificación; no guarda inventario ni auditorías propias.
+
+---
+
+## 3. Lo que falta construir
+
+### Entrega A — Solicitud de auditoría y recuento ciego (manual)
+
+1. **Solicitud** (propietarios): por sucursal, artículo, selección múltiple, familia, rubro o
+   inventario completo; asignada a un colaborador o al turno; con fecha y horario.
+2. **Tarea en la aplicación del operador**: sólo recuentos solicitados. No puede abrir uno por su
+   cuenta.
+3. **Pantalla de recuento ciego**: artículo, PLU, foto si existe, unidad, campo de cantidad o
+   peso, observaciones y avance. **Nada más.**
+4. **El corte en el servidor**: una vista del recuento para el que cuenta, que no incluye saldo
+   esperado, diferencia, resultados anteriores, tolerancias, costos ni valorización. Hoy
+   `LineaDeRecuento` los trae todos: hace falta una forma distinta, no un filtro en la pantalla.
+   `guardarCantidadFisica` deja de devolver `diferencia`.
+5. **Al enviar**: confirmación de registrado, y nada más.
+
+### Entrega B — Tolerancias y resolución
+
+6. **Tolerancias** por artículo, familia o rubro; porcentuales y absolutas. Sin tolerancia
+   universal y sin suponer que toda diferencia es merma. Clasificación en tres: dentro de
+   tolerancia, faltante fuera de tolerancia, sobrante anormal.
+7. **Resolución, sólo propietarios**: aceptar, pedir recuento nuevo, investigar, ver todos los
+   movimientos del artículo, clasificar, aprobar el ajuste, fijar la existencia física como
+   referencia. Todo queda en el historial.
+
+### Entrega C — Alertas
+
+8. **Push a Gisela y Mathías** ante diferencia fuera de tolerancia, con sucursal, artículo y PLU,
+   colaborador, fecha y hora, existencia esperada y física, diferencia absoluta y porcentual,
+   tolerancia aplicable, faltante valorizado al costo y valor potencial de venta.
+9. **La alerta vive en el tablero** aunque el push no se haya podido entregar, y **no se duplica**
+   por el mismo recuento (clave de idempotencia por línea, como el ajuste).
+
+### Entrega D — Auditorías programadas, aleatorias y por riesgo
+
+10. **Configuración**: sucursales, rubros/familias/artículos, frecuencia, cantidad de artículos
+    por auditoría, franjas horarias, días de la semana, plazo máximo, responsables, selección fija
+    o aleatoria.
+11. **Sugerencias del sistema**: artículos con diferencias recurrentes, pérdidas significativas o
+    alto valor económico.
+12. **El operador no conoce el calendario ni los criterios.** Las tareas aparecen cuando
+    corresponde. Esto condiciona el diseño: la programación no puede ser legible desde su lado,
+    ni deducible por el orden en que llegan las tareas.
+13. **Alertas de incumplimiento**: auditoría incumplida, recuento fuera de plazo, diferencias
+    recurrentes del mismo artículo o sucursal.
+14. **Tablero gerencial**: cumplimiento, pérdidas y evolución de las diferencias.
+
+Las programadas usan **el mismo circuito** de recuento ciego y aprobación. No se duplica nada.
+
+---
+
+## 4. Orden
+
+Primero A, después B, después C, al final D. Es el orden que pidieron los propietarios —manual
+antes que automático— y además es el que deja cada entrega utilizable sola: con A ya se puede
+auditar a ciegas a mano; B hace que la diferencia signifique algo; C avisa sin que haya que
+mirar; D deja de depender de que alguien se acuerde.
+
+---
+
+## 5. Lo que hay que mirar con lupa en cada entrega
+
+- **Ningún camino devuelve el saldo esperado al que cuenta.** Se prueba sobre el objeto entero
+  serializado, no campo por campo: un campo nuevo con el saldo adentro no se nota en una lista de
+  campos esperados. Así apareció la fuga de `saldoAnterior` en la vista previa de recepción.
+- **Enviar un recuento no mueve el stock.** Nunca, por ningún camino.
+- **Una alerta por recuento**, aunque el push se reintente.
+- **Las tolerancias no se inventan**: sin tolerancia configurada, la diferencia es «sin
+  clasificar», no «dentro de lo normal».

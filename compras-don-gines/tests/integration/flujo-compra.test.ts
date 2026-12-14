@@ -850,20 +850,25 @@ describe('restricciones por sucursal', () => {
     expect(resultado.report.canSave).toBe(true);
   });
 
-  it('un operador sólo ve las compras de su sucursal en los reportes', async () => {
+  it('quien mira informes sólo ve las compras de su sucursal', async () => {
+    /*
+     * El alcance por sucursal se prueba con un rol sintético de pruebas y no con el operador, porque el perfil
+     * operativo ya no tiene `informes.ver`: si lo probáramos con él, la prueba pasaría por falta
+     * de permiso y no por el filtro de sucursal, que es lo que acá importa.
+     */
     const documento = await createDocument(escenario.operadorDevoto, escenario.sucursales.devoto);
     await adjuntarPagina(documento.id, LOS_CALVOS_TEXT);
     await leerComprobante(escenario.operadorDevoto, documento.id);
     await confirmDocument(escenario.admin, { ...datosConfirmacion(), documentId: documento.id });
 
-    const enDevoto = await getPurchaseReport(escenario.operadorDevoto, {});
+    const enDevoto = await getPurchaseReport(escenario.economicoDevoto, {});
     expect(enDevoto.rows).toHaveLength(9);
 
-    const enPueyrredon = await getPurchaseReport(escenario.operadorPueyrredon, {});
+    const enPueyrredon = await getPurchaseReport(escenario.economicoPueyrredon, {});
     expect(enPueyrredon.rows).toHaveLength(0);
 
     // Y no puede espiar la otra sucursal pidiéndola explícitamente.
-    const espiando = await getPurchaseReport(escenario.operadorPueyrredon, {
+    const espiando = await getPurchaseReport(escenario.economicoPueyrredon, {
       branchId: escenario.sucursales.devoto,
     });
     expect(espiando.rows).toHaveLength(0);
@@ -2288,7 +2293,7 @@ describe('la agenda de pagos vista como calendario', () => {
     expect(otraForma.dias).toHaveLength(0);
   });
 
-  it('un operador sólo ve el calendario de su sucursal', async () => {
+  it('quien mira pagos sólo ve el calendario de su sucursal', async () => {
     /*
      * El mismo alcance por sucursal que en la lista: no es una vista nueva de
      * datos nuevos, es la misma agenda.
@@ -2296,12 +2301,19 @@ describe('la agenda de pagos vista como calendario', () => {
     await comprobanteQueVence('00300011', '2026-11-10', '100000.00');
 
     const delAdmin = await getPaymentCalendar(escenario.admin, '2026-11');
-    const delOperadorDeDevoto = await getPaymentCalendar(escenario.operadorDevoto, '2026-11');
-    const delOperadorDeOtra = await getPaymentCalendar(escenario.operadorPueyrredon, '2026-11');
+    const delDeDevoto = await getPaymentCalendar(escenario.economicoDevoto, '2026-11');
+    const delDeOtra = await getPaymentCalendar(escenario.economicoPueyrredon, '2026-11');
 
     expect(delAdmin.dias).toHaveLength(1);
-    expect(delOperadorDeDevoto.dias).toHaveLength(1);
-    expect(delOperadorDeOtra.dias).toHaveLength(0);
+    expect(delDeDevoto.dias).toHaveLength(1);
+    expect(delDeOtra.dias).toHaveLength(0);
+  });
+
+  it('el perfil operativo no abre la agenda de pagos: no es suya', async () => {
+    await comprobanteQueVence('00300012', '2026-11-11', '100000.00');
+    await expect(
+      getPaymentCalendar(escenario.operadorDevoto, '2026-11'),
+    ).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it('sin permiso de ver pagos, no hay calendario', async () => {

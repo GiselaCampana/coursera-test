@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireUserOrRedirect, hasAnyPermission, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
+import { esPerfilAdministrativo } from '@/lib/auth/perfiles';
 import { salir } from '@/app/ingresar/acciones';
 
 export const metadata: Metadata = { title: 'Más' };
@@ -14,9 +15,14 @@ export default async function PaginaMas() {
       href: '/admin',
       titulo: 'Admin',
       texto: 'Las áreas de Don Ginés: Compras, Stock y Ventas.',
-      // Sin permiso propio: la pantalla muestra sólo las áreas a las que cada
-      // uno puede entrar, y cada área vuelve a exigir el suyo en el servidor.
-      visible: true,
+      /*
+       * Sólo para el perfil administrativo, igual que la pantalla de destino.
+       *
+       * Antes era `visible: true` porque la portada de áreas mostraba a cada uno lo que podía
+       * abrir. Desde que `/admin` se cierra en el servidor al perfil operativo, dejarlo visible
+       * sería ofrecer una puerta que devuelve al inicio: peor que no ofrecerla.
+       */
+      visible: esPerfilAdministrativo(user),
     },
     {
       href: '/precios',

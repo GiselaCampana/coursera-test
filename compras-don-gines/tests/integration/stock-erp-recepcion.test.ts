@@ -1939,3 +1939,209 @@ describe('las dos fechas de corte son del mismo tipo y se comparan exacto', () =
     );
   });
 });
+
+/* ========================================================================== *
+ * 31. El alcance por sucursal, en el servidor
+ * ========================================================================== */
+
+/**
+ * **Un operador de Devoto no ve ni abre la recepción de Pueyrredón.**
+ *
+ * Desde que el perfil operativo entra a Stock ERP, estas pantallas las abre gente que tiene
+ * UNA sucursal asignada. Que el menú no muestre las otras no alcanza: a la vista previa se
+ * llega por su dirección, con el identificador del comprobante a la vista, y desde ahí se
+ * confirma la recepción. Si el servidor no filtra, el alcance por sucursal es decorativo.
+ *
+ * Por eso se prueba contra el `operadorDevoto` del escenario —el rol real de producción, con
+ * sus permisos reales— y no contra un usuario armado a medida.
+ */
+describe('el alcance por sucursal se aplica en el servidor, no en la pantalla', () => {
+  async function unaEnCadaSucursal() {
+    const p = await articulo('9001');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '10' }]);
+    await aperturaDe(escenario.sucursales.pueyrredon, CORTE, [{ productId: p.id, cantidad: '10' }]);
+    const deDevoto = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad: '5' }],
+    });
+    const dePueyrredon = await comprobante({
+      branchId: escenario.sucursales.pueyrredon,
+      renglones: [{ productId: p.id, cantidad: '5' }],
+    });
+    return { deDevoto, dePueyrredon };
+  }
+
+  it('31a. los pendientes del operador son sólo los de su sucursal', async () => {
+    const { deDevoto, dePueyrredon } = await unaEnCadaSucursal();
+
+    const suyos = (await recepcionesPendientes(escenario.operadorDevoto)).map((x) => x.documentId);
+    expect(suyos).toContain(deDevoto.id);
+    expect(suyos, 'Pueyrredón no es su sucursal').not.toContain(dePueyrredon.id);
+
+    /* Y quien sí tiene alcance sobre las tres las ve a las dos. */
+    const todos = (await recepcionesPendientes(receptor)).map((x) => x.documentId);
+    expect(todos).toContain(deDevoto.id);
+    expect(todos).toContain(dePueyrredon.id);
+  });
+
+  it('31b. tampoco puede ABRIR por dirección la recepción de otra sucursal', async () => {
+    const { deDevoto, dePueyrredon } = await unaEnCadaSucursal();
+
+    /* La suya, sí. */
+    const propia = await vistaPreviaDeRecepcion(escenario.operadorDevoto, {
+      documentId: deDevoto.id,
+    });
+    expect(propia.documentId).toBe(deDevoto.id);
+
+    /*
+     * La ajena, no. Y contesta «no existe» en lugar de «no podés»: para quien no tiene alcance
+     * sobre esa sucursal, ese comprobante no existe. Decir «no podés» ya sería confirmar que
+     * existe un comprobante con ese identificador.
+     */
+    await expect(
+      vistaPreviaDeRecepcion(escenario.operadorDevoto, { documentId: dePueyrredon.id }),
+    ).rejects.toThrow(/No existe ese comprobante/);
+  });
+
+  it('31c. el listado completo que arma la pantalla tampoco la trae', async () => {
+    const { deDevoto, dePueyrredon } = await unaEnCadaSucursal();
+    const listado = await listadoDeRecepciones(escenario.operadorDevoto, {});
+    const todas = [
+      ...listado.pendientes,
+      ...listado.bloqueadas,
+      ...listado.anterioresAlCorte,
+      ...listado.sinMercaderia,
+    ].map((x) => x.documentId);
+
+    expect(todas).toContain(deDevoto.id);
+    expect(todas).not.toContain(dePueyrredon.id);
+  });
+});
+
+/* ========================================================================== *
+ * 32. El operador recibe solo, de punta a punta
+ * ========================================================================== */
+
+/**
+ * **Una recepción normal no necesita a los propietarios.**
+ *
+ * Es la autonomía que pidió Gisela: el empleado que recibe la mercadería la controla contra el
+ * remito y la da por recibida, sin esperar a que alguien de arriba le abra la puerta. Lo que sigue
+ * necesitando a los propietarios es lo que reinterpreta el libro sin comprobante detrás —ajustes,
+ * mermas, reversiones—, y eso se prueba en el archivo de correcciones.
+ *
+ * Se prueba con `escenario.operadorDevoto`, el rol OPERADOR real con sus permisos reales, no con
+ * un usuario armado a medida: si mañana alguien le saca `stockerp.recepcion.confirmar` al rol,
+ * esta prueba se cae.
+ */
+describe('el perfil operativo recibe sin intervención de los propietarios', () => {
+  it('32a. empieza la recepción: ve el pendiente y abre su vista previa', async () => {
+    const { doc } = await escenarioSimple();
+
+    const pendientes = await recepcionesPendientes(escenario.operadorDevoto);
+    expect(pendientes.map((p) => p.documentId)).toContain(doc.id);
+
+    const previa = await vistaPreviaDeRecepcion(escenario.operadorDevoto, { documentId: doc.id });
+    expect(previa.documentId).toBe(doc.id);
+    expect(previa.impedimentos.filter((m) => !m.startsWith('Falta la fecha y hora'))).toEqual([]);
+  });
+
+  it('32b. y la termina él mismo: la mercadería entra al libro', async () => {
+    const { producto, doc } = await escenarioSimple();
+
+    const r = await recibir(doc.id, DESPUES, {}, escenario.operadorDevoto);
+    expect(r.resolucion).toBe('APLICADA');
+
+    /* El saldo subió de verdad: 10 de la apertura + 5 del comprobante. */
+    const saldo = await prisma.stockBalance.findUnique({
+      where: { productId_branchId: { productId: producto.id, branchId: escenario.sucursales.devoto } },
+    });
+    expect(saldo?.quantity.toString()).toBe('15');
+
+    /* Y la decisión quedó a su nombre, no al de un administrador. */
+    const decision = await prisma.stockReceipt.findFirst({ where: { documentId: doc.id } });
+    expect(decision?.decidedById).toBe(escenario.operadorDevoto.id);
+  });
+
+  it('32c. puede dejarla a medias y retomarla después sin perder nada', async () => {
+    const { doc } = await escenarioSimple();
+
+    /* Mira, no confirma, se va. Mirar no escribe. */
+    await vistaPreviaDeRecepcion(escenario.operadorDevoto, { documentId: doc.id });
+    expect(await prisma.stockReceipt.count()).toBe(0);
+    expect(
+      (await recepcionesPendientes(escenario.operadorDevoto)).map((p) => p.documentId),
+      'si la vista previa consumiera el pendiente, retomarla sería imposible',
+    ).toContain(doc.id);
+
+    /* Vuelve y la termina. */
+    const r = await recibir(doc.id, DESPUES, {}, escenario.operadorDevoto);
+    expect(r.resolucion).toBe('APLICADA');
+  });
+
+  it('32d. lo que sí sigue necesitando a los propietarios: la excepción histórica', async () => {
+    /*
+     * Recibir con fecha anterior al corte reinterpreta la apertura, así que no es una recepción
+     * normal y conserva su control especial. El operador no tiene ese permiso.
+     */
+    const { doc } = await escenarioSimple();
+    await expect(
+      recibir(doc.id, ANTES, { excepcionHistorica: true, motivo: 'Llegó tarde el remito.' },
+        escenario.operadorDevoto),
+    ).rejects.toThrow();
+  });
+});
+
+/* ========================================================================== *
+ * 33. Recibir no revela existencias
+ * ========================================================================== */
+
+/**
+ * **La recepción es ciega respecto del libro, y tiene que seguir siéndolo.**
+ *
+ * La regla que precisó Gisela es que el perfil operativo no conozca las existencias teóricas. Lo
+ * que recibe contra una factura no las revela: el papel del proveedor dice cuánto tenía que
+ * llegar, y eso es todo lo que hay que controlar. Esta prueba es el guardián de esa frontera: si
+ * mañana alguien le agrega a la vista previa «saldo actual» para que sea más cómoda, se cae acá.
+ */
+describe('recibir mercadería no le muestra ninguna existencia', () => {
+  it('33a. la vista previa trae lo del comprobante, no lo del libro', async () => {
+    const { producto, doc } = await escenarioSimple();
+
+    /* El libro tiene 10 de la apertura. */
+    const saldo = await prisma.stockBalance.findUnique({
+      where: { productId_branchId: { productId: producto.id, branchId: escenario.sucursales.devoto } },
+    });
+    expect(saldo?.quantity.toString()).toBe('10');
+
+    const previa = await vistaPreviaDeRecepcion(escenario.operadorDevoto, { documentId: doc.id });
+
+    /*
+     * Se revisa el objeto ENTERO convertido a texto, no campo por campo: un campo nuevo con el
+     * saldo adentro pasaría desapercibido en una lista de campos esperados.
+     */
+    const texto = JSON.stringify(previa);
+    expect(texto).not.toMatch(/"saldoAnterior":"[0-9]/);
+    expect(texto).not.toMatch(/"saldoPrevisto":"[0-9]/);
+    expect(texto).not.toMatch(/existenciaActual|stockActual|esperad/i);
+    expect(previa.renglones[0]?.saldoAnterior).toBeNull();
+    expect(previa.renglones[0]?.saldoPrevisto).toBeNull();
+
+    /* Y sí trae lo que necesita para controlar contra el papel. */
+    expect(previa.renglones[0]?.cantidadFacturada).toBe('5');
+
+    /* Al propietario, en cambio, sí se los muestra: es su libro. */
+    const delPropietario = await vistaPreviaDeRecepcion(receptor, { documentId: doc.id });
+    expect(delPropietario.renglones[0]?.saldoAnterior).toBe('10');
+    expect(delPropietario.renglones[0]?.saldoPrevisto).toBe('15');
+  });
+
+  it('33b. la respuesta de recibir tampoco le devuelve el saldo que quedó', async () => {
+    const { doc } = await escenarioSimple();
+    const r = await recibir(doc.id, DESPUES, {}, escenario.operadorDevoto);
+
+    expect(r.resolucion).toBe('APLICADA');
+    const texto = JSON.stringify(r);
+    expect(texto).not.toMatch(/saldo/i);
+  });
+});

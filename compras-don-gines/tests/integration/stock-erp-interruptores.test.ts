@@ -189,7 +189,17 @@ describe('ningún seed productivo puede encenderlos', () => {
 
     correrElSeedProductivo();
 
-    const despues = await prisma.role.findMany({ select: { code: true, permissions: true } });
+    /*
+     * Se miran los roles que YA EXISTÍAN. Que el seed cree uno nuevo —Cajero llegó así— no es lo
+     * que esta prueba vigila: un rol nuevo se crea con lo suyo y no le toca nada a nadie. Lo que
+     * no puede pasar es que un rol existente salga del seed con más permisos que antes, que es
+     * justo lo que se recortó a mano arriba.
+     */
+    const despues = await prisma.role.findMany({
+      where: { id: { in: roles.map((r) => r.id) } },
+      select: { code: true, permissions: true },
+    });
+    expect(despues).toHaveLength(roles.length);
     for (const r of despues) {
       expect(r.permissions, `el seed no le agregó permisos a ${r.code}`).toEqual([
         'comprobantes.ver',

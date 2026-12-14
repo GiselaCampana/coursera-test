@@ -11,7 +11,13 @@ import {
 } from '@/lib/services/stock-erp-unidades';
 import { aplicarSincronizacionDeStock } from '@/lib/services/stock-sync';
 import { AUDIT_ACTIONS } from '@/lib/services/audit';
-import { ADMIN_PERMISSIONS, ALL_PERMISSIONS, PERMISSIONS, PERMISOS_SENSIBLES_DE_STOCK_ERP } from '@/lib/auth/permissions';
+import {
+  ADMIN_PERMISSIONS,
+  ALL_PERMISSIONS,
+  PERMISSIONS,
+  PERMISOS_OPERATIVOS_DE_STOCK_ERP,
+  PERMISOS_SENSIBLES_DE_STOCK_ERP,
+} from '@/lib/auth/permissions';
 import { Decimal } from '@/lib/money';
 
 /**
@@ -544,7 +550,17 @@ describe('los permisos no se reparten solos', () => {
 
     const despues = await prisma.role.findFirstOrThrow({ where: { code: 'OPERADOR' } });
     expect(despues.permissions).toEqual(permisosAntes);
+    /*
+     * Lo que no puede tener es lo que reinterpreta el libro sin un papel detrás: ajuste, merma,
+     * reversión, activación, unidades, módulo, excepción histórica, apertura y traslados.
+     *
+     * `stockerp.recepcion.confirmar` sigue siendo sensible —el administrador no lo hereda por
+     * serlo—, pero el perfil operativo lo tiene por una decisión de Gisela del 14/12/2026: quien
+     * recibe la mercadería es quien la controla. Eso es exactamente lo que la regla pide, un
+     * permiso otorgado por nombre, así que la prueba exige el resto de la lista y no éste.
+     */
     for (const sensible of PERMISOS_SENSIBLES_DE_STOCK_ERP) {
+      if (PERMISOS_OPERATIVOS_DE_STOCK_ERP.includes(sensible)) continue;
       expect(despues.permissions as string[]).not.toContain(sensible);
     }
   });

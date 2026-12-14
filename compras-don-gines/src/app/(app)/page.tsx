@@ -6,12 +6,27 @@ import { getDashboard } from '@/lib/services/reports';
 import { formatARS, formatQty } from '@/lib/money';
 import { formatDateAr } from '@/lib/datetime';
 import { EtiquetaComprobante, EtiquetaControl } from '@/components/Estado';
+import { esPerfilAdministrativo } from '@/lib/auth/perfiles';
+import { InicioOperativo } from './InicioOperativo';
 
 export const metadata: Metadata = { title: 'Inicio' };
 export const dynamic = 'force-dynamic';
 
 export default async function PaginaInicio() {
   const user = await requireUserOrRedirect();
+
+  /*
+   * Dos inicios, no uno con partes escondidas.
+   *
+   * Quien no tiene ningún permiso económico ni administrativo ve la pantalla de
+   * trabajo: la foto primero, lo que dejó a medias, lo que tiene para recibir.
+   * No se le arma el tablero y después se le tapan los números: el tablero ni
+   * siquiera se consulta, así que tampoco viaja al teléfono.
+   */
+  if (!esPerfilAdministrativo(user)) {
+    return <InicioOperativo user={user} />;
+  }
+
   const data = await getDashboard(user);
 
   return (

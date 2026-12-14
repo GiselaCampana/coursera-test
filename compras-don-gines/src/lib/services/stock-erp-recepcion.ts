@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { Decimal } from '@/lib/money';
 import type { AuthUser } from '@/lib/auth/session';
-import { hasPermission } from '@/lib/auth/session';
+import { branchScopeFilter, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { ForbiddenError, NotFoundError, ValidationError, ConflictError } from '@/lib/errors';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
@@ -69,6 +69,31 @@ export type Resolucion = 'APLICADA' | 'INCLUIDA_EN_APERTURA' | 'EXCLUIDA';
 /* ========================================================================== *
  * Permisos
  * ========================================================================== */
+
+/**
+ * Quién puede MIRAR las recepciones.
+ *
+ * Dos permisos, no uno: `stockerp.recepcion.ver` es el del perfil operativo, acotado a esta
+ * bandeja; `stockerp.ver` es el del módulo entero, que tienen los propietarios. Quien tenga
+ * cualquiera de los dos pasa. Se acepta el segundo para no obligar a reasignarle nada a quien ya
+ * administraba el módulo.
+ */
+const PERMISOS_PARA_MIRAR_RECEPCIONES = [
+  PERMISSIONS.STOCKERP_RECEPCION_VER,
+  PERMISSIONS.STOCKERP_VER,
+];
+
+/** Como `exigirPermiso`, pero alcanza con tener uno de la lista. */
+async function exigirAlgunPermiso(
+  user: AuthUser,
+  permisos: string[],
+  contexto: { entity: string; entityId?: string; detalle?: string },
+): Promise<void> {
+  for (const permiso of permisos) {
+    if (hasPermission(user, permiso)) return;
+  }
+  await exigirPermiso(user, permisos[0], contexto);
+}
 
 async function exigirPermiso(
   user: AuthUser,
@@ -247,7 +272,7 @@ export async function vistaPreviaDeRecepcion(
   user: AuthUser,
   input: { documentId: string; receivedAt?: Date | null; otraEntrega?: boolean },
 ): Promise<VistaPreviaDeRecepcion> {
-  await exigirPermiso(user, PERMISSIONS.STOCKERP_VER, {
+  await exigirAlgunPermiso(user, PERMISOS_PARA_MIRAR_RECEPCIONES, {
     entity: 'StockReceipt',
     entityId: input.documentId,
   });
@@ -274,6 +299,19 @@ export async function vistaPreviaDeRecepcion(
     },
   });
   if (!doc) throw new NotFoundError('No existe ese comprobante.');
+
+  /*
+   * La sucursal, también acá y no sólo en el listado.
+   *
+   * El listado ya filtra, pero a esta pantalla se llega por su dirección, con el identificador
+   * del comprobante a la vista. Sin este control, alguien de una sucursal podría abrir —y
+   * confirmar— la recepción de otra escribiendo la URL. Se contesta «no existe» y no «no podés»:
+   * para quien no tiene alcance sobre esa sucursal, ese comprobante no existe.
+   */
+  const alcance = branchScopeFilter(user);
+  if (alcance.branchId && doc.branchId !== alcance.branchId) {
+    throw new NotFoundError('No existe ese comprobante.');
+  }
 
   const apertura = await prisma.stockCountSession.findFirst({
     where: { branchId: doc.branchId, status: 'CONFIRMADA' },
@@ -497,7 +535,21 @@ export async function vistaPreviaDeRecepcion(
       : null,
     sucursalConApertura: !!apertura,
     aperturaFicticia: apertura?.ficticia ?? null,
-    renglones,
+    /*
+     * **El saldo del libro no sale de acá para el perfil operativo.**
+     *
+     * Cada renglón se calcula con `saldoAnterior` y `saldoPrevisto` porque el propietario que
+     * revisa una recepción quiere ver en qué queda el libro. Pero eso es exactamente la
+     * existencia teórica, y el empleado que recibe no tiene que conocerla: si la ve al recibir,
+     * la recuerda cuando lo mandan a contar, y el recuento ciego deja de serlo.
+     *
+     * Para controlar contra el papel no hace falta: el remito dice cuánto llegó, y lo que se
+     * compara es eso contra lo que hay en la caja. Los dos campos se borran, no se esconden en la
+     * pantalla: así tampoco viajan por la API ni aparecen en ninguna exportación.
+     */
+    renglones: hasPermission(user, PERMISSIONS.STOCKERP_VER)
+      ? renglones
+      : renglones.map((r) => ({ ...r, saldoAnterior: null, saldoPrevisto: null })),
     impedimentos,
     resolucionPrevista,
   };
@@ -611,11 +663,20 @@ export async function recepcionesPendientes(
   user: AuthUser,
   filtro: { texto?: string; branchId?: string; limite?: number } = {},
 ): Promise<RecepcionPendiente[]> {
-  await exigirPermiso(user, PERMISSIONS.STOCKERP_VER, { entity: 'StockReceipt' });
+  await exigirAlgunPermiso(user, PERMISOS_PARA_MIRAR_RECEPCIONES, { entity: 'StockReceipt' });
 
+  /*
+   * El alcance por sucursal, en la consulta y no en la pantalla.
+   *
+   * Desde que el perfil operativo entra a Stock ERP, esta lista la abre gente de una sola
+   * sucursal. Sin este filtro, un operador de Devoto vería —y podría abrir— las recepciones
+   * pendientes de las tres. El filtro explícito por `branchId` que llega de la pantalla se
+   * aplica además, nunca en lugar de éste.
+   */
   const texto = filtro.texto?.trim();
   const docs = await prisma.document.findMany({
     where: {
+      ...branchScopeFilter(user),
       status: 'VALIDADO',
       /* Las notas de crédito no se reciben: su devolución es una salida. */
       docType: { in: ['FACTURA', 'REMITO'] },
@@ -675,10 +736,11 @@ export async function recepcionesSinMercaderia(
   user: AuthUser,
   filtro: { texto?: string; branchId?: string; limite?: number } = {},
 ): Promise<RecepcionPendiente[]> {
-  await exigirPermiso(user, PERMISSIONS.STOCKERP_VER, { entity: 'StockReceipt' });
+  await exigirAlgunPermiso(user, PERMISOS_PARA_MIRAR_RECEPCIONES, { entity: 'StockReceipt' });
   const texto = filtro.texto?.trim();
   const docs = await prisma.document.findMany({
     where: {
+      ...branchScopeFilter(user),
       status: 'VALIDADO',
       docType: { in: ['FACTURA', 'REMITO'] },
       stockReceipt: null,
@@ -720,8 +782,10 @@ export async function recepcionesSinMercaderia(
 
 /** Las decisiones ya tomadas, para el listado. */
 export async function recepcionesDecididas(user: AuthUser, limite = 100) {
-  await exigirPermiso(user, PERMISSIONS.STOCKERP_VER, { entity: 'StockReceipt' });
+  await exigirAlgunPermiso(user, PERMISOS_PARA_MIRAR_RECEPCIONES, { entity: 'StockReceipt' });
   return prisma.stockReceipt.findMany({
+    /* Lo ya decidido también es de una sucursal: quien ve una, ve la suya. */
+    where: { ...branchScopeFilter(user) },
     include: {
       document: { select: { fullNumber: true, supplier: { select: { tradeName: true } } } },
       branch: { select: { name: true } },

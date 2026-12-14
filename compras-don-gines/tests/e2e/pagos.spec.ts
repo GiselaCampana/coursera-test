@@ -51,13 +51,18 @@ test.describe('agenda y confirmación de pagos', () => {
     await expect(page.getByText(/Vence 14\/08\/2026/)).toBeVisible();
   });
 
-  test('el operador ve la agenda pero no puede confirmar', async ({ page }) => {
+  test('al operador la agenda de pagos ya no es suya: vuelve a su inicio', async ({ page }) => {
+    /*
+     * Antes esta prueba decía «ve la agenda pero no puede confirmar». Ahora no la ve: los
+     * vencimientos y la deuda con proveedores son información económica, y el perfil operativo no
+     * la tiene. No es que se le esconda el botón de confirmar; es que la pantalla entera se cierra
+     * en el servidor.
+     */
     await ingresar(page, 'operador');
-    // Se mira la factura agendada a futuro, que ninguna otra prueba toca.
     await page.goto('/pagos?grupo=proximos');
-    const agendada = page.locator('.fila-dato', { hasText: '0010-00212400' });
-    await expect(agendada).toBeVisible();
-    await expect(agendada).toContainText('Los Calvos');
+
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.locator('body')).not.toContainText('0010-00212400');
     await expect(page.getByRole('button', { name: 'Confirmar el pago' })).toHaveCount(0);
   });
 });
@@ -252,17 +257,14 @@ test.describe('el calendario de pagos', () => {
     await expect(page).toHaveURL(/proveedor=/);
   });
 
-  test('un operador no ve el botón de confirmar el pago en el calendario', async ({ page }) => {
-    // El mismo permiso que rige la lista rige acá: es la misma agenda.
+  test('un operador tampoco entra al calendario de pagos', async ({ page }) => {
+    // El mismo permiso que rige la lista rige acá: es la misma agenda, y tampoco es suya.
     await ingresar(page, 'operador');
     await page.goto('/pagos?vista=calendario&mes=2026-08');
 
-    const conPagos = page.locator('.calendario-celda.con-pagos');
-    if ((await conPagos.count()) > 0) {
-      await conPagos.first().click();
-      await expect(page.locator('.panel-dia')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Registrar el pago' })).toHaveCount(0);
-    }
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.locator('.calendario-celda')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Registrar el pago' })).toHaveCount(0);
   });
 
   test('el calendario entra en la pantalla del teléfono sin desbordarse', async ({

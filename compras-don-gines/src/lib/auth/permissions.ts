@@ -123,6 +123,23 @@ export const PERMISSIONS = {
   STOCKERP_RECEPCION_PREPARAR: 'stockerp.recepcion.preparar',
 
   /**
+   * Ver las recepciones: la bandeja de lo que hay para recibir y la vista previa
+   * de un comprobante antes de confirmarlo.
+   *
+   * Existe aparte de `stockerp.ver` porque el perfil operativo necesita esto y
+   * NO puede tener aquello. `stockerp.ver` abre el módulo entero: las mermas
+   * registradas vienen con su saldo anterior y su saldo resultante, los
+   * recuentos muestran el saldo esperado y la diferencia, y las aperturas
+   * muestran lo contado. Con cualquiera de esas tres, quien va a contar ya sabe
+   * qué le va a dar: el recuento deja de ser ciego.
+   *
+   * Recibir mercadería contra una factura o un remito es otra cosa: ahí el
+   * papel dice cuánto tiene que haber llegado, y controlar que llegó eso no
+   * revela ninguna existencia. Por eso esta puerta se abre sola.
+   */
+  STOCKERP_RECEPCION_VER: 'stockerp.recepcion.ver',
+
+  /**
    * Confirmar la recepción: el acto que asienta los movimientos de mercadería,
    * o que registra que el comprobante ya estaba comprendido en la apertura.
    *
@@ -244,6 +261,7 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   'stockerp.modulo.configurar':
     'Encender o apagar las aperturas y recepciones reales de Stock ERP',
   'stockerp.recepcion.preparar': 'Preparar recepciones de compras y ver su vista previa',
+  'stockerp.recepcion.ver': 'Ver las recepciones pendientes de su sucursal',
   'stockerp.recepcion.confirmar': 'Confirmar la recepción de mercadería de una compra',
   'stockerp.excepcion.historica':
     'Documentar una decisión sobre mercadería anterior al corte (sin movimientos)',
@@ -297,14 +315,63 @@ export const ADMIN_PERMISSIONS: Permission[] = ALL_PERMISSIONS.filter(
   (p) => !PERMISOS_SENSIBLES_DE_STOCK_ERP.includes(p),
 );
 
+/**
+ * Lo operativo de Stock ERP: recibir mercadería contra un comprobante. Nada más.
+ *
+ * Es lo que hace alguien parado frente al camión, con el remito en la mano. **No entra acá**
+ * nada que reinterprete el libro sin un papel detrás: ni el ajuste que cierra un recuento, ni la
+ * merma, ni la reversión, ni la activación de artículos por sucursal, ni la configuración de
+ * unidades. Eso lo deciden Gisela o Mathías y sigue en su lado.
+ *
+ * **Y tampoco entran `stockerp.ver` ni `stockerp.recuento.preparar`**, que estuvieron acá unas
+ * horas y se sacaron antes de desplegar nada. Los dos dejan deducir las existencias teóricas:
+ * `stockerp.ver` abre las mermas con su saldo anterior y resultante, los recuentos con su saldo
+ * esperado, y las aperturas con lo contado; y el recuento, tal como está hoy, le devuelve al que
+ * cuenta la diferencia contra el libro apenas guarda. Mientras el recuento no sea ciego de
+ * verdad, contar no es una tarea del perfil operativo.
+ *
+ * `stockerp.recepcion.confirmar` está en `PERMISOS_SENSIBLES_DE_STOCK_ERP`, que
+ * son los que el rol administrador no hereda por existir. Dárselo acá al
+ * operador no contradice esa regla: la regla dice que estos permisos se
+ * otorgan por una decisión con autor, y esta es la decisión —quien recibe la
+ * mercadería es quien la controla, y pedirle a un propietario que confirme
+ * cada recepción desde otra pantalla convertiría el control en un trámite—.
+ */
+export const PERMISOS_OPERATIVOS_DE_STOCK_ERP: Permission[] = [
+  PERMISSIONS.STOCKERP_RECEPCION_VER,
+  PERMISSIONS.STOCKERP_RECEPCION_PREPARAR,
+  PERMISSIONS.STOCKERP_RECEPCION_CONFIRMAR,
+];
+
+/**
+ * El perfil operativo: Operador y Cajero.
+ *
+ * Carga comprobantes, los revisa y recibe la mercadería contra el comprobante. **No ve
+ * nada económico**: ni vencimientos, ni deuda con proveedores, ni compras
+ * valorizadas, ni costos, ni marcajes, ni precios, ni rentabilidad. No es que
+ * se le escondan los botones: no tiene los permisos, y las pantallas los exigen
+ * en el servidor.
+ *
+ * Por qué se sacaron `pagos.ver`, `precios.ver` e `informes.ver`: los tenía de
+ * una etapa en la que el único usuario era quien administraba. Un empleado de
+ * sucursal no necesita saber cuánto se le debe a un proveedor ni con qué
+ * marcaje se vende lo que acaba de recibir, y esa información no se le pide que
+ * la cuide: directamente no se le muestra.
+ */
 export const OPERADOR_PERMISSIONS: Permission[] = [
   PERMISSIONS.COMPROBANTES_CARGAR,
   PERMISSIONS.COMPROBANTES_VER,
   PERMISSIONS.COMPROBANTES_VALIDAR,
-  PERMISSIONS.PAGOS_VER,
-  PERMISSIONS.PRECIOS_VER,
-  PERMISSIONS.REPORTES_VER,
+  ...PERMISOS_OPERATIVOS_DE_STOCK_ERP,
 ];
+
+/**
+ * El cajero hace lo mismo que el operador en lo que toca a esta aplicación:
+ * carga lo que llega al local y controla lo que recibe. Es un rol aparte
+ * porque en la operatoria son puestos distintos, y porque el día que uno de los
+ * dos necesite algo que el otro no, hay dónde ponerlo sin tocar al otro.
+ */
+export const CAJERO_PERMISSIONS: Permission[] = [...OPERADOR_PERMISSIONS];
 
 /** Ejemplo de rol adicional: mira todo pero no toca nada. */
 export const SUPERVISOR_PERMISSIONS: Permission[] = [

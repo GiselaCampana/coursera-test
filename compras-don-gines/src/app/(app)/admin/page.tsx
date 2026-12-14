@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireUserOrRedirect, hasAnyPermission, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
+import { exigirPerfilAdministrativo } from '@/lib/auth/perfiles';
 
 export const metadata: Metadata = { title: 'Admin' };
 
@@ -35,6 +36,7 @@ const PERMISOS_DE_COMPRAS = [
 
 export default async function PaginaAdmin() {
   const user = await requireUserOrRedirect();
+  exigirPerfilAdministrativo(user);
 
   const puedeCompras = hasAnyPermission(user, [...PERMISOS_DE_COMPRAS]);
   /*
