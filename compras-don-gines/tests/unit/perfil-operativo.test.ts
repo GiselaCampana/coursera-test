@@ -189,12 +189,29 @@ describe('el área administrativa se cierra en el servidor', () => {
      * no rompe ninguna prueba de comportamiento —la pantalla anda perfecto— y es justo el error
      * que ya cometimos una vez.
      */
-    const { glob } = await import('node:fs/promises');
+    const { readdir } = await import('node:fs/promises');
     const raiz = new URL('../../src/app/(app)/admin/', import.meta.url);
-    const pantallas: string[] = [];
-    for await (const archivo of glob('**/page.tsx', { cwd: raiz })) {
-      pantallas.push(archivo as string);
+
+    /*
+     * El recorrido se hace a mano y no con `glob` de `node:fs/promises`: esa función existe en
+     * Node 22, que es el que corre acá, y NO en el Node 20 del CI. La prueba pasaba en mi máquina
+     * y rompía el CI, que es la peor forma de fallar.
+     */
+    async function pantallasDe(carpeta: URL, prefijo = ''): Promise<string[]> {
+      const encontradas: string[] = [];
+      for (const entrada of await readdir(carpeta, { withFileTypes: true })) {
+        if (entrada.isDirectory()) {
+          encontradas.push(
+            ...(await pantallasDe(new URL(`${entrada.name}/`, carpeta), `${prefijo}${entrada.name}/`)),
+          );
+        } else if (entrada.name === 'page.tsx') {
+          encontradas.push(`${prefijo}${entrada.name}`);
+        }
+      }
+      return encontradas;
     }
+
+    const pantallas = await pantallasDe(raiz);
 
     expect(pantallas.length, 'si no encuentra ninguna pantalla, la prueba no está probando nada')
       .toBeGreaterThan(0);
