@@ -68,13 +68,28 @@ test.describe('nueva compra desde el teléfono', () => {
     await page.getByRole('button', { name: 'Ver artículos habituales' }).click();
 
     /*
-     * Cambiar de proveedor cambia los artículos habituales. Lo cubría la prueba
-     * de la línea productiva con su selector; acá se comprueba sobre la lista.
+     * Cambiar de proveedor cambia los artículos habituales.
+     *
+     * Se hace por el botón «Cambiar proveedor» y no tocando el selector: desde que la carga por
+     * proveedor quedó en un solo recorrido, elegido el proveedor la pantalla pasa a «Artículos
+     * de X» y el selector ya no está. Esta prueba lo seguía buscando y se quedaba cinco minutos
+     * esperando un elemento que no existe.
      */
-    await proveedor.selectOption({ label: 'Distribución Errecalde' });
+    async function elegirProveedor(nombre: string) {
+      await page.getByRole('button', { name: 'Cambiar proveedor' }).click();
+      await expect(page.getByRole('heading', { name: 'Proveedor de la compra' })).toBeVisible();
+      /*
+       * Vuelve directo al selector, no al menú de tres botones: «Cambiar proveedor» borra el
+       * proveedor elegido pero deja abierta la búsqueda, que es como se había entrado.
+       */
+      await page.getByLabel('Proveedor', { exact: true }).selectOption({ label: nombre });
+      await expect(page.getByRole('heading', { name: `Artículos de ${nombre}` })).toBeVisible();
+    }
+
+    await elegirProveedor('Distribución Errecalde');
     await expect(queso).toBeVisible();
     await expect(longaniza).toHaveCount(0);
-    await proveedor.selectOption({ label: 'Los Calvos' });
+    await elegirProveedor('Los Calvos');
     await expect(longaniza).toBeVisible();
 
     await longaniza.click();
