@@ -253,54 +253,78 @@ function lineProductTolerance(item: { quantity: Decimal }): Decimal {
  * renglones no quede trabado por una diferencia de medio centavo.
  */
 /**
- * ¿La diferencia contra el papel se explica por redondeo? Probándolo.
+ * **El margen de redondeo de un renglón, y si su importe impreso lo respeta.**
  *
- * El tope de `toleranciaDeRedondeo` dice cuánto redondeo **podría** haber, y
- * eso solo no alcanza: una diferencia por debajo del tope es compatible con el
- * redondeo, pero también con un renglón barato que se perdió o con un precio
- * mal leído. Por magnitud no se distinguen. Medido sobre tres variantes de
- * error de treinta centavos en un comprobante de veintitrés renglones, con tope
- * de $0,35, dos pasaban en verde: el renglón perdido y el precio mal leído.
+ * El proveedor calcula con un precio de más decimales que los que imprime. Errecalde imprime
+ * $3.847,48 por kilo y multiplica por 156,30 kg: medio centavo escondido en ese precio son
+ * setenta y ocho centavos en ese renglón. Por eso el margen no se mide en renglones sino en
+ * **unidades compradas**: medio centavo de precio por cada kilo o cada unidad, más el medio
+ * centavo del propio importe, que también viene redondeado a centavos.
  *
- * Lo que sí distingue es **deshacer el redondeo**. Si la diferencia viene de
- * redondear cada renglón, al sumar los renglones sin redondear —cantidad ×
- * precio × (1 − bonificación), con toda la precisión— el resultado tiene que
- * volver a caer sobre el neto impreso. Si viene de otra cosa, el hueco sigue
- * ahí igual de grande, porque no lo causó el redondeo.
+ * Qué reemplaza. Antes el margen crecía con la cantidad de renglones —0,015 por renglón— y
+ * después se pedía una «demostración» deshaciendo el redondeo con un umbral diez veces más
+ * chico. Sobre esta factura eso daba 3,5 centavos para toda la compra, cuando un solo renglón
+ * puede desviarse legítimamente veinte veces más. El control saltaba siempre en facturas de
+ * pocos renglones y muchos kilos, que es la forma de las de Errecalde.
  *
- * Sobre la factura real de Errecalde la cuenta da exactamente eso:
- *
- *   neto impreso      3.830.467,37
- *   suma redondeada   3.830.467,04   →  −0,33   (la diferencia que se ve)
- *   suma exacta       3.830.467,3523 →  −0,0177 (lo que queda al deshacerla)
- *
- * Veinte veces más chica. En cambio, con un renglón de treinta centavos
- * perdido, la suma exacta queda a los mismos treinta centavos: deshacer el
- * redondeo no explica nada, porque el problema no era el redondeo.
- *
- * El margen que se exige es un décimo del tope. No es un número suelto: es el
- * mismo tope, pedido con un orden de magnitud más de exigencia, que es la
- * distancia que separa «esto es redondeo» de «esto es otra cosa». Errecalde
- * entra con el doble de aire del que tenía contra el tope grande.
- *
- * Devuelve false cuando a algún renglón le falta el precio o la cantidad: ahí
- * la suma exacta no se puede calcular, así que no hay justificación posible y
- * la diferencia va a revisión. Una diferencia que no se puede explicar no es
- * una diferencia aceptable.
+ * Y lo que **no** cambia: un importe que no se pudo leer, un renglón que falta o un importe
+ * incompatible con lo impreso siguen trabando la carga. La diferencia se mide por renglón, así
+ * que un error concentrado en uno —que es la forma de un importe mal leído— no se disuelve en
+ * el margen de los otros veintidós. Esa es justamente la distinción que el margen global solo
+ * no podía hacer.
  */
-function elRedondeoExplicaLaDiferencia(
-  items: CostedItem[],
-  netoImpreso: Decimal,
-  tolerancia: Decimal,
-): boolean {
-  let exacta = new Decimal(0);
+interface MargenDeRenglon {
+  item: CostedItem;
+  /** Cuánto puede desviarse su importe por la precisión del precio impreso. */
+  margen: Decimal;
+  /** |importe impreso − cantidad × precio|, o null si el importe no vino impreso. */
+  desvio: Decimal | null;
+}
+
+/** Medio centavo: lo que esconde cualquier número impreso con dos decimales. */
+const MEDIO_CENTAVO = new Decimal('0.005');
+
+function margenesDeRedondeo(items: CostedItem[]): {
+  /** La suma de los márgenes: cuánto puede desviarse el detalle completo. */
+  total: Decimal;
+  /** Renglones cuyo importe impreso NO se explica por el redondeo del precio. */
+  incompatibles: MargenDeRenglon[];
+  /** true si a algún renglón le falta la cantidad: sin ella no hay margen que calcular. */
+  sinCantidad: boolean;
+} {
+  let total = new Decimal(0);
+  const incompatibles: MargenDeRenglon[] = [];
+  let sinCantidad = false;
+
   for (const item of items) {
-    if (item.quantity.lte(0) || item.unitNetPrice.lte(0)) return false;
-    exacta = exacta.plus(
-      item.quantity.times(item.unitNetPrice).times(new Decimal(1).minus(item.discountPct)),
-    );
+    if (!item.quantityFromPrint || item.quantity.lte(0)) {
+      sinCantidad = true;
+      continue;
+    }
+
+    /*
+     * El precio en cero NO es falta de dato: el comprobante puede declarar una muestra sin
+     * cargo o un renglón bonificado al cien por ciento. Ahí el margen es sólo el del propio
+     * importe. La versión anterior devolvía «no se explica» ante cualquier precio en cero, así
+     * que una factura con un obsequio no podía justificar ninguna diferencia.
+     */
+    const margen = MEDIO_CENTAVO.times(item.quantity).plus(MEDIO_CENTAVO);
+    total = total.plus(margen);
+
+    /*
+     * El importe impreso es la referencia, cuando está. Un importe calculado como cantidad ×
+     * precio coincide consigo mismo por construcción y no verifica nada.
+     */
+    const desvio = item.grossFromPrint
+      ? item.grossSubtotal.minus(item.quantity.times(item.unitNetPrice)).abs()
+      : null;
+
+    if (desvio !== null && desvio.gt(margen)) {
+      incompatibles.push({ item, margen, desvio });
+    }
   }
-  return exacta.minus(netoImpreso).abs().lte(tolerancia.div(10));
+
+  return { total, incompatibles, sinCantidad };
 }
 
 function toleranciaDeRedondeo(renglones: number): Decimal {
@@ -688,23 +712,38 @@ export function validateDocument(input: ValidationInput): ValidationReport {
   } else {
     const expected = money(printed.netTotal);
     const diferencia = sums.netAmount.minus(expected);
-    const tolerancia = toleranciaDeRedondeo(items.length);
+    const margen = margenesDeRedondeo(items);
 
     /*
      * Tres respuestas posibles, no dos.
      *
-     * Si el detalle da exactamente el neto impreso no hay nada que explicar.
-     * Si difiere, la diferencia se acepta **sólo** si además se puede demostrar
-     * que viene de redondear los renglones; para eso está
-     * `elRedondeoExplicaLaDiferencia`, que deshace el redondeo y mira si el
-     * hueco se cierra. Y si difiere sin esa demostración, va a revisión por más
-     * chica que sea: el tope dice cuánto redondeo podría haber, no que lo haya.
+     * Si el detalle da exactamente el neto impreso no hay nada que explicar. Si difiere, se
+     * acepta **sólo** cuando las tres condiciones se cumplen juntas: que ningún renglón tenga
+     * un importe incompatible con su propia cantidad y precio, que a ninguno le falte la
+     * cantidad, y que la diferencia entre en la suma de los márgenes de cada renglón.
+     *
+     * Las tres hacen falta y ninguna sobra. La tercera sola dejaría pasar un importe mal leído
+     * por un peso en una compra de quinientos kilos, porque el margen global le sobra; la
+     * primera lo ataja, porque ese peso está concentrado en un renglón que no cierra consigo
+     * mismo. Y la segunda evita justificar nada cuando falta el dato con el que se justifica.
      */
     const coincide = diferencia.abs().lte('0.005');
     const justificada =
       !coincide &&
-      diferencia.abs().lte(tolerancia) &&
-      elRedondeoExplicaLaDiferencia(items, expected, tolerancia);
+      !margen.sinCantidad &&
+      margen.incompatibles.length === 0 &&
+      diferencia.abs().lte(margen.total);
+
+    /* Qué hay que ir a mirar, con nombre y apellido, cuando algo no cierra. */
+    const aRevisar = margen.incompatibles
+      .slice(0, 3)
+      .map(
+        (m) =>
+          `renglón ${m.item.lineNumber} (${m.item.description}): el importe impreso ` +
+          `${formatARS(m.item.grossSubtotal)} no coincide con cantidad × precio ` +
+          `${formatARS(m.item.quantity.times(m.item.unitNetPrice))}, y la diferencia ` +
+          `${formatARS(m.desvio!)} supera el margen ${formatARS(m.margen)} de ese renglón`,
+      );
 
     checks.push({
       code: 'ART_NETO',
@@ -717,14 +756,20 @@ export function validateDocument(input: ValidationInput): ValidationReport {
         ? `La suma de los netos coincide con el neto impreso (${formatARS(expected)}).`
         : justificada
           ? `La suma de los artículos da ${formatARS(sums.netAmount)} contra ${formatARS(expected)} ` +
-            `impresos: ${formatARS(diferencia.abs())} que se explican por el redondeo de cada ` +
-            'renglón, porque sumándolos sin redondear vuelve a dar el neto impreso.'
+            `impresos: ${formatARS(diferencia.abs())} que se explican por la precisión del precio ` +
+            'impreso. Con el precio redondeado a dos decimales, cada renglón puede desviarse hasta ' +
+            `medio centavo por unidad, y sobre esta compra eso da ${formatARS(margen.total)}. ` +
+            'El importe impreso de cada renglón cierra con su cantidad y su precio.'
           : `La suma de los artículos da ${formatARS(sums.netAmount)} y el neto impreso es ` +
             `${formatARS(expected)}: hay una diferencia de ${formatARS(diferencia.abs())} que no ` +
-            'se explica por el redondeo de los renglones. ' +
-            (diferencia.isNegative()
-              ? 'Faltan importes o renglones en el detalle.'
-              : 'El detalle tiene importes de más.'),
+            'se explica por la precisión del precio impreso. ' +
+            (aRevisar.length > 0
+              ? `Revisá el ${aRevisar.join('; el ')}.`
+              : margen.sinCantidad
+                ? 'Hay renglones sin cantidad leída, así que la diferencia no se puede explicar.'
+                : diferencia.isNegative()
+                  ? 'Faltan importes o renglones en el detalle.'
+                  : 'El detalle tiene importes de más.'),
     });
   }
 

@@ -239,7 +239,8 @@ describe('la tolerancia con la que se acepta una diferencia', () => {
     const { informe } = costear(renglones, printed);
     const artNeto = informe.checks.find((c) => c.code === 'ART_NETO');
     expect(artNeto?.severity).toBe('OK');
-    expect(artNeto?.message).toMatch(/se explican por el redondeo/);
+    /* El mensaje nombra de dónde sale el margen: la precisión del precio impreso. */
+    expect(artNeto?.message).toMatch(/se explican por la precisión del precio impreso/);
   });
 
   it('no acepta una diferencia que el redondeo no puede explicar', () => {
@@ -306,7 +307,7 @@ describe('la tolerancia con la que se acepta una diferencia', () => {
 
       const artNeto = informe.checks.find((c) => c.code === 'ART_NETO');
       expect(artNeto?.severity).toBe('ERROR');
-      expect(artNeto?.message).toMatch(/no se explica por el redondeo/);
+      expect(artNeto?.message).toMatch(/no se explica por la precisión del precio impreso/);
       expect(informe.canSave).toBe(false);
     });
 
