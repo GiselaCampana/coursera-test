@@ -214,6 +214,31 @@ export const PERMISSIONS = {
   STOCKERP_RECUENTO_PREPARAR: 'stockerp.recuento.preparar',
 
   /**
+   * Pedir una auditoría de existencias: qué contar, en qué sucursal, quién y
+   * cuándo. Es de los propietarios.
+   *
+   * No escribe el libro ni toca ningún saldo, así que no es sensible. Lo que
+   * decide es a quién le aparece una tarea de contar, y esa decisión no puede
+   * estar del lado del que cuenta: si el empleado eligiera qué auditar y
+   * cuándo, la auditoría dejaría de serlo.
+   */
+  STOCKERP_RECUENTO_SOLICITAR: 'stockerp.recuento.solicitar',
+
+  /**
+   * Contar lo que a uno le pidieron, y nada más.
+   *
+   * Es el permiso del perfil operativo. Habilita ver las auditorías asignadas,
+   * cargar cantidades y enviarlas; NO habilita abrir un recuento por cuenta
+   * propia, ni ver el saldo esperado, ni la diferencia, ni resolver nada. El
+   * corte lo hace el servicio, no este nombre: ver `stock-erp-auditoria.ts`.
+   *
+   * Se llama «recuento» y no «auditoría» a propósito: `stockerp.auditoria.ver`
+   * ya existe y significa otra cosa —el registro de auditoría del módulo—, y
+   * dos permisos que se leen igual y hacen cosas distintas es una trampa.
+   */
+  STOCKERP_RECUENTO_CONTAR: 'stockerp.recuento.contar',
+
+  /**
    * Registrar una merma: mercadería que se perdió, con su causa.
    *
    * Sensible. Baja el saldo de una sucursal real sin ningún comprobante detrás, y
@@ -269,6 +294,8 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   'stockerp.traslado.despachar': 'Despachar un traslado: sacar la mercadería del origen',
   'stockerp.traslado.recibir': 'Recibir un traslado en destino y cerrarlo',
   'stockerp.recuento.preparar': 'Abrir recuentos correctivos y cargar cantidades contadas',
+  'stockerp.recuento.solicitar': 'Pedir auditorías de existencias y asignarlas',
+  'stockerp.recuento.contar': 'Contar las auditorías asignadas, a ciegas',
   'stockerp.merma': 'Registrar mermas de mercadería, con su causa',
   'stockerp.ajuste': 'Confirmar recuentos correctivos y sus ajustes de existencias',
   'stockerp.reversar': 'Reversar una merma, un ajuste o el despacho de un traslado',
@@ -341,6 +368,7 @@ export const PERMISOS_OPERATIVOS_DE_STOCK_ERP: Permission[] = [
   PERMISSIONS.STOCKERP_RECEPCION_VER,
   PERMISSIONS.STOCKERP_RECEPCION_PREPARAR,
   PERMISSIONS.STOCKERP_RECEPCION_CONFIRMAR,
+  PERMISSIONS.STOCKERP_RECUENTO_CONTAR,
 ];
 
 /**

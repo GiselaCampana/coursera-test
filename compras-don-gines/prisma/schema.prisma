@@ -103,6 +103,8 @@ model User {
   mermasRegistradas    StockWaste[]         @relation("MermaRegistradaPor")
   mermasReversadas     StockWaste[]         @relation("MermaReversadaPor")
   recuentosContados    StockCountLine[]     @relation("RecuentoContadoPor")
+  auditoriasPedidas    StockAuditRequest[]  @relation("AuditoriaPedidaPor")
+  auditoriasAsignadas  StockAuditRequest[]  @relation("AuditoriaAsignadaA")
   recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
   ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
   correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
@@ -164,6 +166,7 @@ model Branch {
   stockBalances     StockBalance[]
   stockOperations   StockOperation[]
   stockCountSessions StockCountSession[]
+  auditorias         StockAuditRequest[]
   stockTransfersFrom StockTransfer[]      @relation("TrasladoOrigen")
   stockTransfersTo   StockTransfer[]      @relation("TrasladoDestino")
   // --- Stock ERP (fase 7) -------------------------------------------------
@@ -463,6 +466,7 @@ model Product {
   // --- Stock ERP (fase 7) -------------------------------------------------
   stockWastes        StockWaste[]
   stockCountLines    StockCountLine[]
+  auditoriasPedidas  StockAuditRequestItem[]
 
   @@index([normalizedName])
   @@index([familyId])
@@ -1759,6 +1763,7 @@ model StockCountSession {
   activations ProductStockActivation[]
   /// Las líneas del recuento correctivo (fase 7). Vacío en una apertura.
   countLines  StockCountLine[]
+  auditoria   StockAuditRequest?
 
   @@index([branchId, status])
   @@index([kind, status])
@@ -2171,6 +2176,10 @@ model StockCountLine {
   countedById   String?
   countedBy     User?     @relation("RecuentoContadoPor", fields: [countedById], references: [id], onDelete: SetNull)
   countedAt     DateTime? @db.Timestamptz(3)
+  /// Lo que el que contó quiso dejar dicho: «estaba en la otra heladera»,
+  /// «había dos cajas abiertas». Sin esto, lo que no entra en un número se
+  /// pierde, y es justo lo que explica una diferencia.
+  observations  String?
   confirmedById String?
   confirmedBy   User?     @relation("RecuentoConfirmadoPor", fields: [confirmedById], references: [id], onDelete: SetNull)
   confirmedAt   DateTime? @db.Timestamptz(3)
@@ -2334,4 +2343,98 @@ model StockSupplierReturn {
 
   @@index([originalDocumentId])
   @@map("stock_supplier_return")
+}
+
+/* ========================================================================== *
+ * Auditoría ciega de existencias
+ * ========================================================================== */
+
+/// Qué alcance se pidió contar.
+///
+/// Se guarda el alcance ADEMÁS de los artículos resueltos: dentro de un mes,
+/// «toda la familia Quesos» explica la selección mucho mejor que una lista de
+/// veinte PLU sueltos, y además deja ver si la familia cambió después.
+enum StockAuditScope {
+  ARTICULOS
+  FAMILIA
+  RUBRO
+  INVENTARIO_COMPLETO
+}
+
+enum StockAuditRequestStatus {
+  /// Pedida y todavía sin tocar.
+  PENDIENTE
+  /// El colaborador empezó a cargar cantidades.
+  EN_CURSO
+  /// La envió. Desde acá el que contó no la toca más.
+  ENVIADA
+  /// Los propietarios la resolvieron.
+  CERRADA
+  /// Se dio de baja sin contar.
+  ANULADA
+}
+
+/// **La solicitud de un recuento, que es lo único que habilita a contar.**
+///
+/// El empleado no abre recuentos: los recibe. Esa regla es la que hace posible
+/// el recuento ciego, porque el que cuenta no elige qué contar ni cuándo, así
+/// que tampoco puede deducir del pedido qué se está buscando.
+model StockAuditRequest {
+  id       String @id @default(cuid())
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id])
+
+  scope StockAuditScope
+  /// Cuando el alcance es FAMILIA o RUBRO, cuál de las dos.
+  familyId String?
+  category String?
+
+  /// A quién se le asignó. Nulo significa «al personal del turno»: la toma
+  /// cualquiera de esa sucursal, que es como funciona un mostrador de verdad.
+  assignedToId String?
+  assignedTo   User?   @relation("AuditoriaAsignadaA", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  /// Cuándo hay que hacerlo y hasta cuándo hay tiempo.
+  scheduledFor DateTime  @db.Timestamptz(3)
+  dueAt        DateTime? @db.Timestamptz(3)
+
+  status StockAuditRequestStatus @default(PENDIENTE)
+  /// Lo que los propietarios quieran decirle al que cuenta. NUNCA un número
+  /// esperado: es texto libre y la pantalla lo muestra tal cual.
+  note String?
+
+  requestedById String
+  requestedBy   User     @relation("AuditoriaPedidaPor", fields: [requestedById], references: [id])
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  sentAt        DateTime? @db.Timestamptz(3)
+
+  /// El recuento que la materializa. Se crea con la solicitud, vacío: así los
+  /// renglones contados viven donde ya vivían y no se duplica el inventario.
+  sessionId String?            @unique
+  session   StockCountSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  items StockAuditRequestItem[]
+
+  @@index([branchId, status])
+  @@index([assignedToId, status])
+  @@index([status, scheduledFor])
+  @@map("stock_audit_request")
+}
+
+/// Un artículo de la lista a contar.
+///
+/// Vive aparte de `stock_count_line` porque son dos cosas distintas: esto es
+/// QUÉ HAY QUE CONTAR y aquello es QUÉ SE CONTÓ. Si la lista viviera en las
+/// líneas del recuento, un artículo pedido y todavía no contado sería
+/// indistinguible de uno que nadie pidió, y el avance no se podría mostrar.
+model StockAuditRequestItem {
+  id        String            @id @default(cuid())
+  requestId String
+  request   StockAuditRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product           @relation(fields: [productId], references: [id])
+
+  @@unique([requestId, productId])
+  @@index([requestId])
+  @@map("stock_audit_request_item")
 }

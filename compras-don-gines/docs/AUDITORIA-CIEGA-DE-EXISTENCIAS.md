@@ -50,7 +50,24 @@ entrega la notificación; no guarda inventario ni auditorías propias.
 
 ## 3. Lo que falta construir
 
-### Entrega A — Solicitud de auditoría y recuento ciego (manual)
+### Entrega A — Solicitud de auditoría y recuento ciego (manual) — **HECHA**
+
+Lo que quedó construido, con 24 pruebas de integración:
+
+- `stock_audit_request` y `stock_audit_request_item`: la solicitud y su lista de artículos.
+  Separadas de `stock_count_line` porque una cosa es **qué hay que contar** y otra **qué se
+  contó**: si la lista viviera en las líneas, un artículo pedido y sin contar no se distinguiría
+  de uno que nadie pidió.
+- `stockerp.recuento.solicitar` (propietarios) y `stockerp.recuento.contar` (perfil operativo),
+  con la migración que los aplica a los roles que ya existen.
+- `AuditoriaParaContar`, el tipo que recibe quien cuenta: **no tiene** campos para saldo
+  esperado, diferencia, resultado anterior, tolerancia ni costo. No se filtran: no existen.
+- `guardarConteo` contesta `{ guardado, contados, total }`. Nunca la diferencia.
+- Tres pantallas: la lista del operador, el recuento ciego y la de pedir, de los propietarios.
+- Enviar **no mueve el stock**: hay pruebas que lo fijan contra el saldo y contra el libro.
+
+Lo que se pidió y entra en las entregas siguientes:
+
 
 1. **Solicitud** (propietarios): por sucursal, artículo, selección múltiple, familia, rubro o
    inventario completo; asignada a un colaborador o al turno; con fecha y horario.

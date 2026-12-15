@@ -172,6 +172,12 @@ export const AUDIT_ACTIONS = {
   STOCKERP_RECUENTO_SIN_DIFERENCIA: 'stockerp.recuento_sin_diferencia',
   /** El saldo cambió entre el conteo y la confirmación: se frenó. */
   STOCKERP_RECUENTO_SALDO_CAMBIADO: 'stockerp.recuento_saldo_cambiado',
+  /** Los propietarios pidieron una auditoría de existencias. */
+  STOCKERP_AUDITORIA_SOLICITADA: 'stockerp.auditoria_solicitada',
+  /** El colaborador envió la auditoría que le pidieron. */
+  STOCKERP_AUDITORIA_ENVIADA: 'stockerp.auditoria_enviada',
+  /** Se pidió contar algo que no estaba en la lista de la auditoría. */
+  STOCKERP_AUDITORIA_FUERA_DE_LISTA: 'stockerp.auditoria_fuera_de_lista',
   /** Una reversión se asentó, con sus movimientos inversos. */
   STOCKERP_REVERSION_CONFIRMADA: 'stockerp.reversion_confirmada',
   /** Se intentó repetir algo ya aplicado: se contestó lo guardado. */

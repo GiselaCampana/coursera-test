@@ -182,7 +182,7 @@ export function cantidadValida(texto: string, opciones: { ceroVale?: boolean } =
  * El contexto común: apertura, unidad, activación e interruptor
  * ========================================================================== */
 
-interface Contexto {
+export interface Contexto {
   unidad: StockUnit;
   saldo: Decimal | null;
   corte: Date;
@@ -200,7 +200,12 @@ interface Contexto {
  * Se calcula FUERA de la transacción para poder mostrarlo, y todo lo que importa
  * se revalida ADENTRO: entre mirar y escribir puede pasar cualquier cosa.
  */
-async function contextoDe(
+/*
+ * Se exporta para la auditoría ciega: son las mismas reglas de si un artículo
+ * se puede contar en esa sucursal, y duplicarlas sería tener dos versiones de
+ * la verdad que se despegan en cuanto alguien toque una.
+ */
+export async function contextoDe(
   branchId: string,
   productId: string,
   unidadDelPedido?: StockUnit,

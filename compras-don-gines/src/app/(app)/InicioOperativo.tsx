@@ -1,9 +1,10 @@
 import Link from 'next/link';
 import { PERMISSIONS } from '@/lib/auth/permissions';
-import { hasPermission, branchScopeFilter, type AuthUser } from '@/lib/auth/session';
+import { hasAnyPermission, hasPermission, branchScopeFilter, type AuthUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { formatDateAr } from '@/lib/datetime';
 import { listadoDeRecepciones } from '@/lib/services/stock-erp-recepcion';
+import { misAuditorias } from '@/lib/services/stock-erp-auditoria';
 
 /**
  * El inicio de quien trabaja en el local.
@@ -25,9 +26,20 @@ import { listadoDeRecepciones } from '@/lib/services/stock-erp-recepcion';
  */
 export async function InicioOperativo({ user }: { user: AuthUser }) {
   const puedeCargar = hasPermission(user, PERMISSIONS.COMPROBANTES_CARGAR);
-  const puedeRecibir = hasPermission(user, PERMISSIONS.STOCKERP_VER);
+  /*
+   * Cualquiera de los dos permisos abre la bandeja de recepciones.
+   *
+   * Acá decía sólo `stockerp.ver`, y eso dejó de alcanzar cuando el perfil
+   * operativo pasó a tener `stockerp.recepcion.ver` en su lugar: el indicador
+   * «Para recibir» desaparecía justo para la gente que recibe la mercadería.
+   */
+  const puedeRecibir = hasAnyPermission(user, [
+    PERMISSIONS.STOCKERP_RECEPCION_VER,
+    PERMISSIONS.STOCKERP_VER,
+  ]);
+  const puedeContar = hasPermission(user, PERMISSIONS.STOCKERP_RECUENTO_CONTAR);
 
-  const [sinTerminar, aRevisar, recepciones] = await Promise.all([
+  const [sinTerminar, aRevisar, recepciones, auditorias] = await Promise.all([
     prisma.document.findMany({
       where: { ...branchScopeFilter(user), status: 'BORRADOR' },
       orderBy: { updatedAt: 'desc' },
@@ -40,9 +52,15 @@ export async function InicioOperativo({ user }: { user: AuthUser }) {
     puedeRecibir
       ? listadoDeRecepciones(user, {}).catch(() => null)
       : Promise.resolve(null),
+    puedeContar ? misAuditorias(user).catch(() => []) : Promise.resolve([]),
   ]);
 
   const pendientesDeRecibir = recepciones?.pendientes?.length ?? 0;
+  /*
+   * Cuántos recuentos le pidieron. El número es de SU trabajo, no del libro: no
+   * dice qué hay que contar ni cuánto tendría que haber.
+   */
+  const recuentosPedidos = auditorias.length;
 
   return (
     <>
@@ -110,6 +128,17 @@ export async function InicioOperativo({ user }: { user: AuthUser }) {
             <div className="indicador-etiqueta">Para recibir</div>
             <div className="indicador-valor">{pendientesDeRecibir}</div>
             <div className="indicador-detalle">mercadería por controlar</div>
+          </Link>
+        ) : null}
+
+        {puedeContar ? (
+          <Link
+            href="/stock-erp/auditorias"
+            className={`indicador ${recuentosPedidos > 0 ? 'atencion' : ''}`}
+          >
+            <div className="indicador-etiqueta">Para contar</div>
+            <div className="indicador-valor">{recuentosPedidos}</div>
+            <div className="indicador-detalle">recuentos que te pidieron</div>
           </Link>
         ) : null}
       </div>
