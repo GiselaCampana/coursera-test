@@ -9,7 +9,11 @@ import { getPriceExportRows } from '@/lib/services/price-exports';
 import { listPayments, getPaymentCalendar, getProximosPagos } from '@/lib/services/payments';
 import { revisionesDeCosto } from '@/lib/services/revisiones-de-precio';
 import { ultimosPreciosAbonados } from '@/lib/services/precios-abonados';
-import { ADMIN_PERMISSIONS, PERMISSIONS } from '@/lib/auth/permissions';
+import {
+  ADMIN_PERMISSIONS,
+  PERMISSIONS,
+  PERMISOS_SENSIBLES_DE_STOCK_ERP,
+} from '@/lib/auth/permissions';
 import { PERMISOS_ADMINISTRATIVOS } from '@/lib/auth/perfiles';
 
 /**
@@ -365,5 +369,103 @@ describe('el permiso de programar llega al rol que ya existe', () => {
     await correrLaMigracionDeProgramas();
     const segunda = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
     expect([...segunda.permissions].sort()).toEqual([...primera.permissions].sort());
+  });
+});
+
+/** Corre el SQL que le da Stock ERP al rol administrador que ya existe. */
+async function correrLaMigracionDePropietarios() {
+  const sql = readFileSync(
+    path.join(
+      process.cwd(),
+      'prisma/migrations/20261216150000_permisos_de_stock_para_propietarios/migration.sql',
+    ),
+    'utf8',
+  );
+  const sentencias = sql
+    .split(/;\s*\n/)
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && !x.split('\n').every((l) => l.trim().startsWith('--')));
+  for (const sentencia of sentencias) await prisma.$executeRawUnsafe(sentencia);
+}
+
+describe('el rol administrador que ya existe puede abrir Stock ERP', () => {
+  /**
+   * El agujero que esta migración tapa, encontrado ensayando contra una base
+   * con la forma de la de producción ANTES de desplegar:
+   *
+   * `compras.dongines.com.ar` corre una versión anterior a Stock ERP y su rol
+   * ADMIN se creó sólo con los permisos de Compras. La semilla hace upsert con
+   * `update: {}` y no amplía un rol existente, así que por más que
+   * `ADMIN_PERMISSIONS` incluya hoy todo lo no sensible del módulo, el rol de
+   * producción no lo iba a recibir nunca.
+   *
+   * Cada entrega fue agregando su migración de permisos para lo suyo, y eso
+   * tapó el hueco de a pedacitos sin que se notara el grande: al desplegar,
+   * los propietarios iban a poder pedir una auditoría y no iban a poder ABRIR
+   * el módulo.
+   */
+  it('recibe los diez de lectura y preparación', async () => {
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    /* Un rol como el de producción: Compras y nada de Stock ERP. */
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: { permissions: admin.permissions.filter((p) => !p.startsWith('stockerp.')) },
+    });
+
+    await correrLaMigracionDePropietarios();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    for (const permiso of [
+      'stockerp.ver',
+      'stockerp.auditoria.ver',
+      'stockerp.movimientos.ver',
+      'stockerp.integridad.ver',
+      'stockerp.apertura.preparar',
+      'stockerp.recepcion.ver',
+      'stockerp.recepcion.preparar',
+      'stockerp.traslado.preparar',
+      'stockerp.recuento.preparar',
+      'stockerp.recuento.contar',
+    ]) {
+      expect(despues.permissions, `falta ${permiso}`).toContain(permiso);
+    }
+  });
+
+  it('y NINGUNO de los sensibles: esos se otorgan por nombre', async () => {
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: { permissions: admin.permissions.filter((p) => !p.startsWith('stockerp.')) },
+    });
+
+    await correrLaMigracionDePropietarios();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    /*
+     * La regla que Gisela aprobó: una capacidad que reinterpreta existencias
+     * sin un papel detrás se otorga a una persona por su nombre, no se hereda
+     * por ser administrador. Esta migración no la puede aflojar.
+     */
+    for (const permiso of PERMISOS_SENSIBLES_DE_STOCK_ERP) {
+      expect(despues.permissions, `otorgó el sensible ${permiso}`).not.toContain(permiso);
+    }
+  });
+
+  it('no le da nada a Operador ni a Cajero, y repetirla no cambia nada', async () => {
+    await correrLaMigracionDePropietarios();
+    const primera = await prisma.role.findMany({ orderBy: { code: 'asc' } });
+    await correrLaMigracionDePropietarios();
+    const segunda = await prisma.role.findMany({ orderBy: { code: 'asc' } });
+
+    expect(segunda.map((r) => [r.code, [...r.permissions].sort()])).toEqual(
+      primera.map((r) => [r.code, [...r.permissions].sort()]),
+    );
+
+    for (const code of ['OPERADOR', 'CAJERO']) {
+      const rol = primera.find((r) => r.code === code);
+      if (!rol) continue;
+      expect(rol.permissions, `${code} con stockerp.ver`).not.toContain('stockerp.ver');
+      expect(rol.permissions, `${code} con movimientos`).not.toContain('stockerp.movimientos.ver');
+    }
   });
 });
