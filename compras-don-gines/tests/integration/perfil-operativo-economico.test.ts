@@ -211,3 +211,96 @@ describe('la migración alcanza a los usuarios que YA existen', () => {
     );
   });
 });
+
+/**
+ * Corre el SQL de la migración de tolerancias y resolución, sentencia por
+ * sentencia, igual que la anterior.
+ *
+ * Las sentencias se parten por los punto y coma de fin de línea, así que la
+ * función de PL/pgSQL —que tiene punto y coma adentro— se reconstruye aparte:
+ * partirla la rompería. Como esa parte ya se probó en la migración anterior y
+ * acá sólo agrega dos tablas al TRUNCATE, se la saltea y se corre el resto, que
+ * es lo que importa para los permisos.
+ */
+async function correrLaMigracionDeTolerancias() {
+  const sql = readFileSync(
+    path.join(process.cwd(), 'prisma/migrations/20261215120000_tolerancias_y_resolucion/migration.sql'),
+    'utf8',
+  );
+  const sinFuncion = sql.replace(
+    /CREATE OR REPLACE FUNCTION stock_erp_reset_para_pruebas[\s\S]*?\$\$ LANGUAGE plpgsql;/,
+    '',
+  );
+  const sentencias = sinFuncion
+    .split(/;\s*\n/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !t.split('\n').every((l) => l.trim().startsWith('--')));
+  for (const sentencia of sentencias) {
+    /*
+     * Las tablas y los tipos ya existen en la base de pruebas, porque las
+     * migraciones corrieron de verdad antes de la suite: repetirlos da «already
+     * exists». Lo que se prueba acá son los permisos, así que el DDL se saltea.
+     *
+     * El filtro mira la sentencia SIN sus comentarios: cada bloque que genera
+     * Prisma arranca con `-- CreateEnum` o `-- CreateTable`, y un `^CREATE`
+     * nunca habría encontrado nada.
+     */
+    const codigo = sentencia
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('--'))
+      .join('\n')
+      .trim();
+    if (/^(CREATE TYPE|CREATE TABLE|CREATE INDEX|CREATE UNIQUE INDEX|ALTER TABLE)/i.test(codigo)) {
+      continue;
+    }
+    await prisma.$executeRawUnsafe(sentencia);
+  }
+}
+
+describe('los permisos de tolerancias y resolución llegan al rol que ya existe', () => {
+  /**
+   * Mismo punto que con el perfil operativo, y por la misma razón: la semilla
+   * hace `upsert` con `update: {}` y no amplía un rol existente. Sin esta
+   * migración, en `compras.dongines.com.ar` el rol administrador seguiría sin
+   * poder fijar una tolerancia ni resolver una diferencia, aunque el código
+   * desplegado ya lo permita.
+   */
+  it('le agrega los dos al Administrador que ya estaba, y a nadie más', async () => {
+    /* Un rol administrador como el de producción: sin los dos permisos nuevos. */
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: {
+        permissions: admin.permissions.filter(
+          (p) => p !== 'stockerp.tolerancia.configurar' && p !== 'stockerp.recuento.resolver',
+        ),
+      },
+    });
+
+    await correrLaMigracionDeTolerancias();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    expect(despues.permissions).toContain('stockerp.tolerancia.configurar');
+    expect(despues.permissions).toContain('stockerp.recuento.resolver');
+    /* Y NO le agrega el de ajuste, que es sensible y se otorga por nombre. */
+    expect(despues.permissions).not.toContain('stockerp.ajuste');
+
+    /* Los operativos siguen sin nada de esto: cuentan a ciegas y no deciden. */
+    for (const code of ['OPERADOR', 'CAJERO']) {
+      const rol = await prisma.role.findUnique({ where: { code } });
+      if (!rol) continue;
+      expect(rol.permissions, `${code} con tolerancias`).not.toContain(
+        'stockerp.tolerancia.configurar',
+      );
+      expect(rol.permissions, `${code} resolviendo`).not.toContain('stockerp.recuento.resolver');
+    }
+  });
+
+  it('repetirla no cambia nada', async () => {
+    await correrLaMigracionDeTolerancias();
+    const primera = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await correrLaMigracionDeTolerancias();
+    const segunda = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    expect([...segunda.permissions].sort()).toEqual([...primera.permissions].sort());
+  });
+});

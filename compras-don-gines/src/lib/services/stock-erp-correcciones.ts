@@ -1137,7 +1137,25 @@ export function huellaDeRecuento(datos: {
 
 export async function confirmarLineaDeRecuento(
   user: AuthUser,
-  input: { lineaId: string; confirmado: boolean; motivo: string },
+  input: {
+    lineaId: string;
+    confirmado: boolean;
+    motivo: string;
+    /**
+     * Sólo lo manda `resolverDiferencia`, el servicio de resolución de
+     * auditorías.
+     *
+     * Existe porque las líneas de una auditoría ciega **no se confirman desde
+     * acá**: se resuelven en Diferencias, donde además de ajustar queda escrito
+     * qué se decidió, con qué tolerancia y clasificado como qué. Sin esta
+     * marca, confirmar una línea de auditoría por el camino de los recuentos
+     * correctivos cambiaba la existencia sin dejar ninguna de esas tres cosas.
+     *
+     * No es un permiso ni afloja ningún control: el permiso de ajuste se sigue
+     * exigiendo adentro de la transacción, igual que siempre.
+     */
+    desdeLaResolucionDeAuditoria?: boolean;
+  },
 ): Promise<ResultadoDeCorreccion> {
   /*
    * **Dos permisos, según lo que la línea vaya a hacer.**
@@ -1165,6 +1183,18 @@ export async function confirmarLineaDeRecuento(
     throw new ValidationError(
       'Falta la segunda confirmación. Un ajuste de recuento cambia el saldo y escribe el libro: no se deshace.',
     );
+  }
+
+  if (!input.desdeLaResolucionDeAuditoria) {
+    const deAuditoria = await prisma.stockCountLine.findUnique({
+      where: { id: input.lineaId },
+      select: { session: { select: { auditoria: { select: { id: true } } } } },
+    });
+    if (deAuditoria?.session.auditoria) {
+      throw new ValidationError(
+        'Esta línea es de una auditoría de existencias: se resuelve desde Diferencias, donde queda registrado qué se decidió y con qué tolerancia.',
+      );
+    }
   }
   const motivo = (input.motivo ?? '').trim();
   if (motivo.length < 3) {
@@ -1512,7 +1542,22 @@ export async function recuentosDeLaSucursal(
     detalle: 'ver los recuentos',
   });
   const filas = await prisma.stockCountSession.findMany({
-    where: { kind: 'RECUENTO', ...(filtros.branchId ? { branchId: filtros.branchId } : {}) },
+    /*
+     * **Las de una auditoría pedida no entran acá.**
+     *
+     * Son la misma tabla, pero no son lo mismo: un recuento correctivo se abre,
+     * se cuenta y se cierra en esta pantalla, y el de una auditoría ciega se
+     * resuelve en Diferencias, donde queda registrado qué se decidió y por qué.
+     * Mientras aparecían en esta lista, un propietario podía confirmar una línea
+     * de auditoría desde acá y el ajuste se aplicaba sin resolución: la
+     * existencia cambiaba y el historial no decía quién había clasificado esa
+     * diferencia ni como qué.
+     */
+    where: {
+      kind: 'RECUENTO',
+      auditoria: null,
+      ...(filtros.branchId ? { branchId: filtros.branchId } : {}),
+    },
     orderBy: { createdAt: 'desc' },
     take: 100,
     include: {

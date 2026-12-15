@@ -81,14 +81,44 @@ Lo que se pidió y entra en las entregas siguientes:
    `guardarCantidadFisica` deja de devolver `diferencia`.
 5. **Al enviar**: confirmación de registrado, y nada más.
 
-### Entrega B — Tolerancias y resolución
+### Entrega B — Tolerancias y resolución — **HECHA**
 
-6. **Tolerancias** por artículo, familia o rubro; porcentuales y absolutas. Sin tolerancia
-   universal y sin suponer que toda diferencia es merma. Clasificación en tres: dentro de
-   tolerancia, faltante fuera de tolerancia, sobrante anormal.
-7. **Resolución, sólo propietarios**: aceptar, pedir recuento nuevo, investigar, ver todos los
-   movimientos del artículo, clasificar, aprobar el ajuste, fijar la existencia física como
-   referencia. Todo queda en el historial.
+Lo que quedó construido, con 14 pruebas de dominio y 27 de integración:
+
+- `stock_tolerance`, con alcance **artículo, familia o rubro** y las dos formas a la vez,
+  porcentual y absoluta. **Gana la más específica** —artículo sobre familia, familia sobre
+  rubro— y no se promedian: una tolerancia de artículo existe porque alguien miró ese artículo
+  y decidió que su familia no lo describía bien.
+- **Cuando están las dos formas, el margen es el mayor de los dos.** El porcentaje acompaña el
+  volumen y se vuelve insignificante en las cantidades chicas; la absoluta es el piso que lo
+  arregla. El 2 % de 0,30 kg son 6 gramos, menos de lo que varía una balanza.
+- **No hay tolerancia universal y no se puede poner una.** Un artículo sin tolerancia definida
+  cae en `SIN_TOLERANCIA`, que es un cuarto caso y no «dentro de lo normal»: la ausencia de una
+  regla no funciona como permiso. Tampoco cae en «faltante», que sería inventar una merma.
+- Clasificación en cuatro: dentro de tolerancia, faltante fuera de tolerancia, **sobrante
+  anormal** y sin tolerancia. Un sobrante *chico*, dentro del margen, entra en «dentro de
+  tolerancia»: a la balanza le erra para los dos lados. «Anormal» es lo que no entra.
+- `stock_audit_resolution`, tabla aparte de la línea contada porque son dos hechos con dos
+  autores y dos momentos: el colaborador contó, el propietario decidió. Guarda **la tolerancia
+  aplicada, copiada**: si mañana alguien la cambia, la decisión de hoy se tiene que seguir
+  pudiendo explicar.
+- Cuatro decisiones, y **una sola toca el libro**: aceptar (no lo toca), pedir recuento nuevo
+  (crea otra auditoría, igual de ciega), dejar en investigación, y aprobar el ajuste. Esta
+  última pasa por `confirmarLineaDeRecuento`, el camino que ya existía, con su bloqueo de saldo,
+  su clave de idempotencia y su asiento; y exige `stockerp.ajuste`, que es sensible. Las otras
+  tres no.
+- Aceptar una diferencia **fuera de tolerancia exige escribir por qué**. Dentro de tolerancia no:
+  ahí la explicación ya está en la tolerancia.
+- Valorización al costo vigente y al último precio aprobado, calculada al mirar y **no congelada**:
+  son estimaciones para decidir, no hechos contables. Sin costo cargado el valor es `null` y no
+  cero, porque un faltante que figura en cero no lo mira nadie.
+- Ver todos los movimientos del artículo reutiliza `/stock-erp/movimientos`, con su propio
+  permiso de lectura. No se duplicó ninguna consulta del libro.
+- Dos permisos nuevos, los dos de propietarios: `stockerp.tolerancia.configurar` y
+  `stockerp.recuento.resolver`, con la migración que los aplica al rol que ya existe en
+  producción. **Operador y Cajero no reciben ninguno de los dos.**
+- Dos pantallas: `/stock-erp/tolerancias` y `/stock-erp/diferencias` (con su detalle por
+  auditoría).
 
 ### Entrega C — Alertas
 

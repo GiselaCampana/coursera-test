@@ -70,7 +70,9 @@ export default async function Page({
         <Link href="/stock-erp/existencias">← Existencias</Link>{' '}
         <Link href="/stock-erp/movimientos">Movimientos →</Link>{' '}
         <Link href="/stock-erp/traslados">Traslados →</Link>{' '}
-        <Link href="/stock-erp/auditorias/pedir">Pedir un recuento →</Link>
+        <Link href="/stock-erp/auditorias/pedir">Pedir un recuento →</Link>{' '}
+        <Link href="/stock-erp/diferencias">Diferencias →</Link>{' '}
+        <Link href="/stock-erp/tolerancias">Tolerancias →</Link>
       </p>
       <h1>Correcciones operativas</h1>
       <p className="chico">

@@ -105,6 +105,8 @@ model User {
   recuentosContados    StockCountLine[]     @relation("RecuentoContadoPor")
   auditoriasPedidas    StockAuditRequest[]  @relation("AuditoriaPedidaPor")
   auditoriasAsignadas  StockAuditRequest[]  @relation("AuditoriaAsignadaA")
+  toleranciasFijadas   StockTolerance[]
+  resolucionesDeAuditoria StockAuditResolution[] @relation("AuditoriaResueltaPor")
   recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
   ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
   correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
@@ -368,6 +370,8 @@ model ProductFamily {
 
   products Product[]
 
+  tolerancias StockTolerance[]
+
   @@index([normalized])
   @@map("product_families")
 }
@@ -467,6 +471,7 @@ model Product {
   stockWastes        StockWaste[]
   stockCountLines    StockCountLine[]
   auditoriasPedidas  StockAuditRequestItem[]
+  tolerancias        StockTolerance[]
 
   @@index([normalizedName])
   @@index([familyId])
@@ -2180,6 +2185,7 @@ model StockCountLine {
   /// «había dos cajas abiertas». Sin esto, lo que no entra en un número se
   /// pierde, y es justo lo que explica una diferencia.
   observations  String?
+  resolucionDeAuditoria StockAuditResolution?
   confirmedById String?
   confirmedBy   User?     @relation("RecuentoConfirmadoPor", fields: [confirmedById], references: [id], onDelete: SetNull)
   confirmedAt   DateTime? @db.Timestamptz(3)
@@ -2407,13 +2413,18 @@ model StockAuditRequest {
   requestedBy   User     @relation("AuditoriaPedidaPor", fields: [requestedById], references: [id])
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
   sentAt        DateTime? @db.Timestamptz(3)
+  /// Cuándo se resolvió la última diferencia. Lo escribe la resolución, no el
+  /// que cuenta: una auditoría se cierra cuando los propietarios terminaron de
+  /// decidir, no cuando el colaborador terminó de contar.
+  closedAt      DateTime? @db.Timestamptz(3)
 
   /// El recuento que la materializa. Se crea con la solicitud, vacío: así los
   /// renglones contados viven donde ya vivían y no se duplica el inventario.
   sessionId String?            @unique
   session   StockCountSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
 
-  items StockAuditRequestItem[]
+  items       StockAuditRequestItem[]
+  resoluciones StockAuditResolution[]
 
   @@index([branchId, status])
   @@index([assignedToId, status])
@@ -2437,4 +2448,132 @@ model StockAuditRequestItem {
   @@unique([requestId, productId])
   @@index([requestId])
   @@map("stock_audit_request_item")
+}
+
+
+// ============================================================================
+// Tolerancias y resolución de auditorías
+// ============================================================================
+
+/// Sobre qué se definió la tolerancia. Gana la más específica: lo que se fija
+/// para un artículo le gana a lo de su familia, y eso a lo de su rubro.
+enum StockToleranceScope {
+  ARTICULO
+  FAMILIA
+  RUBRO
+}
+
+/// Cómo se clasificó una diferencia. Son cuatro y no tres a propósito.
+enum StockAuditClassification {
+  /// Entra en el margen que alguien definió para ese artículo.
+  DENTRO_DE_TOLERANCIA
+  /// Falta más de lo tolerado.
+  FALTANTE_FUERA_DE_TOLERANCIA
+  /// Sobra, y sobrar nunca es normal: alguien no descontó algo.
+  SOBRANTE_ANORMAL
+  /// **Nadie definió una tolerancia para este artículo.**
+  ///
+  /// No es «dentro de lo normal». Es «no sabemos qué es normal acá», y por eso
+  /// existe este valor: sin él, la ausencia de tolerancia se leería como un
+  /// permiso, que es justo lo que Gisela pidió no hacer.
+  SIN_TOLERANCIA
+}
+
+/// Qué decidieron los propietarios sobre una diferencia.
+enum StockAuditDecision {
+  /// Se acepta el recuento tal como vino. El libro NO se toca.
+  ACEPTADA
+  /// Se aprueba el ajuste: la existencia física pasa a ser la referencia.
+  AJUSTE_APROBADO
+  /// Se pide contar de nuevo, a ciegas.
+  RECUENTO_NUEVO
+  /// Queda abierta mientras se averigua qué pasó.
+  EN_INVESTIGACION
+}
+
+/// **La tolerancia de un artículo, una familia o un rubro.**
+///
+/// No hay tolerancia universal y no la va a haber: qué desvío es normal depende
+/// del artículo. Un queso que se fetea pierde en el corte; una botella no
+/// pierde nada. Una sola tolerancia para todo sería o demasiado estricta para
+/// el queso o una licencia para la botella.
+///
+/// Se pueden fijar las dos formas a la vez. Cuando las dos están, el margen es
+/// **el mayor de los dos**: el porcentaje sirve en cantidades grandes y se
+/// vuelve insignificante en las chicas, y el absoluto es el piso que lo
+/// arregla. Media docena de quesos al 2 % son 0,12 kg, que no alcanza ni para
+/// un corte.
+model StockTolerance {
+  id    String              @id @default(cuid())
+  scope StockToleranceScope
+
+  /// La identidad del alcance en un solo campo: `ARTICULO:<id>`,
+  /// `FAMILIA:<id>`, `RUBRO:<nombre>`.
+  ///
+  /// Existe porque en PostgreSQL un índice único sobre columnas que admiten
+  /// NULL no impide duplicados: NULL nunca es igual a NULL, así que dos filas
+  /// (RUBRO, null, null, 'Lácteos') no chocan entre sí. Como según el alcance
+  /// tres de esos cuatro campos quedan en null, una clave compuesta no
+  /// garantizaba nada y se podían cargar dos tolerancias del mismo rubro con
+  /// números distintos. Cuál ganaba habría dependido del orden de lectura.
+  scopeKey String @unique
+
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  familyId  String?
+  family    ProductFamily? @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  category  String?
+
+  /// Porcentaje sobre el saldo esperado, como fracción: 0,02 es el 2 %.
+  percent  Decimal? @db.Decimal(9, 6)
+  /// Cantidad fija, en la unidad de existencia del artículo.
+  absolute Decimal? @db.Decimal(14, 4)
+
+  active Boolean @default(true)
+  note   String?
+
+  createdById String?
+  createdBy   User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt
+
+  @@index([scope, active])
+  @@map("stock_tolerance")
+}
+
+/// **Lo que los propietarios decidieron sobre una línea contada.**
+///
+/// Vive aparte de `stock_count_line` porque son dos hechos con dos autores y
+/// dos momentos: el empleado contó, el propietario decidió. Mezclarlos en una
+/// fila haría imposible decir quién hizo qué, y el historial completo es parte
+/// de lo que se pidió.
+model StockAuditResolution {
+  id     String @id @default(cuid())
+  lineId String @unique
+  line   StockCountLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  requestId String
+  request   StockAuditRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  /// Cómo cayó la diferencia contra la tolerancia, calculado por el servidor.
+  classification StockAuditClassification
+  /// La tolerancia que se aplicó, guardada tal como estaba al resolver: si
+  /// mañana alguien la cambia, esta resolución tiene que seguir explicándose.
+  appliedTolerance   Decimal? @db.Decimal(14, 4)
+  toleranceSourceId  String?
+  toleranceSourceScope StockToleranceScope?
+
+  decision StockAuditDecision
+  /// Qué se cree que pasó, cuando se clasifica. Reusa las categorías de merma
+  /// porque son las mismas causas; sin esto, toda diferencia sería «merma».
+  cause StockWasteCategory?
+  note  String?
+
+  decidedById String
+  decidedBy   User     @relation("AuditoriaResueltaPor", fields: [decidedById], references: [id])
+  decidedAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([requestId])
+  @@index([classification])
+  @@map("stock_audit_resolution")
 }

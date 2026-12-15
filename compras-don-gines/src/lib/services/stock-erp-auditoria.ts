@@ -42,12 +42,14 @@ import type { StockAuditScope, StockUnit } from '@prisma/client';
  * sucursal. Stock ERP sigue siendo la única fuente de existencias: acá no se
  * guarda ningún inventario propio.
  *
- * ## Lo que NO hace esta entrega
+ * ## Lo que NO hace este archivo
  *
  * Enviar la auditoría **no mueve el stock**. Ni un gramo. La resolución
- * —aceptar, pedir recuento nuevo, clasificar la diferencia, aprobar el
- * ajuste— es de los propietarios y entra en la entrega siguiente, igual que
- * las tolerancias y las alertas.
+ * —aceptar, pedir recuento nuevo, clasificar la diferencia, aprobar el ajuste—
+ * es de los propietarios y vive en `stock-erp-auditoria-resolucion.ts`, junto
+ * con las tolerancias de `stock-erp-tolerancias.ts`. Son archivos separados por
+ * la misma razón por la que son dos vistas: lo que cada lado puede ver tiene
+ * que poder leerse sin tener el otro lado adelante.
  */
 
 /* ========================================================================== *
@@ -470,8 +472,17 @@ export async function guardarConteo(
 
   const existente = await prisma.stockCountLine.findUnique({
     where: { sessionId_productId: { sessionId: solicitud.sessionId, productId: input.productId } },
+    include: { resolucionDeAuditoria: { select: { id: true } } },
   });
-  if (existente?.resolution) {
+  /*
+   * Las dos formas de estar resuelta, y las dos frenan acá: `resolution` es la
+   * del recuento correctivo y `resolucionDeAuditoria` la que escriben los
+   * propietarios al decidir. Hoy el estado de la solicitud ya frena esto antes
+   * —una auditoría enviada no acepta cantidades nuevas—, pero este chequeo mira
+   * la línea misma: si mañana alguien reabre una solicitud, lo que ya se decidió
+   * no se puede pisar sin que la decisión quede hablando de otro número.
+   */
+  if (existente?.resolution || existente?.resolucionDeAuditoria) {
     throw new ConflictError('Esta línea ya fue resuelta por los propietarios.');
   }
 

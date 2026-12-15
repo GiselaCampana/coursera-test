@@ -178,6 +178,17 @@ export const AUDIT_ACTIONS = {
   STOCKERP_AUDITORIA_ENVIADA: 'stockerp.auditoria_enviada',
   /** Se pidió contar algo que no estaba en la lista de la auditoría. */
   STOCKERP_AUDITORIA_FUERA_DE_LISTA: 'stockerp.auditoria_fuera_de_lista',
+  /**
+   * Alguien fijó, cambió o dio de baja una tolerancia.
+   *
+   * Se registra siempre y con el valor anterior al lado, porque subir una
+   * tolerancia es la forma barata de hacer desaparecer un faltante: la
+   * diferencia sigue ahí, pero deja de avisar. Quién la subió y desde cuánto
+   * tiene que poder leerse después.
+   */
+  STOCKERP_TOLERANCIA_FIJADA: 'stockerp.tolerancia_fijada',
+  /** Los propietarios decidieron qué hacer con una diferencia contada. */
+  STOCKERP_AUDITORIA_RESUELTA: 'stockerp.auditoria_resuelta',
   /** Una reversión se asentó, con sus movimientos inversos. */
   STOCKERP_REVERSION_CONFIRMADA: 'stockerp.reversion_confirmada',
   /** Se intentó repetir algo ya aplicado: se contestó lo guardado. */

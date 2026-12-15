@@ -239,6 +239,33 @@ export const PERMISSIONS = {
   STOCKERP_RECUENTO_CONTAR: 'stockerp.recuento.contar',
 
   /**
+   * Fijar qué desvío es normal para un artículo, una familia o un rubro.
+   *
+   * De los propietarios. No escribe el libro ni mueve un saldo, pero decide
+   * cuándo una diferencia deja de llamar la atención, y eso no puede estar del
+   * lado del que cuenta: quien pudiera subir su propia tolerancia tendría una
+   * forma de hacer desaparecer un faltante sin tocar una sola existencia.
+   *
+   * No está en `PERMISOS_SENSIBLES_DE_STOCK_ERP` porque el criterio de esa
+   * lista es otro —capacidades que reinterpretan existencias sin un papel
+   * detrás—, y una tolerancia no cambia ninguna cantidad: la diferencia
+   * completa se sigue guardando y se sigue viendo, junto con la tolerancia que
+   * se le aplicó y quién la fijó.
+   */
+  STOCKERP_TOLERANCIA_CONFIGURAR: 'stockerp.tolerancia.configurar',
+
+  /**
+   * Resolver una diferencia de auditoría: aceptarla, mandar a contar de nuevo,
+   * dejarla en investigación o clasificar qué pasó.
+   *
+   * De los propietarios, y de nadie más. Nada de esto mueve el saldo: **aprobar
+   * el ajuste, que sí lo mueve, sigue exigiendo `stockerp.ajuste`**, que es
+   * sensible y se otorga por nombre. Son dos actos distintos a propósito —decir
+   * qué pasó y cambiar el libro— y por eso son dos permisos.
+   */
+  STOCKERP_RECUENTO_RESOLVER: 'stockerp.recuento.resolver',
+
+  /**
    * Registrar una merma: mercadería que se perdió, con su causa.
    *
    * Sensible. Baja el saldo de una sucursal real sin ningún comprobante detrás, y
@@ -296,6 +323,9 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   'stockerp.recuento.preparar': 'Abrir recuentos correctivos y cargar cantidades contadas',
   'stockerp.recuento.solicitar': 'Pedir auditorías de existencias y asignarlas',
   'stockerp.recuento.contar': 'Contar las auditorías asignadas, a ciegas',
+  'stockerp.tolerancia.configurar':
+    'Fijar qué desvío es normal por artículo, familia o rubro',
+  'stockerp.recuento.resolver': 'Resolver las diferencias de una auditoría de existencias',
   'stockerp.merma': 'Registrar mermas de mercadería, con su causa',
   'stockerp.ajuste': 'Confirmar recuentos correctivos y sus ajustes de existencias',
   'stockerp.reversar': 'Reversar una merma, un ajuste o el despacho de un traslado',
@@ -353,9 +383,15 @@ export const ADMIN_PERMISSIONS: Permission[] = ALL_PERMISSIONS.filter(
  * **Y tampoco entran `stockerp.ver` ni `stockerp.recuento.preparar`**, que estuvieron acá unas
  * horas y se sacaron antes de desplegar nada. Los dos dejan deducir las existencias teóricas:
  * `stockerp.ver` abre las mermas con su saldo anterior y resultante, los recuentos con su saldo
- * esperado, y las aperturas con lo contado; y el recuento, tal como está hoy, le devuelve al que
- * cuenta la diferencia contra el libro apenas guarda. Mientras el recuento no sea ciego de
- * verdad, contar no es una tarea del perfil operativo.
+ * esperado, y las aperturas con lo contado; y el recuento correctivo le devuelve al que cuenta la
+ * diferencia contra el libro apenas guarda.
+ *
+ * Contar sí es del perfil operativo, pero por otra puerta: `stockerp.recuento.contar`, el de la
+ * auditoría ciega, que no devuelve ni el saldo esperado ni la diferencia. Esa fue la salida al
+ * problema de arriba —no aflojar `recuento.preparar`, sino construir un recuento que no diga
+ * nada—. Tampoco entran los dos de la resolución, `stockerp.recuento.resolver` y
+ * `stockerp.tolerancia.configurar`: la pantalla de diferencias muestra el saldo del libro de cada
+ * línea, y quien pudiera fijar su propia tolerancia tendría cómo tapar un faltante.
  *
  * `stockerp.recepcion.confirmar` está en `PERMISOS_SENSIBLES_DE_STOCK_ERP`, que
  * son los que el rol administrador no hereda por existir. Dárselo acá al

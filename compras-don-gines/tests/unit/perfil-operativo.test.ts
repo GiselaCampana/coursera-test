@@ -93,6 +93,19 @@ describe('perfil operativo: operador y cajero', () => {
       expect(rol).not.toContain(PERMISSIONS.STOCKERP_MOVIMIENTOS_VER);
       expect(rol).not.toContain(PERMISSIONS.STOCKERP_AUDITORIA_VER);
       expect(rol).not.toContain(PERMISSIONS.STOCKERP_INTEGRIDAD_VER);
+
+      /*
+       * Y tampoco los dos de la resolución. Son por donde se filtrarían los
+       * mismos números por otra puerta: la pantalla de diferencias muestra el
+       * saldo del libro de cada artículo, y la de tolerancias dice cuánto se
+       * tolera, que es la mitad del dato que el que cuenta no tiene que tener.
+       */
+      expect(rol, 'resolver muestra el saldo del libro de cada línea').not.toContain(
+        PERMISSIONS.STOCKERP_RECUENTO_RESOLVER,
+      );
+      expect(rol, 'quien fija su propia tolerancia puede tapar un faltante').not.toContain(
+        PERMISSIONS.STOCKERP_TOLERANCIA_CONFIGURAR,
+      );
     }
   });
 
