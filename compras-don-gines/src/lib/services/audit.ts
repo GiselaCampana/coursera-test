@@ -189,6 +189,15 @@ export const AUDIT_ACTIONS = {
   STOCKERP_TOLERANCIA_FIJADA: 'stockerp.tolerancia_fijada',
   /** Los propietarios decidieron qué hacer con una diferencia contada. */
   STOCKERP_AUDITORIA_RESUELTA: 'stockerp.auditoria_resuelta',
+  /** Se creó o se cambió un programa de auditorías. */
+  STOCKERP_PROGRAMA_CONFIGURADO: 'stockerp.programa_de_auditoria_configurado',
+  /** El reloj generó una auditoría programada. */
+  STOCKERP_AUDITORIA_PROGRAMADA_GENERADA: 'stockerp.auditoria_programada_generada',
+  /**
+   * Algo no se cumplió: una auditoría venció sin enviarse, un recuento llegó
+   * tarde, o un artículo viene dando diferencias una y otra vez.
+   */
+  STOCKERP_INCUMPLIMIENTO: 'stockerp.auditoria_incumplimiento',
   /** Una reversión se asentó, con sus movimientos inversos. */
   STOCKERP_REVERSION_CONFIRMADA: 'stockerp.reversion_confirmada',
   /** Se intentó repetir algo ya aplicado: se contestó lo guardado. */

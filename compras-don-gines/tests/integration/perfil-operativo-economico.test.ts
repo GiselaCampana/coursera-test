@@ -304,3 +304,66 @@ describe('los permisos de tolerancias y resolución llegan al rol que ya existe'
     expect([...segunda.permissions].sort()).toEqual([...primera.permissions].sort());
   });
 });
+
+/** Corre el SQL de la migración de auditorías programadas, igual que las otras. */
+async function correrLaMigracionDeProgramas() {
+  const sql = readFileSync(
+    path.join(
+      process.cwd(),
+      'prisma/migrations/20261216090000_auditorias_programadas/migration.sql',
+    ),
+    'utf8',
+  );
+  const sinFuncion = sql.replace(
+    /CREATE OR REPLACE FUNCTION stock_erp_reset_para_pruebas[\s\S]*?\$\$ LANGUAGE plpgsql;/,
+    '',
+  );
+  const sentencias = sinFuncion
+    .split(/;\s*\n/)
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && !x.split('\n').every((l) => l.trim().startsWith('--')));
+  for (const sentencia of sentencias) {
+    const codigo = sentencia
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('--'))
+      .join('\n')
+      .trim();
+    if (/^(CREATE TYPE|CREATE TABLE|CREATE INDEX|CREATE UNIQUE INDEX|ALTER TABLE)/i.test(codigo)) {
+      continue;
+    }
+    await prisma.$executeRawUnsafe(sentencia);
+  }
+}
+
+describe('el permiso de programar llega al rol que ya existe', () => {
+  it('se lo agrega al Administrador, y a nadie más', async () => {
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: { permissions: admin.permissions.filter((p) => p !== 'stockerp.auditoria.programar') },
+    });
+
+    await correrLaMigracionDeProgramas();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    expect(despues.permissions).toContain('stockerp.auditoria.programar');
+
+    /*
+     * Operador y Cajero no: quien lea un programa sabe cuándo le va a tocar, y
+     * una auditoría que se puede anticipar no es una auditoría.
+     */
+    for (const code of ['OPERADOR', 'CAJERO']) {
+      const rol = await prisma.role.findUnique({ where: { code } });
+      if (!rol) continue;
+      expect(rol.permissions, `${code} programando`).not.toContain('stockerp.auditoria.programar');
+    }
+  });
+
+  it('repetir esa migración no cambia nada', async () => {
+    await correrLaMigracionDeProgramas();
+    const primera = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await correrLaMigracionDeProgramas();
+    const segunda = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    expect([...segunda.permissions].sort()).toEqual([...primera.permissions].sort());
+  });
+});

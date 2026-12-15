@@ -266,6 +266,23 @@ export const PERMISSIONS = {
   STOCKERP_RECUENTO_RESOLVER: 'stockerp.recuento.resolver',
 
   /**
+   * Configurar los programas de auditoría: qué se cuenta solo, dónde, cada
+   * cuánto y entre qué horas.
+   *
+   * De los propietarios, y por una razón más fuerte que la costumbre: **quien
+   * pudiera leer un programa sabría cuándo le va a tocar**. Toda la
+   * programación está construida para que eso no se pueda deducir —la hora se
+   * sortea, el día cambia de una semana a la otra, la elección aleatoria se
+   * siembra—, y dejar que el que cuenta lea la configuración tiraría todo eso
+   * abajo de una.
+   *
+   * Habilita también las sugerencias por riesgo, que dicen qué artículos vienen
+   * dando diferencias: saber cuáles son los mirados es casi tan útil, para
+   * quien quiera que le dé bien, como saber cuándo.
+   */
+  STOCKERP_AUDITORIA_PROGRAMAR: 'stockerp.auditoria.programar',
+
+  /**
    * Registrar una merma: mercadería que se perdió, con su causa.
    *
    * Sensible. Baja el saldo de una sucursal real sin ningún comprobante detrás, y
@@ -326,6 +343,8 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   'stockerp.tolerancia.configurar':
     'Fijar qué desvío es normal por artículo, familia o rubro',
   'stockerp.recuento.resolver': 'Resolver las diferencias de una auditoría de existencias',
+  'stockerp.auditoria.programar':
+    'Configurar auditorías programadas, aleatorias y por riesgo',
   'stockerp.merma': 'Registrar mermas de mercadería, con su causa',
   'stockerp.ajuste': 'Confirmar recuentos correctivos y sus ajustes de existencias',
   'stockerp.reversar': 'Reversar una merma, un ajuste o el despacho de un traslado',

@@ -149,19 +149,43 @@ Lo que quedó construido, con 18 pruebas de integración:
   pendientes. Una alerta que exige acordarse de entrar a mirarla es lo mismo que no tener alerta.
 - Al colaborador no se le dice nada: lo que contesta el envío no nombra diferencias ni alertas.
 
-### Entrega D — Auditorías programadas, aleatorias y por riesgo
+### Entrega D — Auditorías programadas, aleatorias y por riesgo — **HECHA**
 
-10. **Configuración**: sucursales, rubros/familias/artículos, frecuencia, cantidad de artículos
-    por auditoría, franjas horarias, días de la semana, plazo máximo, responsables, selección fija
-    o aleatoria.
-11. **Sugerencias del sistema**: artículos con diferencias recurrentes, pérdidas significativas o
-    alto valor económico.
-12. **El operador no conoce el calendario ni los criterios.** Las tareas aparecen cuando
-    corresponde. Esto condiciona el diseño: la programación no puede ser legible desde su lado,
-    ni deducible por el orden en que llegan las tareas.
-13. **Alertas de incumplimiento**: auditoría incumplida, recuento fuera de plazo, diferencias
-    recurrentes del mismo artículo o sucursal.
-14. **Tablero gerencial**: cumplimiento, pérdidas y evolución de las diferencias.
+Lo que quedó construido, con 20 pruebas de dominio y 28 de integración:
+
+- `stock_audit_schedule`: sucursal (o todas), alcance por familia, rubro, artículos elegidos o
+  inventario completo, cuántos artículos por vez, frecuencia, días en los que puede caer, franja
+  horaria, plazo máximo y responsable. Selección **fija, aleatoria o por riesgo**.
+- **La hora exacta no se configura: se sortea** dentro de la franja, distinta cada día, derivada
+  de un hash del programa y la fecha. Y **el día de un programa semanal cambia** de una semana a
+  la otra. Una auditoría que cae siempre el martes a las nueve deja de serlo a la tercera semana:
+  el que quiera que le dé bien acomoda la góndola el lunes.
+- El sorteo es **impredecible desde la góndola pero estable para el servidor**: el reloj corre
+  muchas veces por día y la hora no puede cambiar en cada pasada, o la tarea aparecería en el
+  primer disparo que tuviera suerte.
+- `stock_audit_schedule_run`, con `(programa, fecha)` único: **el reloj se puede llamar cien
+  veces por día** y cada programa planifica una ocurrencia y genera una auditoría.
+- **Sugerencias por riesgo**: diferencias recurrentes (peso 0,5), plata perdida (0,3) y plata
+  parada en góndola (0,2). El puntaje se devuelve con la fila: un «auditá esto» sin decir por qué
+  no se usa dos veces. Un sobrante **no** cancela un faltante.
+- **El que cuenta no sabe nada.** No tiene permiso para leer ningún programa, y lo que recibe es
+  una tarea idéntica a una pedida a mano: sin nombre de programa, sin frecuencia, sin criterio.
+  Hay pruebas que revisan el objeto serializado entero.
+- `stock_audit_incident`, tabla aparte de las alertas: **auditoría incumplida**, **recuento fuera
+  de plazo** y **diferencia recurrente**, cada uno con su clave única, así que el detector corre
+  cada hora sin que una auditoría vencida genere veinticuatro avisos.
+- **Tablero gerencial**: cumplimiento en plazo, pérdidas al costo y a precio de venta, evolución
+  mes a mes, las peores sucursales y los artículos que más se pierden. Los meses vacíos aparecen
+  igual, porque un mes sin auditorías es un dato.
+- El reloj lo despierta `GET/POST /api/stock-erp/reloj-de-auditorias` con su propia clave, igual
+  que el envío a Contabilidad y por el mismo motivo: Render corre una aplicación web y no hay
+  proceso de fondo. **Si nadie lo llama, no pasa nada malo**: los programas no corren y las
+  auditorías pedidas a mano siguen funcionando.
+- Un permiso nuevo, `stockerp.auditoria.programar`, sólo para propietarios.
+
+**Nada de esto duplica el recuento ciego.** Un programa no es otra forma de contar: es otra forma
+de pedir. Crea la solicitud con `solicitarAuditoria`, el mismo camino que usa un propietario desde
+la pantalla, y de ahí en adelante son las entregas A, B y C.
 
 Las programadas usan **el mismo circuito** de recuento ciego y aprobación. No se duplica nada.
 

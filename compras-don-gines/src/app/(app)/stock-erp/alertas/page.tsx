@@ -147,7 +147,8 @@ export default async function PaginaAlertas() {
 
       <p className="medio">
         <Link href="/stock-erp/diferencias">Ver las auditorías enviadas →</Link>{' '}
-        <Link href="/stock-erp/tolerancias">Tolerancias →</Link>
+        <Link href="/stock-erp/tolerancias">Tolerancias →</Link>{' '}
+        <Link href="/stock-erp/cumplimiento">Cumplimiento y pérdidas →</Link>
       </p>
     </main>
   );

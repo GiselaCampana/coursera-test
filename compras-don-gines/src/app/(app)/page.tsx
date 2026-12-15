@@ -4,6 +4,7 @@ import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { getDashboard } from '@/lib/services/reports';
 import { cuantasAlertasPendientes } from '@/lib/services/stock-erp-auditoria-alertas';
+import { incumplimientos } from '@/lib/services/stock-erp-auditoria-gerencia';
 import { formatARS, formatQty } from '@/lib/money';
 import { formatDateAr } from '@/lib/datetime';
 import { EtiquetaComprobante, EtiquetaControl } from '@/components/Estado';
@@ -37,6 +38,12 @@ export default async function PaginaInicio() {
    * tener alerta. El push es el otro camino, y puede no llegar.
    */
   const alertasDeStock = await cuantasAlertasPendientes(user);
+  /*
+   * Y lo que no se cumplió. Va al lado de las alertas porque es la otra mitad
+   * de la misma pregunta: una diferencia que apareció se ve en las alertas;
+   * una auditoría que nadie hizo no aparece en ningún lado si no se la cuenta.
+   */
+  const sinRevisar = (await incumplimientos(user, { soloPendientes: true })).length;
 
   return (
     <>
@@ -62,6 +69,20 @@ export default async function PaginaInicio() {
             <div className="indicador-valor">{alertasDeStock}</div>
             <div className="indicador-detalle">
               {alertasDeStock === 1 ? 'alerta sin resolver' : 'alertas sin resolver'}
+            </div>
+          </Link>
+        )}
+
+        {sinRevisar > 0 && (
+          <Link
+            href="/stock-erp/cumplimiento"
+            className="indicador atencion"
+            data-prueba="incumplimientos"
+          >
+            <div className="indicador-etiqueta">Auditorías</div>
+            <div className="indicador-valor">{sinRevisar}</div>
+            <div className="indicador-detalle">
+              {sinRevisar === 1 ? 'incumplimiento' : 'incumplimientos'}
             </div>
           </Link>
         )}

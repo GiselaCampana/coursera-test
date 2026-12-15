@@ -108,6 +108,9 @@ model User {
   toleranciasFijadas   StockTolerance[]
   resolucionesDeAuditoria StockAuditResolution[] @relation("AuditoriaResueltaPor")
   alertasDeAuditoria      StockAuditAlert[]      @relation("AlertaContadaPor")
+  programasDeAuditoria    StockAuditSchedule[]   @relation("ProgramaCreadoPor")
+  programasAsignados      StockAuditSchedule[]   @relation("ProgramaAsignadoA")
+  incidentesVistos        StockAuditIncident[]   @relation("IncidenteVistoPor")
   recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
   ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
   correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
@@ -179,6 +182,8 @@ model Branch {
   stockReceipts StockReceipt[]
   stockSupplierReturns StockSupplierReturn[]
   alertasDeAuditoria   StockAuditAlert[]
+  programasDeAuditoria StockAuditSchedule[]
+  incidentesDeAuditoria StockAuditIncident[]
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +480,8 @@ model Product {
   auditoriasPedidas  StockAuditRequestItem[]
   tolerancias        StockTolerance[]
   alertasDeAuditoria StockAuditAlert[]
+  enProgramasDeAuditoria StockAuditScheduleItem[]
+  incidentesDeAuditoria  StockAuditIncident[]
 
   @@index([normalizedName])
   @@index([familyId])
@@ -2437,6 +2444,8 @@ model StockAuditRequest {
   items       StockAuditRequestItem[]
   resoluciones StockAuditResolution[]
   alertas      StockAuditAlert[]
+  incidentes   StockAuditIncident[]
+  corrida      StockAuditScheduleRun?
 
   @@index([branchId, status])
   @@index([assignedToId, status])
@@ -2668,4 +2677,192 @@ model StockAuditAlert {
   @@index([branchId, status])
   @@index([productId])
   @@map("stock_audit_alert")
+}
+
+
+// ============================================================================
+// Auditorías programadas, aleatorias y por riesgo
+// ============================================================================
+
+/// Cada cuánto corre un programa.
+enum StockAuditFrequency {
+  DIARIA
+  SEMANAL
+  QUINCENAL
+  MENSUAL
+}
+
+/// Cómo elige el programa qué artículos mandar a contar.
+enum StockAuditSelection {
+  /// Siempre los mismos, los que se eligieron a mano.
+  FIJA
+  /// Al azar, dentro del alcance configurado.
+  ALEATORIA
+  /// Los que más conviene mirar: diferencias recurrentes, pérdidas grandes,
+  /// o mucha plata parada en la góndola.
+  POR_RIESGO
+}
+
+/// Qué pasó con una ocurrencia planificada.
+enum StockAuditRunStatus {
+  /// Planificada: se sorteó la hora y todavía no llegó.
+  PLANIFICADA
+  /// La auditoría se creó y le apareció a quien la tiene que hacer.
+  GENERADA
+  /// No se pudo generar. El motivo queda escrito.
+  OMITIDA
+}
+
+/// Qué se incumplió.
+enum StockAuditIncidentKind {
+  /// Se pidió una auditoría, venció el plazo y nunca se envió.
+  AUDITORIA_INCUMPLIDA
+  /// Se envió, pero después del plazo.
+  RECUENTO_FUERA_DE_PLAZO
+  /// El mismo artículo viene dando diferencias una y otra vez.
+  DIFERENCIA_RECURRENTE
+}
+
+/// **Un programa de auditorías.**
+///
+/// Lo que configura es qué se cuenta, dónde, cada cuánto y entre qué horas. Lo
+/// que NO configura es a qué hora exacta aparece la tarea: eso se sortea en
+/// cada ocurrencia, dentro de la franja, y es deliberado. Una auditoría que cae
+/// todos los martes a las nueve deja de ser una auditoría a la tercera semana.
+///
+/// `branchId` nulo significa todas las sucursales activas. No hay una tabla de
+/// unión para elegir dos de tres porque con tres locales un programa por
+/// sucursal cubre cualquier combinación, y una tabla más —con su pantalla de
+/// casillas— para un caso que todavía no existe es complejidad adelantada. El
+/// día que haya treinta locales, esto se cambia.
+model StockAuditSchedule {
+  id     String  @id @default(cuid())
+  name   String
+  active Boolean @default(true)
+
+  /// Nulo: todas las sucursales activas, una auditoría para cada una.
+  branchId String?
+  branch   Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  /// El universo del que se elige. Con FIJA, los artículos se listan aparte.
+  scope    StockAuditScope
+  familyId String?
+  category String?
+
+  selection StockAuditSelection
+  /// Cuántos artículos manda a contar cada vez. Nulo con alcance completo.
+  articlesPerAudit Int?
+
+  frequency StockAuditFrequency
+  /// Qué días puede caer, 0 = domingo. Vacío: cualquier día.
+  daysOfWeek Int[]
+  /// La franja horaria, en minutos desde medianoche, hora argentina.
+  windowStartMinute Int @default(540)
+  windowEndMinute   Int @default(1080)
+  /// Cuántas horas tiene para contarla desde que aparece. Nulo: sin plazo.
+  dueHours Int?
+
+  /// A quién. Nulo: al turno de esa sucursal.
+  assignedToId String?
+  assignedTo   User?   @relation("ProgramaAsignadoA", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  note String?
+
+  createdById String?
+  createdBy   User?    @relation("ProgramaCreadoPor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt
+
+  items StockAuditScheduleItem[]
+  runs  StockAuditScheduleRun[]
+
+  @@index([active])
+  @@map("stock_audit_schedule")
+}
+
+/// Los artículos fijos de un programa con selección FIJA.
+model StockAuditScheduleItem {
+  id         String             @id @default(cuid())
+  scheduleId String
+  schedule   StockAuditSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, productId])
+  @@map("stock_audit_schedule_item")
+}
+
+/// **Una ocurrencia del programa: el día que le toca.**
+///
+/// Se crea PLANIFICADA, con la hora ya sorteada dentro de la franja, y pasa a
+/// GENERADA cuando el reloj la alcanza y la auditoría se crea de verdad.
+///
+/// Las dos etapas existen para que la hora se sortee una sola vez: si se
+/// sorteara al generar, cada disparo del reloj daría un número distinto y la
+/// tarea aparecería en el primer disparo que tuviera suerte, que es otra forma
+/// de decir «siempre a la hora del primer disparo».
+///
+/// `(scheduleId, forDate)` es único, y eso es lo que hace que el reloj se pueda
+/// llamar cien veces por día sin generar cien auditorías.
+model StockAuditScheduleRun {
+  id         String             @id @default(cuid())
+  scheduleId String
+  schedule   StockAuditSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  /// El día al que corresponde, en hora argentina. "YYYY-MM-DD".
+  forDate String
+  /// Cuándo tiene que aparecer, sorteado dentro de la franja.
+  scheduledAt DateTime @db.Timestamptz(3)
+
+  status StockAuditRunStatus @default(PLANIFICADA)
+  /// Por qué no se generó, cuando no se generó.
+  skipReason String?
+
+  requestId String?            @unique
+  request   StockAuditRequest? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  generatedAt DateTime? @db.Timestamptz(3)
+
+  @@unique([scheduleId, forDate])
+  @@index([status, scheduledAt])
+  @@map("stock_audit_schedule_run")
+}
+
+/// **Algo que no se cumplió.**
+///
+/// Tabla aparte de `stock_audit_alert` porque son hechos distintos: una alerta
+/// nace de una diferencia contada y tiene cantidades, tolerancia y valor; un
+/// incidente nace de que algo NO pasó —nadie contó, se contó tarde— y no tiene
+/// ninguna de esas cosas. Mezclarlos obligaría a dejar media tabla en null,
+/// que es la señal de que son dos tablas.
+model StockAuditIncident {
+  id   String                  @id @default(cuid())
+  kind StockAuditIncidentKind
+
+  /// La clave que evita el duplicado. `incidente:<tipo>:<objeto>[:<periodo>]`.
+  incidentKey String @unique
+
+  requestId String?
+  request   StockAuditRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  branchId  String?
+  branch    Branch?            @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  productId String?
+  product   Product?           @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  /// Lo que hay que leer. Se arma al detectarlo y no se recalcula.
+  detail String
+
+  /// Cuántas veces pasó, para las diferencias recurrentes.
+  occurrences Int @default(1)
+
+  acknowledgedAt   DateTime? @db.Timestamptz(3)
+  acknowledgedById String?
+  acknowledgedBy   User?     @relation("IncidenteVistoPor", fields: [acknowledgedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([acknowledgedAt, createdAt])
+  @@index([branchId])
+  @@map("stock_audit_incident")
 }

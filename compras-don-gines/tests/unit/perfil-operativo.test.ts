@@ -106,6 +106,16 @@ describe('perfil operativo: operador y cajero', () => {
       expect(rol, 'quien fija su propia tolerancia puede tapar un faltante').not.toContain(
         PERMISSIONS.STOCKERP_TOLERANCIA_CONFIGURAR,
       );
+      /*
+       * Y el de programar, que es el más directo de todos: quien lea un
+       * programa sabe cuándo le va a tocar. Toda la programación está hecha
+       * para que eso no se pueda deducir —la hora se sortea, el día de un
+       * semanal cambia cada semana, la elección aleatoria se siembra—, y
+       * dejarlo leer la configuración tiraría todo eso abajo de una.
+       */
+      expect(rol, 'quien lee un programa sabe cuándo le va a tocar').not.toContain(
+        PERMISSIONS.STOCKERP_AUDITORIA_PROGRAMAR,
+      );
     }
   });
 
