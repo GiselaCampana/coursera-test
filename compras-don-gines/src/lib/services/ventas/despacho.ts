@@ -15,6 +15,7 @@ import {
 import {
   articuloHabilitadoParaVentas,
   corteDeFacturasParaVentas,
+  documentosHabilitadosParaCostos,
   envioDeFacturasCompletas,
   seEnviaAVentas,
 } from './costos';
@@ -102,16 +103,19 @@ export async function volverALaCola(
     );
   }
 
-  const fila = await prisma.ventasCostPublication.findUnique({
-    where: { id: entrada.id },
-    include: { document: { select: { ventasCostosExcluidos: true } } },
-  });
+  const fila = await prisma.ventasCostPublication.findUnique({ where: { id: entrada.id } });
   if (!fila) throw new NotFoundError('Ese costo no está en la bandeja.');
   const corte = corteDeFacturasParaVentas();
+  const completo = envioDeFacturasCompletas();
+  const documentoHabilitado = fila.documentId
+    ? await prisma.document.findFirst({
+        where: { id: fila.documentId, ...documentosHabilitadosParaCostos() },
+        select: { id: true },
+      })
+    : null;
   if (
-    fila.document?.ventasCostosExcluidos ||
-    (envioDeFacturasCompletas() &&
-      (!corte || fila.origen !== 'COMPRA' || !fila.document || fila.createdAt < corte))
+    (fila.documentId && !documentoHabilitado) ||
+    (completo && (!corte || fila.origen !== 'COMPRA' || !documentoHabilitado || fila.createdAt < corte))
   ) {
     throw new ValidationError('Ese comprobante está fuera del pase de costos a Ventas.');
   }
@@ -230,7 +234,7 @@ export async function despacharCostosPendientes(
         origen: 'COMPRA' as const,
         ventasArticuloId: { not: null },
         createdAt: { gte: corte },
-        document: { is: { ventasCostosExcluidos: false } },
+        document: { is: documentosHabilitadosParaCostos() },
       }
     : {
         ventasArticuloId: habilitado,

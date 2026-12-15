@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { Decimal } from '@/lib/money';
 import { ahora, medianocheArgentina } from '@/lib/datetime';
@@ -143,6 +144,51 @@ export function corteDeFacturasParaVentas(): Date | null {
   const corte = new Date(valor);
   const canonico = valor.length === 20 ? valor.replace('Z', '.000Z') : valor;
   return Number.isFinite(corte.getTime()) && corte.toISOString() === canonico ? corte : null;
+}
+
+const BorradorRealPrevio = z.object({
+  id: z.string().regex(/^[a-z0-9]{20,36}$/i),
+  cuit: z.string().regex(/^\d{11}$/),
+  puntoDeVenta: z.string().regex(/^\d{1,5}$/),
+  numero: z.string().regex(/^\d{1,8}$/),
+  fecha: z.iso.date(),
+  total: z.string().regex(/^\d+\.\d{2}$/),
+}).strict();
+
+/** La excepción identifica un solo borrador real anterior al pase y su comprobante de origen. */
+export function documentosHabilitadosParaCostos(): Prisma.DocumentWhereInput {
+  const nuevos: Prisma.DocumentWhereInput = { ventasCostosExcluidos: false };
+  const valor = process.env.VENTAS_BORRADOR_REAL_PREVIO?.trim();
+  if (!envioDeFacturasCompletas() || !valor) return nuevos;
+
+  let json: unknown;
+  try {
+    json = JSON.parse(valor);
+  } catch {
+    return nuevos;
+  }
+  const resultado = BorradorRealPrevio.safeParse(json);
+  if (!resultado.success) return nuevos;
+
+  const { id, cuit, puntoDeVenta, numero, fecha, total } = resultado.data;
+  const cuitImpreso = `${cuit.slice(0, 2)}-${cuit.slice(2, 10)}-${cuit.slice(10)}`;
+  const punto = String(Number(puntoDeVenta));
+  const folio = String(Number(numero));
+  const dia = new Date(fecha + 'T00:00:00.000Z');
+  return {
+    OR: [
+      nuevos,
+      {
+        id,
+        docType: 'FACTURA',
+        pointOfSale: { in: [punto, punto.padStart(4, '0'), punto.padStart(5, '0')] },
+        number: { in: [folio, folio.padStart(8, '0')] },
+        issueDate: { gte: dia, lt: new Date(dia.getTime() + 86_400_000) },
+        total,
+        supplier: { is: { cuit: { in: [cuit, cuitImpreso] } } },
+      },
+    ],
+  };
 }
 
 /**
@@ -333,13 +379,12 @@ export async function anotarCostosDeFactura(
   const vacio: ResultadoDePublicacion = { publicados: [], pendientes: [] };
   if (!seAnotanCostosParaVentas()) return vacio;
 
-  const doc = await tx.document.findUnique({
-    where: { id: documentId },
+  const doc = await tx.document.findFirst({
+    where: { id: documentId, ...documentosHabilitadosParaCostos() },
     select: {
       id: true,
       docType: true,
       issueDate: true,
-      ventasCostosExcluidos: true,
       pointOfSale: true,
       number: true,
       supplier: { select: { tradeName: true } },
@@ -368,7 +413,7 @@ export async function anotarCostosDeFactura(
     },
   });
   /* Sólo una factura fija un costo. Un remito no trae importes. */
-  if (!doc || doc.docType !== 'FACTURA' || doc.ventasCostosExcluidos) return vacio;
+  if (!doc || doc.docType !== 'FACTURA') return vacio;
   const proveedor = doc.supplier?.tradeName.trim().slice(0, 120);
   const numero = [doc.pointOfSale, doc.number].filter(Boolean).join('-').trim().slice(0, 40);
   const comprobante =

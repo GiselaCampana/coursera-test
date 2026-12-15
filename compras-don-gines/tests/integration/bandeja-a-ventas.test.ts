@@ -8,7 +8,7 @@ import {
   INTENTOS_MAXIMOS,
   volverALaCola,
 } from '@/lib/services/ventas/despacho';
-import { bandejaDeCostos } from '@/lib/services/ventas/costos';
+import { bandejaDeCostos, documentosHabilitadosParaCostos } from '@/lib/services/ventas/costos';
 import {
   esperaPedida,
   type RespuestaDeVentas,
@@ -115,7 +115,12 @@ async function articuloDeFactura(vinculado = true) {
   });
 }
 
-async function confirmarFacturaConCostos(precio: string, vinculos: boolean[], excluida = false) {
+async function confirmarFacturaConCostos(
+  precio: string,
+  vinculos: boolean[],
+  excluida = false,
+  autorizarBorrador = false,
+) {
   const articulos = await Promise.all(vinculos.map((vinculado) => articuloDeFactura(vinculado)));
   const borrador = await createDocument(escenario.admin, escenario.sucursales.devoto);
   if (excluida) {
@@ -125,6 +130,20 @@ async function confirmarFacturaConCostos(precio: string, vinculos: boolean[], ex
     });
   }
   const neto = new Decimal('10').mul(precio).mul(articulos.length);
+  if (autorizarBorrador) {
+    await prisma.supplier.update({
+      where: { id: escenario.proveedorId },
+      data: { cuit: '30999999999' },
+    });
+    vi.stubEnv('VENTAS_BORRADOR_REAL_PREVIO', JSON.stringify({
+      id: borrador.id,
+      cuit: '30999999999',
+      puntoDeVenta: '4',
+      numero: String(numero),
+      fecha: '2026-09-24',
+      total: neto.mul('1.21').toFixed(2),
+    }));
+  }
   await confirmDocument(escenario.admin, {
     documentId: borrador.id,
     supplierId: escenario.proveedorId,
@@ -768,6 +787,28 @@ describe('envío de facturas completas', () => {
     expect(
       await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: prueba.id } }),
     ).toMatchObject({ estado: 'PENDIENTE', intentos: 1 });
+  });
+
+  it('admite sólo el borrador identificado y exige que coincidan los importes y el proveedor', async () => {
+    const real = await confirmarFacturaConCostos('9200', [true, true], true, true);
+    const prueba = await confirmarFacturaConCostos('9200', [true], true);
+    const autorizacion = JSON.parse(process.env.VENTAS_BORRADOR_REAL_PREVIO!);
+
+    for (const cambio of [{ total: '1.00' }, { cuit: '30000000000' }, { id: prueba.id }]) {
+      vi.stubEnv('VENTAS_BORRADOR_REAL_PREVIO', JSON.stringify({ ...autorizacion, ...cambio }));
+      expect(
+        await prisma.document.findMany({
+          where: { id: { in: [real.id, prueba.id] }, ...documentosHabilitadosParaCostos() },
+        }),
+      ).toEqual([]);
+    }
+
+    vi.stubEnv('VENTAS_BORRADOR_REAL_PREVIO', JSON.stringify(autorizacion));
+    const via = transporteQueContesta(aplicada, aplicada);
+    const resultado = await despacharCostosPendientes({ transporte: via });
+    expect(resultado.enviados).toBe(2);
+    expect(await prisma.ventasCostPublication.count({ where: { documentId: real.id } })).toBe(2);
+    expect(await prisma.ventasCostPublication.count({ where: { documentId: prueba.id } })).toBe(0);
   });
 
   it('sin un corte válido no manda y con un corte posterior respeta la cola anterior', async () => {
