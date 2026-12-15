@@ -12,7 +12,12 @@ import {
   sobreParaEnviar,
   type SobreDeVentas,
 } from './contrato';
-import { articuloHabilitadoParaVentas, seEnviaAVentas } from './costos';
+import {
+  articuloHabilitadoParaVentas,
+  corteDeFacturasParaVentas,
+  envioDeFacturasCompletas,
+  seEnviaAVentas,
+} from './costos';
 import { TRANSPORTE_HTTP, type RespuestaDeVentas, type TransporteDeVentas } from './transporte';
 
 /**
@@ -97,8 +102,19 @@ export async function volverALaCola(
     );
   }
 
-  const fila = await prisma.ventasCostPublication.findUnique({ where: { id: entrada.id } });
+  const fila = await prisma.ventasCostPublication.findUnique({
+    where: { id: entrada.id },
+    include: { document: { select: { ventasCostosExcluidos: true } } },
+  });
   if (!fila) throw new NotFoundError('Ese costo no está en la bandeja.');
+  const corte = corteDeFacturasParaVentas();
+  if (
+    fila.document?.ventasCostosExcluidos ||
+    (envioDeFacturasCompletas() &&
+      (!corte || fila.origen !== 'COMPRA' || !fila.document || fila.createdAt < corte))
+  ) {
+    throw new ValidationError('Ese comprobante está fuera del pase de costos a Ventas.');
+  }
   if (fila.estado !== 'REVISION') {
     throw new ValidationError(
       fila.estado === 'ENVIADO'
@@ -202,20 +218,29 @@ export async function despacharCostosPendientes(
   const secreto = process.env.VENTAS_SECRETO_COMPRAS?.trim() ?? '';
   if (!secreto) return { ...vacio, motivo: 'falta VENTAS_SECRETO_COMPRAS' };
 
-  /*
-   * El pase es de un solo artículo, así que el filtro va en la consulta y no
-   * después: lo que no está habilitado ni siquiera se mira, y por eso tampoco
-   * se lo puede mandar por accidente en un reintento. Las filas de los otros
-   * artículos quedan **pendientes**, que es lo que son: anotadas, sin salir y
-   * sin que nadie las haya rechazado.
-   */
+  const completo = envioDeFacturasCompletas();
+  const corte = corteDeFacturasParaVentas();
   const habilitado = articuloHabilitadoParaVentas();
-  if (!habilitado) return { ...vacio, motivo: 'no hay ningún artículo habilitado para salir' };
+  if (completo ? !corte : !habilitado) {
+    return { ...vacio, motivo: 'falta el alcance de envío a Ventas' };
+  }
+
+  const alcance = completo && corte
+    ? {
+        origen: 'COMPRA' as const,
+        ventasArticuloId: { not: null },
+        createdAt: { gte: corte },
+        document: { is: { ventasCostosExcluidos: false } },
+      }
+    : {
+        ventasArticuloId: habilitado,
+        NOT: { document: { is: { ventasCostosExcluidos: true } } },
+      };
 
   const candidatas = await db.ventasCostPublication.findMany({
     where: {
+      ...alcance,
       estado: 'PENDIENTE',
-      ventasArticuloId: habilitado,
       intentos: { lt: INTENTOS_MAXIMOS },
       OR: [{ proximoIntentoEn: null }, { proximoIntentoEn: { lte: instante } }],
     },
@@ -232,13 +257,14 @@ export async function despacharCostosPendientes(
      * esta la saltea. Dos despachos simultáneos no mandan lo mismo dos veces.
      */
     const reclamada = await db.ventasCostPublication.updateMany({
-      where: { id: fila.id, estado: 'PENDIENTE', intentos: fila.intentos },
+      where: { ...alcance, id: fila.id, estado: 'PENDIENTE', intentos: fila.intentos },
       data: { intentos: fila.intentos + 1, lastTriedAt: instante },
     });
     if (reclamada.count !== 1) continue;
 
     const intentos = fila.intentos + 1;
-    const sobre = sobreParaEnviar(fila.sobre as unknown as SobreDeVentas, instante);
+    const guardado = fila.sobre as unknown as SobreDeVentas;
+    const sobre = completo ? guardado : sobreParaEnviar(guardado, instante);
 
     let respuesta: RespuestaDeVentas;
     try {

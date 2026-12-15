@@ -132,6 +132,19 @@ export function articuloHabilitadoParaVentas(): string | null {
   return valor ? valor : null;
 }
 
+/** Configuración explícita del pase. Sin corte válido el envío completo queda apagado. */
+export function envioDeFacturasCompletas(): boolean {
+  return process.env.VENTAS_FACTURAS_COMPLETAS?.trim() === '1';
+}
+
+export function corteDeFacturasParaVentas(): Date | null {
+  const valor = process.env.VENTAS_FACTURAS_DESDE?.trim() ?? '';
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(valor)) return null;
+  const corte = new Date(valor);
+  const canonico = valor.length === 20 ? valor.replace('Z', '.000Z') : valor;
+  return Number.isFinite(corte.getTime()) && corte.toISOString() === canonico ? corte : null;
+}
+
 /**
  * ¿Se envía de verdad?
  *
@@ -145,7 +158,9 @@ export function seEnviaAVentas(): boolean {
     Boolean(process.env.VENTAS_SECRETO_COMPRAS?.trim()) &&
     Boolean(process.env.VENTAS_AMBIENTE?.trim()) &&
     (process.env.VENTAS_CONTRATO_VERIFICADO ?? '').trim() === '1' &&
-    articuloHabilitadoParaVentas() !== null
+    (envioDeFacturasCompletas()
+      ? corteDeFacturasParaVentas() !== null && admiteArticuloEstable()
+      : ambienteDeVentas() !== 'produccion' && articuloHabilitadoParaVentas() !== null)
   );
 }
 
@@ -185,6 +200,8 @@ interface RenglonACostear {
   /** El mismo renglón sin IVA ni percepciones. Se guarda, no se publica. */
   costoNeto: Decimal | null;
   vigenteDesde: Date | null;
+  comprobante?: CostoPublicado['comprobante'];
+  renglon?: number;
 }
 
 /**
@@ -268,6 +285,8 @@ async function publicarUno(
      */
     ...(admiteCostoParaMargen() && costoNeto !== null ? { costo_margen: costoNeto } : {}),
     ...(admiteArticuloEstable() ? { articulo_id: r.ventasArticuloId } : {}),
+    ...(envioDeFacturasCompletas() && r.comprobante ? { comprobante: r.comprobante } : {}),
+    ...(envioDeFacturasCompletas() && r.renglon ? { renglon: r.renglon } : {}),
   };
   const clave = claveDeCosto(r.productId, version);
   const sobre: SobreDeVentas = sobreDeCosto(contenido, {
@@ -320,9 +339,14 @@ export async function anotarCostosDeFactura(
       id: true,
       docType: true,
       issueDate: true,
+      ventasCostosExcluidos: true,
+      pointOfSale: true,
+      number: true,
+      supplier: { select: { tradeName: true } },
       items: {
         orderBy: { lineNumber: 'asc' },
         select: {
+          lineNumber: true,
           productId: true,
           description: true,
           unit: true,
@@ -344,7 +368,13 @@ export async function anotarCostosDeFactura(
     },
   });
   /* Sólo una factura fija un costo. Un remito no trae importes. */
-  if (!doc || doc.docType !== 'FACTURA') return vacio;
+  if (!doc || doc.docType !== 'FACTURA' || doc.ventasCostosExcluidos) return vacio;
+  const proveedor = doc.supplier?.tradeName.trim().slice(0, 120);
+  const numero = [doc.pointOfSale, doc.number].filter(Boolean).join('-').trim().slice(0, 40);
+  const comprobante =
+    proveedor && numero && doc.issueDate
+      ? { proveedor, tipo: 'FACTURA', numero, fecha: doc.issueDate.toISOString().slice(0, 10) }
+      : undefined;
 
   const emitidoEn = ahora();
   const resultado: ResultadoDePublicacion = { publicados: [], pendientes: [] };
@@ -370,6 +400,8 @@ export async function anotarCostosDeFactura(
         /* El mismo renglón sin impuestos, para el día que el contrato lo admita. */
         costoNeto: new Decimal(it.netAmount.toString()).div(new Decimal(it.quantity.toString())),
         vigenteDesde: doc.issueDate,
+        comprobante,
+        renglon: it.lineNumber >= 1 && it.lineNumber <= 9999 ? it.lineNumber : undefined,
       },
       'COMPRA',
       doc.id,

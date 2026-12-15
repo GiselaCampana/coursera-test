@@ -95,14 +95,15 @@ const caido: RespuestaDeVentas = {
 
 let numero = 70000;
 
-async function facturaConCosto(precio = '9200') {
-  const p = await prisma.product.create({
+async function articuloDeFactura(vinculado = true) {
+  const codigo = String(numero++);
+  return prisma.product.create({
     data: {
-      ventasArticuloId: `3f8b1c20-9d44-4a1e-8b77-2c5e9a104${String(numero).slice(-3)}`,
-      ventasPlu: 4101,
-      ventasVinculo: 'VINCULADO',
-      internalCode: String(numero),
-      normalizedName: `ARTICULO ${numero}`,
+      ventasArticuloId: vinculado ? `3f8b1c20-9d44-4a1e-8b77-2c5e9a104${codigo.slice(-3)}` : null,
+      ventasPlu: vinculado ? Number(codigo) : null,
+      ventasVinculo: vinculado ? 'VINCULADO' : 'PENDIENTE',
+      internalCode: codigo,
+      normalizedName: `ARTICULO ${codigo}`,
       purchaseUnit: 'KG',
       saleMode: 'AL_CORTE',
       active: true,
@@ -112,8 +113,18 @@ async function facturaConCosto(precio = '9200') {
       roundingRule: 'NEAREST_100',
     },
   });
+}
+
+async function confirmarFacturaConCostos(precio: string, vinculos: boolean[], excluida = false) {
+  const articulos = await Promise.all(vinculos.map((vinculado) => articuloDeFactura(vinculado)));
   const borrador = await createDocument(escenario.admin, escenario.sucursales.devoto);
-  const neto = new Decimal('10').mul(precio);
+  if (excluida) {
+    await prisma.document.update({
+      where: { id: borrador.id },
+      data: { ventasCostosExcluidos: true },
+    });
+  }
+  const neto = new Decimal('10').mul(precio).mul(articulos.length);
   await confirmDocument(escenario.admin, {
     documentId: borrador.id,
     supplierId: escenario.proveedorId,
@@ -128,31 +139,29 @@ async function facturaConCosto(precio = '9200') {
       ivaTotal: neto.mul('0.21').toFixed(2),
       total: neto.mul('1.21').toFixed(2),
     },
-    items: [
-      {
-        lineNumber: 1,
-        supplierCode: 'X1',
-        description: 'ARTICULO',
-        quantity: '10',
-        unit: 'KG' as const,
-        unitNetPrice: precio,
-        discountPct: '0',
-        ivaRate: '0.21',
-        productId: p.id,
-        matchMethod: 'MANUAL',
-        clasificacion: 'MERCADERIA' as const,
-        expenseKind: null,
-      },
-    ],
+    items: articulos.map((articulo, indice) => ({
+      lineNumber: indice + 1,
+      supplierCode: `X${indice + 1}`,
+      description: 'ARTICULO',
+      quantity: '10',
+      unit: 'KG' as const,
+      unitNetPrice: precio,
+      discountPct: '0',
+      ivaRate: '0.21',
+      productId: articulo.id,
+      matchMethod: 'MANUAL',
+      clasificacion: 'MERCADERIA' as const,
+      expenseKind: null,
+    })),
     payment: { dueDate: '2026-10-24', paymentMethod: 'TRANSFERENCIA', notes: null },
   });
-  /*
-   * El pase es de un solo artículo, así que cada prueba habilita el suyo: sin
-   * identificador habilitado no sale nada, que es justo lo que comprueba una de
-   * las pruebas de más abajo.
-   */
-  vi.stubEnv('VENTAS_ARTICULO_HABILITADO', p.ventasArticuloId!);
-  return prisma.ventasCostPublication.findFirstOrThrow({ where: { productId: p.id } });
+  return { id: borrador.id, articulos };
+}
+
+async function facturaConCosto(precio = '9200') {
+  const { id, articulos } = await confirmarFacturaConCostos(precio, [true]);
+  vi.stubEnv('VENTAS_ARTICULO_HABILITADO', articulos[0]!.ventasArticuloId!);
+  return prisma.ventasCostPublication.findFirstOrThrow({ where: { documentId: id } });
 }
 
 describe('lo anotado sale solo', () => {
@@ -687,5 +696,91 @@ describe('sale un solo artículo, el habilitado', () => {
     expect(
       (await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: otra.id } })).estado,
     ).toBe('PENDIENTE');
+  });
+});
+
+describe('envío de facturas completas', () => {
+  beforeEach(() => {
+    vi.stubEnv('VENTAS_FACTURAS_COMPLETAS', '1');
+    vi.stubEnv('VENTAS_FACTURAS_DESDE', '2000-01-01T00:00:00.000Z');
+    vi.stubEnv('VENTAS_CONTRATO_COSTO_V2', '1');
+    vi.stubEnv('VENTAS_ARTICULO_HABILITADO', '');
+  });
+
+  it('manda todos los artículos vinculados de la factura e identifica sus renglones', async () => {
+    const factura = await confirmarFacturaConCostos('9200', [true, false, true]);
+    const via = transporteQueContesta(aplicada, aplicada);
+    const resultado = await despacharCostosPendientes({ transporte: via });
+
+    expect(resultado).toMatchObject({ candidatas: 2, enviados: 2 });
+    expect(via.enviados.map(({ sobre }) => sobre.contenido)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ articulo_id: factura.articulos[0]!.ventasArticuloId, renglon: 1 }),
+        expect.objectContaining({ articulo_id: factura.articulos[2]!.ventasArticuloId, renglon: 3 }),
+      ]),
+    );
+    expect(via.enviados.map(({ sobre }) => sobre.contenido)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          comprobante: expect.objectContaining({ fecha: '2026-09-24', tipo: 'FACTURA' }),
+          costo: '11132.0000',
+          costo_margen: '9200.0000',
+        }),
+      ]),
+    );
+    expect(await prisma.ventasCostPublication.count({ where: { documentId: factura.id } })).toBe(2);
+  });
+
+  it('excluye borradores anteriores y publicaciones de prueba incluso al reintentar', async () => {
+    const borrador = await confirmarFacturaConCostos('9200', [true], true);
+    expect(await prisma.ventasCostPublication.count({ where: { documentId: borrador.id } })).toBe(0);
+
+    const prueba = await facturaConCosto();
+    await prisma.document.update({
+      where: { id: prueba.documentId! },
+      data: { ventasCostosExcluidos: true },
+    });
+    await prisma.ventasCostPublication.update({
+      where: { id: prueba.id },
+      data: { estado: 'REVISION' },
+    });
+    await expect(
+      volverALaCola(escenario.admin, { id: prueba.id, motivo: 'Reintento manual de prueba' }),
+    ).rejects.toThrow(/fuera del pase/i);
+    await prisma.ventasCostPublication.update({
+      where: { id: prueba.id },
+      data: { estado: 'PENDIENTE', intentos: 1, proximoIntentoEn: new Date(0) },
+    });
+
+    const real = await facturaConCosto();
+    const via = transporteQueContesta(caido, yaRecibida);
+    const instante = new Date();
+    await despacharCostosPendientes({ transporte: via, instante });
+    await despacharCostosPendientes({
+      transporte: via,
+      instante: new Date(instante.getTime() + 20_000),
+    });
+    const original = real.sobre as unknown as SobreDeVentas;
+    expect(via.enviados.map(({ sobre }) => [sobre.clave, sobre.emitidoEn])).toEqual([
+      [real.publicacionId, original.emitidoEn],
+      [real.publicacionId, original.emitidoEn],
+    ]);
+    expect(
+      await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: prueba.id } }),
+    ).toMatchObject({ estado: 'PENDIENTE', intentos: 1 });
+  });
+
+  it('sin un corte válido no manda y con un corte posterior respeta la cola anterior', async () => {
+    const fila = await facturaConCosto();
+    const via = transporteQueContesta(aplicada);
+    for (const corte of ['', '2026-02-30T00:00:00Z', '2099-01-01T00:00:00.000Z']) {
+      vi.stubEnv('VENTAS_FACTURAS_DESDE', corte);
+      const resultado = await despacharCostosPendientes({ transporte: via });
+      expect(resultado.enviados).toBe(0);
+    }
+    expect(via.enviados).toHaveLength(0);
+    expect(
+      await prisma.ventasCostPublication.findUniqueOrThrow({ where: { id: fila.id } }),
+    ).toMatchObject({ estado: 'PENDIENTE', intentos: 0 });
   });
 });

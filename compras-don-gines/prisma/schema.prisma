@@ -534,6 +534,9 @@ enum CheckState {
 }
 
 model Document {
+  /// Los comprobantes previos al pase se conservan, excluidos del envío de costos.
+  ventasCostosExcluidos Boolean @default(false)
+
   id         String    @id @default(cuid())
   branchId   String
   branch     Branch    @relation(fields: [branchId], references: [id])

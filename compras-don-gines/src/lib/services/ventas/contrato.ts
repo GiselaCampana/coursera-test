@@ -56,6 +56,8 @@ export interface CostoPublicado {
   costo: string;
   marcaje_previsto: string | null;
   vigente_desde: string;
+  comprobante?: { proveedor: string; tipo: string; numero: string; fecha: string };
+  renglon?: number;
   /**
    * El costo para margen, cuando Ventas pueda recibirlo.
    *
