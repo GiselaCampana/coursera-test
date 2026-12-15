@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { getDashboard } from '@/lib/services/reports';
+import { cuantasAlertasPendientes } from '@/lib/services/stock-erp-auditoria-alertas';
 import { formatARS, formatQty } from '@/lib/money';
 import { formatDateAr } from '@/lib/datetime';
 import { EtiquetaComprobante, EtiquetaControl } from '@/components/Estado';
@@ -28,6 +29,14 @@ export default async function PaginaInicio() {
   }
 
   const data = await getDashboard(user);
+  /*
+   * Las alertas de auditoría arriba de todo, y en rojo cuando hay.
+   *
+   * Van acá y no en una pantalla aparte a la que haya que acordarse de entrar:
+   * una alerta que exige que alguien se acuerde de mirarla es lo mismo que no
+   * tener alerta. El push es el otro camino, y puede no llegar.
+   */
+  const alertasDeStock = await cuantasAlertasPendientes(user);
 
   return (
     <>
@@ -47,6 +56,16 @@ export default async function PaginaInicio() {
       </p>
 
       <div className="indicadores">
+        {alertasDeStock > 0 && (
+          <Link href="/stock-erp/alertas" className="indicador atencion" data-prueba="alertas-stock">
+            <div className="indicador-etiqueta">Diferencias de stock</div>
+            <div className="indicador-valor">{alertasDeStock}</div>
+            <div className="indicador-detalle">
+              {alertasDeStock === 1 ? 'alerta sin resolver' : 'alertas sin resolver'}
+            </div>
+          </Link>
+        )}
+
         <Link href="/comprobantes?estado=REQUIERE_REVISION" className="indicador atencion">
           <div className="indicador-etiqueta">A revisar</div>
           <div className="indicador-valor">{data.pendientesDeRevision}</div>

@@ -7,6 +7,7 @@ import { Decimal } from '@/lib/money';
 import { ahora } from '@/lib/datetime';
 import { AUDIT_ACTIONS, recordAudit } from './audit';
 import { cantidadValida, contextoDe } from './stock-erp-correcciones';
+import { generarAlertasDeAuditoria } from './stock-erp-auditoria-alertas';
 import type { StockAuditScope, StockUnit } from '@prisma/client';
 
 /**
@@ -580,18 +581,62 @@ export async function enviarAuditoria(
     throw new ValidationError('No cargaste ninguna cantidad: no hay nada que enviar.');
   }
 
-  await prisma.stockAuditRequest.update({
-    where: { id: solicitud.id },
-    data: { status: 'ENVIADA', sentAt: ahora() },
-  });
+  /*
+   * **Marcar la auditoría como enviada y escribir sus alertas es un solo acto.**
+   *
+   * En una transacción porque no puede existir una auditoría enviada sin sus
+   * alertas: sería un recuento que nadie va a mirar, con la diferencia guardada
+   * y ningún aviso. Si la generación falla, el envío se deshace y el
+   * colaborador vuelve a enviar, que es mucho mejor que un faltante en silencio.
+   *
+   * Lo que NO está acá adentro es la entrega del push: eso lo hace Ventas desde
+   * la bandeja, después, y puede tardar o no pasar nunca. Por eso la alerta en
+   * el tablero y el aviso son dos cosas distintas.
+   */
+  const resumen = await prisma.$transaction(
+    async (tx) => {
+      await tx.stockAuditRequest.update({
+        where: { id: solicitud.id },
+        data: { status: 'ENVIADA', sentAt: ahora() },
+      });
+      return generarAlertasDeAuditoria(tx, solicitud.id);
+    },
+    {
+      /*
+       * Los cinco segundos de fábrica no alcanzan para un inventario completo.
+       * Una auditoría de ese alcance puede traer cientos de artículos, y cada
+       * uno con diferencia escribe su alerta: son cientos de escrituras en una
+       * sola transacción, y pasarse del límite dejaría al colaborador sin poder
+       * enviar lo que ya contó, que es la peor forma de fallar.
+       *
+       * Un minuto es holgado a propósito. Las lecturas pesadas —tolerancias,
+       * costos y precios— ya se hacen en bloque, así que lo que queda adentro
+       * son escrituras, y esto es un techo para que nada se trabe, no un tiempo
+       * que se espere usar.
+       */
+      timeout: 60_000,
+      maxWait: 10_000,
+    },
+  );
 
   await recordAudit({
     userId: user.id,
     action: AUDIT_ACTIONS.STOCKERP_AUDITORIA_ENVIADA,
     entity: 'StockAuditRequest',
     entityId: solicitud.id,
-    after: { contados, pedidos: solicitud.items.length },
+    after: {
+      contados,
+      pedidos: solicitud.items.length,
+      alertas: resumen.generadas,
+      avisoEncolado: resumen.avisoEncolado,
+      avisoPendientePor: resumen.avisoEncolado ? null : (resumen.motivo ?? null),
+    },
   });
 
+  /*
+   * Al colaborador se le contesta que quedó registrado y nada más. Cuántas
+   * diferencias saltaron es lo que no tiene que saber: si se enterara de que su
+   * envío disparó tres alertas, el recuento siguiente dejaría de ser ciego.
+   */
   return { enviada: true, contados, total: solicitud.items.length };
 }

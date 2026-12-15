@@ -317,18 +317,25 @@ export async function toleranciaDe(productId: string): Promise<ToleranciaResuelt
  */
 export async function toleranciasPara(
   productIds: string[],
+  /*
+   * El cliente a usar. Se pasa la transacción cuando esto corre dentro de una
+   * —al generar las alertas de una auditoría que se está enviando—, porque
+   * leer con el cliente global desde adentro de una transacción es leer otra
+   * foto de la base que la que la transacción está viendo.
+   */
+  cliente: Pick<typeof prisma, 'product' | 'stockTolerance'> = prisma,
 ): Promise<Map<string, ToleranciaResuelta>> {
   const ids = [...new Set(productIds)];
   if (ids.length === 0) return new Map();
 
-  const productos = await prisma.product.findMany({
+  const productos = await cliente.product.findMany({
     where: { id: { in: ids } },
     select: { id: true, familyId: true, category: true },
   });
   const familias = [...new Set(productos.map((p) => p.familyId).filter((x): x is string => !!x))];
   const rubros = [...new Set(productos.map((p) => p.category).filter((x): x is string => !!x))];
 
-  const candidatas = await prisma.stockTolerance.findMany({
+  const candidatas = await cliente.stockTolerance.findMany({
     where: {
       active: true,
       OR: [

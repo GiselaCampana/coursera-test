@@ -158,35 +158,79 @@ export interface ProductCostSnapshot {
   origin: 'COMPRA' | 'AJUSTE_NC' | null;
 }
 
-export async function getLatestCost(productId: string): Promise<ProductCostSnapshot> {
-  const latest = await prisma.costHistory.findFirst({
-    where: { productId },
+export async function getLatestCost(
+  productId: string,
+  /* La transacción, cuando se consulta desde adentro de una. */
+  cliente: Pick<typeof prisma, 'costHistory'> = prisma,
+): Promise<ProductCostSnapshot> {
+  return (await getLatestCosts([productId], cliente)).get(productId) ?? SIN_COSTO;
+}
+
+const SIN_COSTO: ProductCostSnapshot = {
+  unitCost: null,
+  previousUnitCost: null,
+  deltaAmount: null,
+  deltaPct: null,
+  origin: null,
+  date: null,
+  supplierName: null,
+  branchName: null,
+};
+
+/**
+ * **El costo vigente de muchos artículos, en una sola consulta.**
+ *
+ * Existe porque hay lugares que necesitan el costo de cientos de artículos a la
+ * vez —las alertas de una auditoría de inventario completo, por ejemplo— y
+ * pedirlo de a uno son cientos de viajes a la base. Dentro de una transacción
+ * eso además la mantiene abierta hasta pasarse del tiempo límite.
+ *
+ * Lo importante es que **la regla de qué es «el costo vigente» está acá y en
+ * ningún otro lado**: `getLatestCost` delega en esta función en vez de repetir
+ * el criterio. Dos definiciones del costo que pueden separarse es exactamente
+ * el error que esto evita.
+ *
+ * Devuelve sólo los artículos que tienen algún costo cargado. Quien no esté no
+ * vale cero: no se sabe cuánto vale.
+ */
+export async function getLatestCosts(
+  productIds: string[],
+  cliente: Pick<typeof prisma, 'costHistory'> = prisma,
+): Promise<Map<string, ProductCostSnapshot>> {
+  const ids = [...new Set(productIds)];
+  const salida = new Map<string, ProductCostSnapshot>();
+  if (ids.length === 0) return salida;
+
+  /*
+   * Todas las filas de esos artículos, del más nuevo al más viejo, y se toma la
+   * primera de cada uno. El orden es el mismo que usaba la consulta de a uno:
+   * fecha del hecho y, para desempatar en el mismo día, cuál se registró
+   * después.
+   */
+  const filas = await cliente.costHistory.findMany({
+    where: { productId: { in: ids } },
     orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
     include: { supplier: true, branch: true },
   });
-  if (!latest) {
-    return {
-      unitCost: null,
-      previousUnitCost: null,
-      deltaAmount: null,
-      deltaPct: null,
-      origin: null,
-      date: null,
-      supplierName: null,
-      branchName: null,
-    };
+
+  for (const latest of filas) {
+    if (salida.has(latest.productId)) continue;
+    salida.set(latest.productId, {
+      unitCost: toDecimal(latest.unitCost.toString()),
+      previousUnitCost: latest.previousUnitCost
+        ? toDecimal(latest.previousUnitCost.toString())
+        : null,
+      deltaAmount: latest.deltaAmount ? toDecimal(latest.deltaAmount.toString()) : null,
+      deltaPct: latest.deltaPct ? toDecimal(latest.deltaPct.toString()) : null,
+      origin: latest.kind as 'COMPRA' | 'AJUSTE_NC',
+      date: latest.date,
+      supplierName: latest.supplier?.tradeName ?? null,
+      branchName: latest.branch?.name ?? null,
+    });
   }
-  return {
-    unitCost: toDecimal(latest.unitCost.toString()),
-    previousUnitCost: latest.previousUnitCost ? toDecimal(latest.previousUnitCost.toString()) : null,
-    deltaAmount: latest.deltaAmount ? toDecimal(latest.deltaAmount.toString()) : null,
-    deltaPct: latest.deltaPct ? toDecimal(latest.deltaPct.toString()) : null,
-    origin: latest.kind as 'COMPRA' | 'AJUSTE_NC',
-    date: latest.date,
-    supplierName: latest.supplier?.tradeName ?? null,
-    branchName: latest.branch?.name ?? null,
-  };
+  return salida;
 }
+
 
 export interface PriceTierSet {
   baseKg: Decimal | null;

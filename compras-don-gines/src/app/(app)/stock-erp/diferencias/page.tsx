@@ -85,6 +85,7 @@ export default async function PaginaDiferencias() {
       )}
 
       <p className="medio">
+        <Link href="/stock-erp/alertas">← Alertas</Link>{' '}
         <Link href="/stock-erp/tolerancias">Configurar las tolerancias →</Link>
       </p>
     </main>

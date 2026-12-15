@@ -107,6 +107,7 @@ model User {
   auditoriasAsignadas  StockAuditRequest[]  @relation("AuditoriaAsignadaA")
   toleranciasFijadas   StockTolerance[]
   resolucionesDeAuditoria StockAuditResolution[] @relation("AuditoriaResueltaPor")
+  alertasDeAuditoria      StockAuditAlert[]      @relation("AlertaContadaPor")
   recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
   ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
   correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
@@ -177,6 +178,7 @@ model Branch {
   @@map("branches")
   stockReceipts StockReceipt[]
   stockSupplierReturns StockSupplierReturn[]
+  alertasDeAuditoria   StockAuditAlert[]
 }
 
 // ---------------------------------------------------------------------------
@@ -472,6 +474,7 @@ model Product {
   stockCountLines    StockCountLine[]
   auditoriasPedidas  StockAuditRequestItem[]
   tolerancias        StockTolerance[]
+  alertasDeAuditoria StockAuditAlert[]
 
   @@index([normalizedName])
   @@index([familyId])
@@ -2186,6 +2189,7 @@ model StockCountLine {
   /// pierde, y es justo lo que explica una diferencia.
   observations  String?
   resolucionDeAuditoria StockAuditResolution?
+  alertaDeAuditoria     StockAuditAlert?
   confirmedById String?
   confirmedBy   User?     @relation("RecuentoConfirmadoPor", fields: [confirmedById], references: [id], onDelete: SetNull)
   confirmedAt   DateTime? @db.Timestamptz(3)
@@ -2417,6 +2421,13 @@ model StockAuditRequest {
   /// que cuenta: una auditoría se cierra cuando los propietarios terminaron de
   /// decidir, no cuando el colaborador terminó de contar.
   closedAt      DateTime? @db.Timestamptz(3)
+  /// Cuándo se dejó el aviso en la bandeja hacia Ventas, que es quien entrega
+  /// el push. Nulo mientras no se haya podido: la alerta igual está en el
+  /// tablero, que es lo que no puede depender de que el teléfono suene.
+  alertedAt       DateTime? @db.Timestamptz(3)
+  /// Por qué no salió el aviso, cuando no salió. Se guarda en vez de perderse
+  /// en un log: «no me llegó nada» tiene que poder contestarse.
+  alertSkipReason String?
 
   /// El recuento que la materializa. Se crea con la solicitud, vacío: así los
   /// renglones contados viven donde ya vivían y no se duplica el inventario.
@@ -2425,6 +2436,7 @@ model StockAuditRequest {
 
   items       StockAuditRequestItem[]
   resoluciones StockAuditResolution[]
+  alertas      StockAuditAlert[]
 
   @@index([branchId, status])
   @@index([assignedToId, status])
@@ -2576,4 +2588,84 @@ model StockAuditResolution {
   @@index([requestId])
   @@index([classification])
   @@map("stock_audit_resolution")
+}
+
+
+// ============================================================================
+// Alertas de auditoría
+// ============================================================================
+
+/// En qué estado está una alerta para quien la tiene que mirar.
+enum StockAuditAlertStatus {
+  /// Nadie decidió todavía qué pasa con esa diferencia.
+  PENDIENTE
+  /// La diferencia se resolvió. La alerta queda, para poder mirarla después.
+  RESUELTA
+}
+
+/// **Una diferencia que los propietarios tienen que mirar.**
+///
+/// Vive en Compras y es la fuente de verdad del aviso. Que el push llegue o no
+/// es otra cosa: el push lo entrega Ventas y Caja por la bandeja de salida, y
+/// puede estar apagada, caída o rechazando. **La alerta existe igual**, en el
+/// tablero, que es exactamente lo que se pidió: una alerta que depende de que
+/// el teléfono suene no es una alerta, es una esperanza.
+///
+/// ## Por qué los números van copiados y no se leen de la línea
+///
+/// Una alerta es un mensaje que se emitió en un momento. Su contenido es lo que
+/// se dijo entonces. Si el costo del artículo cambia la semana que viene, el
+/// aviso que se mandó seguía diciendo lo de antes, y el tablero tiene que poder
+/// mostrar lo mismo que se avisó. Es lo contrario de la pantalla de resolución,
+/// que calcula al mirar a propósito, porque ahí lo que hace falta es decidir
+/// con lo de hoy.
+///
+/// Una por línea contada, y la base lo garantiza con `lineId` único: el mismo
+/// recuento no puede avisar dos veces por el mismo artículo.
+model StockAuditAlert {
+  id     String         @id @default(cuid())
+  lineId String         @unique
+  line   StockCountLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  requestId String
+  request   StockAuditRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  branchId  String
+  branch    Branch            @relation(fields: [branchId], references: [id])
+  productId String
+  product   Product           @relation(fields: [productId], references: [id])
+
+  /// El PLU al momento del aviso. Copiado porque un artículo puede cambiar de
+  /// código, y el aviso que se mandó nombraba el de entonces.
+  plu String
+
+  classification       StockAuditClassification
+  expectedQuantity     Decimal              @db.Decimal
+  countedQuantity      Decimal              @db.Decimal
+  difference           Decimal              @db.Decimal
+  /// La diferencia como fracción del esperado. Nula si el esperado era cero.
+  differencePct        Decimal?             @db.Decimal(12, 6)
+  appliedTolerance     Decimal?             @db.Decimal(14, 4)
+  toleranceSourceScope StockToleranceScope?
+  unit                 StockUnit
+
+  countedById String?
+  countedBy   User?     @relation("AlertaContadaPor", fields: [countedById], references: [id], onDelete: SetNull)
+  countedAt   DateTime? @db.Timestamptz(3)
+
+  /// El costo vigente al avisar y lo que la diferencia valía a ese costo.
+  unitCost         Decimal? @db.Decimal(18, 4)
+  valueAtCost      Decimal? @db.Decimal(18, 2)
+  /// El último precio de venta aprobado y lo que esa mercadería iba a dejar.
+  salePrice        Decimal? @db.Decimal(18, 4)
+  valueAtSalePrice Decimal? @db.Decimal(18, 2)
+
+  status     StockAuditAlertStatus @default(PENDIENTE)
+  resolvedAt DateTime?             @db.Timestamptz(3)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@index([branchId, status])
+  @@index([productId])
+  @@map("stock_audit_alert")
 }

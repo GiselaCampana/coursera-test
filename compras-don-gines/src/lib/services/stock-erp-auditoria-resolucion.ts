@@ -9,7 +9,8 @@ import { AUDIT_ACTIONS, recordAudit } from './audit';
 import { confirmarLineaDeRecuento } from './stock-erp-correcciones';
 import { solicitarAuditoria } from './stock-erp-auditoria';
 import { toleranciaDe, toleranciasPara } from './stock-erp-tolerancias';
-import { getLatestCost } from './pricing';
+import { cerrarAlertaDeLinea } from './stock-erp-auditoria-alertas';
+import { getLatestCosts } from './pricing';
 import { clasificarDiferencia, type ClaseDeDiferencia } from '@/lib/domain/tolerancias';
 import type {
   StockAuditDecision,
@@ -150,20 +151,18 @@ interface Referencias {
 /**
  * El costo y el precio de muchos artículos, en pocas consultas.
  *
- * Los precios salen en una sola consulta. El costo **no**: sigue pasando por
- * `getLatestCost`, una vez por artículo, en paralelo. Es a propósito —esa
- * función es la que define qué es «el costo vigente», con su distinción entre
- * una compra y el ajuste de una nota de crédito, y reescribir esa regla acá
- * para ahorrar consultas sería tener dos definiciones del costo que pueden
- * separarse—. Si alguna vez molesta, lo que hay que hacer es darle a esa
- * función una versión de a muchos, no copiarla.
+ * Dos consultas en total: una de precios y una de costos. La del costo pasa
+ * por `getLatestCosts`, que es donde vive la regla de qué es «el costo
+ * vigente», con su distinción entre una compra y el ajuste de una nota de
+ * crédito. No se reescribe el criterio acá: dos definiciones del costo que
+ * pueden separarse es peor que cualquier consulta de más.
  */
 async function referenciasDe(productIds: string[]): Promise<Map<string, Referencias>> {
   const ids = [...new Set(productIds)];
   const salida = new Map<string, Referencias>();
   if (ids.length === 0) return salida;
 
-  const costos = await Promise.all(ids.map((id) => getLatestCost(id).then((c) => [id, c] as const)));
+  const costos = await getLatestCosts(ids);
 
   const precios = await prisma.salePriceHistory.findMany({
     where: { productId: { in: ids } },
@@ -178,10 +177,11 @@ async function referenciasDe(productIds: string[]): Promise<Map<string, Referenc
     }
   }
 
-  for (const [id, costo] of costos) {
+  for (const id of ids) {
+    const costo = costos.get(id);
     salida.set(id, {
-      costoUnitario: costo.unitCost,
-      costoAl: costo.date,
+      costoUnitario: costo?.unitCost ?? null,
+      costoAl: costo?.date ?? null,
       precioUnitario: vigente.get(id) ?? null,
     });
   }
@@ -541,20 +541,28 @@ export async function resolverDiferencia(
     nuevaAuditoriaId = nueva.id;
   }
 
-  await prisma.stockAuditResolution.create({
-    data: {
-      lineId: linea.id,
-      requestId: solicitudId,
-      classification: clasificada.clase,
-      appliedTolerance: clasificada.margen ? clasificada.margen.toString() : null,
-      toleranceSourceId: tol?.id ?? null,
-      toleranceSourceScope: tol?.alcance ?? null,
-      decision: input.decision,
-      cause: input.causa ?? null,
-      note: nota,
-      decidedById: user.id,
-      decidedAt: ahora(),
-    },
+  /*
+   * La resolución y el cierre de su alerta, juntos. Si quedaran separados, una
+   * caída en el medio dejaría la diferencia resuelta y la alerta todavía
+   * pendiente en el tablero, pidiendo atención por algo que ya se decidió.
+   */
+  await prisma.$transaction(async (tx) => {
+    await tx.stockAuditResolution.create({
+      data: {
+        lineId: linea.id,
+        requestId: solicitudId,
+        classification: clasificada.clase,
+        appliedTolerance: clasificada.margen ? clasificada.margen.toString() : null,
+        toleranceSourceId: tol?.id ?? null,
+        toleranceSourceScope: tol?.alcance ?? null,
+        decision: input.decision,
+        cause: input.causa ?? null,
+        note: nota,
+        decidedById: user.id,
+        decidedAt: ahora(),
+      },
+    });
+    await cerrarAlertaDeLinea(tx, linea.id);
   });
 
   await recordAudit({

@@ -120,13 +120,34 @@ Lo que quedó construido, con 14 pruebas de dominio y 27 de integración:
 - Dos pantallas: `/stock-erp/tolerancias` y `/stock-erp/diferencias` (con su detalle por
   auditoría).
 
-### Entrega C — Alertas
+### Entrega C — Alertas — **HECHA**
 
-8. **Push a Gisela y Mathías** ante diferencia fuera de tolerancia, con sucursal, artículo y PLU,
-   colaborador, fecha y hora, existencia esperada y física, diferencia absoluta y porcentual,
-   tolerancia aplicable, faltante valorizado al costo y valor potencial de venta.
-9. **La alerta vive en el tablero** aunque el push no se haya podido entregar, y **no se duplica**
-   por el mismo recuento (clave de idempotencia por línea, como el ajuste).
+Lo que quedó construido, con 18 pruebas de integración:
+
+- `stock_audit_alert`, una por línea contada, escrita **en la misma transacción** que marca la
+  auditoría como enviada. No puede existir una auditoría enviada sin sus alertas: sería un
+  recuento que nadie va a mirar.
+- **La alerta no depende de la red.** Compras no tiene push propio: el push lo entrega Ventas y
+  Caja, y el aviso le llega por la bandeja de salida que ya usan los costos, con su clave estable
+  y sus reintentos. Esa salida puede estar apagada —hoy lo está—, caída o rechazando, y la alerta
+  está en el tablero igual. Cuando el aviso no sale, **el motivo queda escrito** en la solicitud,
+  para que «no me llegó nada» tenga respuesta y no una hipótesis.
+- **Un aviso por recuento, no uno por artículo.** El sobre lleva adentro todas las diferencias con
+  todo su detalle. Seis push seguidos por el mismo recuento es la forma más rápida de que dejen de
+  mirarlos, y lo que ocurrió es uno solo: alguien terminó de contar y hay diferencias.
+- **Una diferencia sin tolerancia definida también avisa**, marcada aparte. Si no avisara, no
+  configurar una tolerancia sería la forma de no recibir alertas nunca por ese artículo.
+- **Sin duplicados, y lo garantiza la base**: `lineId` es único, así que la misma línea no puede
+  alertar dos veces ni reenviando; y la bandeja rechaza la misma clave, así que el aviso tampoco.
+- Todos los campos que se pidieron, y **congelados**: sucursal, artículo y PLU, colaborador, fecha
+  y hora, existencia esperada y física, diferencia absoluta y porcentual, tolerancia aplicable,
+  faltante valorizado al costo y valor potencial de venta. Se copian en la alerta en vez de
+  recalcularse: un aviso es un mensaje emitido en un momento, y su contenido es lo que se dijo
+  entonces. Si el costo cambia la semana que viene, el tablero sigue mostrando lo que se avisó.
+- Resolver la diferencia cierra su alerta, que **no se borra**: queda con su contenido original.
+- Pantalla `/stock-erp/alertas` e indicador en el inicio de los propietarios, en rojo cuando hay
+  pendientes. Una alerta que exige acordarse de entrar a mirarla es lo mismo que no tener alerta.
+- Al colaborador no se le dice nada: lo que contesta el envío no nombra diferencias ni alertas.
 
 ### Entrega D — Auditorías programadas, aleatorias y por riesgo
 
