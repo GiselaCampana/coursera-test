@@ -811,7 +811,15 @@ describe('los artículos que se piden por unidad', () => {
 
     const r = await consultar();
     expect(r.cuerpo.items[0].unitPrice).toBe(2350.75);
-    const texto = JSON.stringify(r.cuerpo);
+    /*
+     * El instante de generación queda afuera de la búsqueda, y no por
+     * comodidad: lleva milisegundos, así que una vez cada tanto contiene
+     * cualquier secuencia de dígitos —`…T03:57:20.100Z` contiene «0.1»— y la
+     * prueba fallaba sola, un día cualquiera, sin que nadie hubiera tocado el
+     * código. Lo que se mide es que no se publique ningún número del costeo,
+     * y eso vive en `items`, no en el reloj.
+     */
+    const texto = JSON.stringify({ ...r.cuerpo, generatedAt: undefined });
     for (const prohibido of ['1620', '2349', '2115.68', '0.45', '0.1']) {
       expect(texto, `no puede aparecer ${prohibido}`).not.toContain(prohibido);
     }

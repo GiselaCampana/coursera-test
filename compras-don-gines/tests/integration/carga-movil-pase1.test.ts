@@ -601,52 +601,35 @@ describe('costo hacia Ventas', () => {
     expect(await prisma.integrationOutbox.count({ where: { destino: 'VENTAS' } })).toBe(0);
   });
 
-  it('encendido: un evento COSTO por factura, con el costo por kilo limpio', async () => {
+  /*
+   * 16/12/2026: el costo ya no sale por esta bandeja. Lo anota el envío de facturas completas
+   * (services/ventas/costos.ts) con el sobre de `compras.catalogo` v1 que valida Caja; el evento
+   * viejo —un COSTO con la lista de renglones— no lo admitía Caja, y los dos juntos habrían
+   * mandado el mismo costo dos veces. Con las variables puestas, esta salida no encola costos.
+   */
+  it('encendida la salida vieja, la factura se confirma y el costo no se encola por acá', async () => {
     ventasEncendida();
     const p = await articulo('9502');
     const r = await facturaMovil({
       branchId: escenario.sucursales.devoto,
-      renglones: [
-        {
-          productId: p.id,
-          cantidad: '10.000',
-          precio: '9200',
-          pesos: {
-            invoicedWeightBasis: 'BRUTO',
-            grossWeightKg: '10.000',
-            pieceCount: 2,
-            tarePerPackageKg: '0.150',
-          },
-        },
-      ],
+      renglones: [{ productId: p.id, cantidad: '10', precio: '9200' }],
     });
-
-    const filas = await prisma.integrationOutbox.findMany({ where: { destino: 'VENTAS' } });
-    expect(filas.length).toBe(1);
-    expect(filas[0]!.eventKey).toBe(`compras:costo:${r.documentId}:1`);
-    expect(filas[0]!.tipo).toBe('COSTO');
-    const contenido = (filas[0]!.sobre as Record<string, unknown>).contenido as Record<string, unknown>;
-    const renglones = contenido.renglones as Record<string, unknown>[];
-    expect(renglones.length).toBe(1);
-    expect(renglones[0]!.pesoNetoRecibidoKg).toBe('9.7');
-    expect(renglones[0]!.origenDelPeso).toBe('BRUTO_MENOS_TARA');
-    expect(renglones[0]!.precioNetoUnitario).toBe('9200');
-    expect(renglones[0]!.costoFisicoPendientePor).toBe(null);
-    expect(typeof renglones[0]!.costoPorKgLimpio).toBe('string');
+    expect(await prisma.document.count({ where: { id: r.documentId, status: 'VALIDADO' } })).toBe(1);
+    expect(
+      await prisma.integrationOutbox.count({ where: { destino: 'VENTAS', tipo: 'COSTO' } }),
+    ).toBe(0);
   });
 
-  it('sin medición, el costo físico viaja pendiente y no en cero', async () => {
+  it('con VENTAS_AMBIENTE=produccion la salida vieja queda apagada y no frena la confirmación', async () => {
     ventasEncendida();
+    vi.stubEnv('VENTAS_AMBIENTE', 'produccion');
     const p = await articulo('9503');
-    await facturaMovil({
+    const r = await facturaMovil({
       branchId: escenario.sucursales.devoto,
       renglones: [{ productId: p.id, cantidad: '10', precio: '9200' }],
     });
-    const fila = await prisma.integrationOutbox.findFirstOrThrow({ where: { destino: 'VENTAS' } });
-    const contenido = (fila.sobre as Record<string, unknown>).contenido as Record<string, unknown>;
-    const renglones = contenido.renglones as Record<string, unknown>[];
-    expect(renglones[0]!.costoPorKgLimpio).toBe(null);
-    expect(renglones[0]!.costoFisicoPendientePor).toBe('SIN_MEDICION');
+    expect(await prisma.document.count({ where: { id: r.documentId, status: 'VALIDADO' } })).toBe(1);
+    expect(await prisma.integrationOutbox.count({ where: { destino: 'VENTAS' } })).toBe(0);
   });
 
   it('el costo por kilo limpio no se calcula sin kilos recibidos', () => {

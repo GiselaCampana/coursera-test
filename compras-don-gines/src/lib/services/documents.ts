@@ -43,11 +43,10 @@ import {
   enviarPendientes,
 } from '@/lib/services/contabilidad';
 import { enviaAlConfirmar, sePublicaAContabilidad } from '@/lib/services/contabilidad/configuracion';
-import { sePublicaAVentas } from '@/lib/services/ventas/configuracion';
-import { encolarCostosParaVentas } from '@/lib/services/ventas/salida';
 import { detectarSubasDeCosto } from '@/lib/services/revisiones-de-precio';
 import { asegurarEspacio } from '@/lib/services/almacenamiento';
 import { anotarIngresos } from '@/lib/services/stock-ingreso';
+import { anotarCostosDeFactura } from '@/lib/services/ventas/costos';
 import { correccionesManuales } from '@/lib/domain/correcciones-manuales';
 import { resolverPeso } from '@/lib/domain/pesos';
 import { seAnotanIngresosEnLaBandeja } from '@/lib/services/integracion-de-escritura';
@@ -470,13 +469,13 @@ export interface ConfirmDocumentInput {
   documentId: string;
   supplierId: string;
   docType?: 'FACTURA' | 'REMITO';
-  letter?: string | null;
   /**
    * `GENERAL` para la compra de la empresa, que no pertenece a un local;
    * `ENTREGA_DIRECTA` —el valor por omisión— para el camión que descarga en la
    * sucursal. Una compra general se confirma sin asignarle un local arbitrario.
    */
   purchaseMode?: 'GENERAL' | 'ENTREGA_DIRECTA';
+  letter?: string | null;
   pointOfSale: string;
   number: string;
   issueDate: string;
@@ -1422,16 +1421,14 @@ export async function confirmDocument(
     await detectarSubasDeCosto(tx, document.id, user.id);
 
     /*
-     * Y el costo hacia Ventas, por la misma bandeja persistente.
-     *
-     * Apagado hasta que alguien verifique `compras.catalogo` v1 contra el
-     * receptor: la bandeja guarda el sobre firmado y no lo rearma al
-     * reintentar, así que encolar con la forma equivocada dejaría eventos
-     * rechazados para siempre con la clave tomada.
+     * Y el costo de cada artículo, anotado para Ventas y Caja (envío de facturas
+     * completas, services/ventas/costos.ts). Anotar no es enviar: deja la fila
+     * con el sobre exacto de `compras.catalogo` v1, y sale sólo con el pase
+     * configurado. Reemplaza a la salida anterior por la bandeja de
+     * Contabilidad, que no admitía producción: las dos juntas habrían mandado
+     * el mismo costo dos veces.
      */
-    if (sePublicaAVentas()) {
-      await encolarCostosParaVentas(tx, document.id);
-    }
+    await anotarCostosDeFactura(tx, document.id);
 
     return { scheduleId: schedule?.id ?? null, dueDate: schedule?.dueDate ?? null };
   });

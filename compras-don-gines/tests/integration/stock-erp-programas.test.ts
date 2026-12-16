@@ -110,7 +110,10 @@ beforeEach(async () => {
   });
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 /* ========================================================================== *
  * Escenario
@@ -356,6 +359,15 @@ describe('configurar un programa es de los propietarios', () => {
 
 describe('el reloj planifica y genera', () => {
   it('2a. planifica una ocurrencia por día y no la genera antes de hora', async () => {
+    /*
+     * El mediodía argentino de hoy, fijado: la franja de abajo (22:00 a medianoche) tiene que no
+     * haber llegado todavía. Con el reloj de verdad, la prueba fallaba sola cuando la suite corría
+     * entre las 22:00 y la medianoche de Buenos Aires.
+     */
+    const hoy = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Argentina/Buenos_Aires',
+    }).format(new Date());
+    vi.stubEnv('APP_FAKE_TODAY', hoy);
     await devotoConArticulos(5);
     await guardarPrograma(propietaria, {
       nombre: 'Control diario de Devoto',

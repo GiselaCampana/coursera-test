@@ -113,6 +113,40 @@ export function arToday(now: Date = ahora()): Date {
   return dateOnlyFromISO(arTodayISO(now));
 }
 
+/**
+ * El instante en que empezó, **en Buenos Aires**, el día de una fecha de
+ * calendario.
+ *
+ * Acá adentro una fecha de calendario es la medianoche UTC de su día, y eso
+ * alcanza mientras se lea y escriba en UTC. Pero mandada así a otro sistema que
+ * la muestra en hora argentina, se corre un día entero: la medianoche UTC del
+ * 12/12 son las 21:00 del 11/12 en Buenos Aires, y la ficha de propietarios
+ * mostraba «vigente desde 11/12» para una factura emitida el 12.
+ *
+ * Lo que viaja, entonces, es el instante en que ese día empezó donde ocurre el
+ * negocio. Y se comprueba en vez de confiar en las tres horas: el resultado
+ * tiene que caer dentro del día pedido y un milisegundo antes tiene que caer en
+ * el anterior. Si Argentina volviera a tener horario de verano, esto lo dice en
+ * vez de devolver un instante corrido.
+ */
+export function medianocheArgentina(fecha: Date): Date {
+  const dia = toISODate(toDateOnly(fecha));
+  const instante = new Date(dateOnlyFromISO(dia).getTime() + 3 * 60 * 60 * 1000);
+  if (arDateParts.format(instante) !== dia) {
+    throw new Error(
+      `La medianoche argentina del ${dia} cae en ${arDateParts.format(instante)}. ` +
+        'Cambió el desfase del huso.',
+    );
+  }
+  if (arDateParts.format(new Date(instante.getTime() - 1)) === dia) {
+    throw new Error(
+      `El instante calculado para el ${dia} no es el comienzo de ese día argentino. ` +
+        'Cambió el desfase del huso.',
+    );
+  }
+  return instante;
+}
+
 /** "2026-08-14" => Date en medianoche UTC del 14/08/2026. */
 export function dateOnlyFromISO(iso: string): Date {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());

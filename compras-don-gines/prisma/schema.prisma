@@ -70,6 +70,7 @@ model User {
   paymentEvents      PaymentEvent[]
   auditLogs          AuditLog[]
   salePricesApproved SalePriceHistory[]
+  articulosVinculados Product[]            @relation("ArticuloVinculadoPor")
   archivosArchivados DocumentFile[]        @relation("ArchivosArchivados")
 
   // --- Stock ERP (fase 1) -------------------------------------------------
@@ -323,6 +324,38 @@ enum PriceReviewDecision {
   MANTENER_PRECIO
 }
 
+/// En qué estado está el vínculo de un artículo de Compras con el maestro de Ventas.
+enum VentasLinkState {
+  /// Todavía sin vincular. No se le puede publicar un costo.
+  PENDIENTE
+  /// Vinculado y confirmado por una persona.
+  VINCULADO
+  /// Hay un conflicto —de identidad o de unidad— y lo mira una persona.
+  EN_REVISION
+  /// No corresponde a ningún artículo de Ventas y no se publica.
+  SIN_CORRESPONDENCIA
+}
+
+/// En qué estado está un costo publicado hacia Ventas y Caja.
+enum VentasPublicationStatus {
+  /// Anotado, todavía no salió. Es el estado de todo mientras el envío real
+  /// está apagado.
+  PENDIENTE
+  /// Ventas lo aplicó, o contestó que ya lo tenía.
+  ENVIADO
+  /// Llegó y alguien tiene que mirarlo, o fue rechazado por algo nuestro.
+  /// Reintentarlo no cambiaría nada.
+  REVISION
+}
+
+/// De dónde salió un costo publicado.
+enum VentasCostOrigin {
+  /// De una factura confirmada.
+  COMPRA
+  /// De la carga inicial del último costo vigente por artículo.
+  CARGA_INICIAL
+}
+
 /// FETEABLE: se vende feteado (precio por 100 g, 1/4 kg y por pieza).
 /// AL_CORTE: se vende al corte (precio por kilo y por horma).
 enum SaleMode {
@@ -387,6 +420,37 @@ model Product {
   id                           String         @id @default(cuid())
   /// Código interno o PLU
   internalCode                 String         @unique
+
+  // --- El vínculo con el maestro de artículos de Ventas y Caja -------------
+  //
+  // Ventas define el artículo: identificador estable, descripción, rubro, PLU,
+  // códigos comerciales, unidad base y estado. Compras conserva su ficha para
+  // operar —códigos por proveedor, presentaciones, tara, costos e historial— y
+  // la **ata** a ese identificador. El id local no cambia nunca: vincular
+  // agrega una referencia, no reemplaza la identidad.
+
+  /// El identificador estable del artículo en Ventas. Nulo: sin vincular.
+  ///
+  /// Es lo que se usa como referencia una vez confirmado el vínculo. El PLU
+  /// sirve para *encontrar* al candidato; para *referirse* al artículo manda
+  /// este identificador, que no cambia aunque cambie el número.
+  ventasArticuloId   String?         @unique
+  /// El PLU del artículo de Ventas al momento de vincular.
+  ///
+  /// Copiado a propósito: el contrato de costos publica por PLU, así que hace
+  /// falta resolverlo desde el artículo vinculado y no desde el código interno
+  /// de Compras, que puede no ser el mismo número.
+  ventasPlu          Int?
+  /// En qué estado está ese vínculo.
+  ventasVinculo      VentasLinkState @default(PENDIENTE)
+  /// Con qué criterio se encontró el candidato: PLU, código comercial, manual.
+  ventasVinculoPor   String?
+  /// Cuándo se confirmó, y quién.
+  ventasVinculoEn    DateTime?
+  ventasVinculoPorId String?
+  ventasVinculoUsuario User?        @relation("ArticuloVinculadoPor", fields: [ventasVinculoPorId], references: [id], onDelete: SetNull)
+  /// Por qué quedó en revisión, cuando quedó.
+  ventasVinculoNota  String?
   normalizedName               String
   category                     String?
   /// Subtipo del catálogo de origen, cuando lo trae. Es informativo.
@@ -463,6 +527,7 @@ model Product {
   stockOutbox       StockOutbox[]
   costHistory       CostHistory[]
   priceReviews      PriceReview[]
+  ventasCosts       VentasCostPublication[]
   pricingRules      PricingRule[]
   salePrices        SalePriceHistory[]
   salesMovements    SalesMovement[]
@@ -485,6 +550,7 @@ model Product {
 
   @@index([normalizedName])
   @@index([familyId])
+  @@index([ventasVinculo], map: "products_ventasVinculo_idx")
   @@map("products")
 }
 
@@ -591,6 +657,9 @@ enum CheckState {
 }
 
 model Document {
+  /// Los comprobantes previos al pase se conservan, excluidos del envío de costos.
+  ventasCostosExcluidos Boolean @default(false)
+
   id         String    @id @default(cuid())
   branchId   String
   branch     Branch    @relation(fields: [branchId], references: [id])
@@ -709,6 +778,7 @@ model Document {
   priceReviews      PriceReview[]
   stockLedger       StockLedger[]
   stockOperations   StockOperation[]
+  ventasCosts       VentasCostPublication[]
 
   @@unique([supplierId, docType, pointOfSale, number, dedupeKey], name: "uniq_document_number")
   @@index([branchId, issueDate])
@@ -1105,6 +1175,96 @@ model CostHistory {
   @@index([productId, date])
   @@map("cost_history")
 }
+/// **Un costo publicado hacia Ventas y Caja, con su versión.**
+///
+/// Es las dos cosas a la vez, a propósito: el registro de qué costo se le
+/// informó a Ventas para cada artículo, y la bandeja de salida de ese envío.
+/// Separarlas daría dos tablas que hay que mantener de acuerdo, y la pregunta
+/// que importa —«¿qué versión del costo de este PLU mandamos, y entró?»— se
+/// contesta mirando una sola fila.
+///
+/// La versión es **por artículo** y la asigna esta aplicación: Ventas la usa
+/// como clave junto al producto, ignora la repetida y guarda la que llega
+/// fuera de orden para que rija por su vigencia.
+model VentasCostPublication {
+  id String @id @default(cuid())
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  /// El PLU **tal como se publicó**, numérico, como lo exige el contrato.
+  ///
+  /// Copiado y no leído del artículo cada vez: si mañana alguien corrige el
+  /// código interno, esta publicación ya salió con el anterior y el registro
+  /// tiene que decir cuál se mandó.
+  plu Int
+
+  version Int
+
+  /// El costo **comercial**: neto con bonificaciones, IVA y percepciones
+  /// atribuibles. Es el que viaja en el contrato y el que mira un propietario
+  /// para poner un precio.
+  costo           Decimal  @db.Decimal(18, 4)
+  /// El mismo costo **sin IVA ni percepciones**.
+  ///
+  /// No viaja: el contrato de Ventas tiene un solo campo de costo y es
+  /// `.strict()`. Se guarda porque ese campo único tiene dos usos que piden
+  /// números distintos —la ficha del propietario quiere el comercial, el margen
+  /// sobre venta neta quiere el neto— y el día que Ventas pueda recibir los dos
+  /// este dato ya está calculado. Nulo cuando no se puede establecer.
+  costoNeto       Decimal? @db.Decimal(18, 4)
+  /// Nulo mientras no esté acordado con Ventas si es factor o porcentaje. El
+  /// contrato admite el nulo; inventarlo sería publicar un margen que nadie
+  /// eligió.
+  marcajePrevisto Decimal? @db.Decimal(9, 4)
+  vigenteDesde    DateTime
+
+  /// El artículo de Ventas al que se le publicó, por trazabilidad.
+  ///
+  /// Copiado al publicar: si mañana se corrige el vínculo, este costo ya salió
+  /// hacia ese artículo y el registro tiene que decir hacia cuál.
+  ventasArticuloId String?
+
+  /// La clave del sobre: un UUID determinista de (artículo, versión). Es lo
+  /// que hace que un reintento sea el mismo evento para Ventas.
+  publicacionId String @unique
+
+  origen VentasCostOrigin
+
+  /// La factura que originó el costo. Nula en la carga inicial.
+  documentId String?
+  document   Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  /// El sobre entero, armado y firmado al encolar.
+  ///
+  /// No se reconstruye al reenviar: si se reconstruyera, un reintento de la
+  /// semana que viene lo armaría con otro `emitidoEn`, la firma cambiaría y el
+  /// receptor vería un contenido distinto con la misma clave.
+  sobre     Json
+  sobreHash String
+
+  estado   VentasPublicationStatus @default(PENDIENTE)
+  intentos Int                     @default(0)
+
+  proximoIntentoEn DateTime?
+  /// El motivo del último fallo. Nunca el pedido: no lleva secretos ni firmas.
+  ultimoError      String?
+  /// Qué contestó Ventas: APLICADA, YA_RECIBIDA, EN_REVISION,
+  /// IGNORADA_VERSION_ANTERIOR o RECHAZADA con su código.
+  respuesta        String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  lastTriedAt DateTime?
+  enviadoEn   DateTime?
+
+  /// Una sola publicación por artículo y versión, impuesta por la base.
+  @@unique([productId, version])
+  @@index([estado, createdAt])
+  @@index([plu])
+  @@map("ventas_cost_publications")
+}
+
 
 /// **Una suba de costo esperando que un propietario decida qué hacer.**
 ///

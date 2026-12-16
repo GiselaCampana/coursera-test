@@ -70,10 +70,21 @@ export function destinoDeVentas(): DestinoVentas | null {
   return { url, secreto, ambiente, sintetico: true };
 }
 
-/** ¿Hay que encolar hacia Ventas? Se consulta dentro de la transacción del hecho. */
+/**
+ * ¿Hay que encolar hacia Ventas por esta salida (revisiones de precio y alertas de auditoría)?
+ * Se consulta dentro de la transacción del hecho.
+ *
+ * 16/12/2026: los costos ya no salen por acá sino por el envío de facturas completas
+ * (services/ventas/costos.ts), que sí admite producción y usa las mismas variables. Esta salida
+ * no está acordada para producción: con `VENTAS_AMBIENTE=produccion` contesta que está apagada,
+ * en vez de que `destinoDeVentas()` tire dentro de la transacción y frene la decisión de un
+ * propietario.
+ */
 export function sePublicaAVentas(): boolean {
+  const ambiente = (process.env.VENTAS_AMBIENTE ?? '').trim().toLowerCase();
   return (
     Boolean(process.env.VENTAS_EVENTOS_URL?.trim()) &&
-    (process.env.VENTAS_CONTRATO_VERIFICADO ?? '').trim() === '1'
+    (process.env.VENTAS_CONTRATO_VERIFICADO ?? '').trim() === '1' &&
+    ambiente !== 'produccion'
   );
 }
