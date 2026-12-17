@@ -66,6 +66,19 @@ export interface AsientoDelLibro {
   type: string;
   direction: 'IN' | 'OUT';
   documentItemId: string | null;
+  /**
+   * La sucursal de ESTE asiento, cuando no es la del comprobante.
+   *
+   * Aparece sólo en una compra general repartida: una misma factura deja
+   * entradas en varios locales, y el sobre llevaba una sola sucursal —la del
+   * comprobante— para todos. Decirlo así haría que Contabilidad sumara en
+   * Devoto los kilos que entraron en Pueyrredón.
+   *
+   * Es opcional a propósito. Una recepción sin reparto arma exactamente el
+   * mismo sobre que antes, byte por byte, así que los vectores firmados del
+   * contrato siguen valiendo y no hizo falta cambiar su versión.
+   */
+  branchStockKey?: string | null;
 }
 
 /** Un vínculo remito-factura, ya consultado. */
@@ -166,6 +179,8 @@ export function sobreDeRecepcion(
         type: a.type,
         direction: a.direction,
         documentItemId: a.documentItemId,
+        /* Sólo cuando el asiento entró en otra sucursal: ver `AsientoDelLibro`. */
+        ...(a.branchStockKey ? { branchStockKey: a.branchStockKey } : {}),
       })),
       ...(r.vinculos.length > 0
         ? {

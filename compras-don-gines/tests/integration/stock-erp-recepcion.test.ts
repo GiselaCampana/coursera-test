@@ -10,6 +10,7 @@ import {
   cambiarInterruptorDeRecepciones,
   claveDeRecepcion,
   huellaDeRecepcion,
+  guardarRepartoDeRecepcion,
   VERSION_DE_LA_HUELLA_DE_RECEPCION,
 } from '@/lib/services/stock-erp-recepcion';
 import {
@@ -2143,5 +2144,379 @@ describe('recibir mercadería no le muestra ninguna existencia', () => {
     expect(r.resolucion).toBe('APLICADA');
     const texto = JSON.stringify(r);
     expect(texto).not.toMatch(/saldo/i);
+  });
+});
+
+/* ========================================================================== *
+ * 34. La compra general repartida entre sucursales
+ * ========================================================================== */
+
+/**
+ * **Compro general y reparto por peso entre los locales.**
+ *
+ * Es la forma en que se compra la mayoría de las veces, y hasta acá el sistema
+ * no la sabía hacer: el comprobante se podía marcar «compra general de la
+ * empresa» —la pantalla hasta prometía que «la mercadería se reparte cuando se
+ * declara dónde entró»— y la recepción metía todo en la sucursal donde se había
+ * cargado el papel. El reparto no existía en ningún lado.
+ *
+ * Lo que estas pruebas sostienen:
+ *
+ *  1. **La suma cierra o no se recibe.** Sin tolerancia: un reparto que suma de
+ *     menos deja kilos comprados y pagados sin sucursal.
+ *  2. **Cada sucursal tiene su movimiento y su saldo.** Un solo movimiento «de
+ *     la empresa» sería una sucursal que no existe.
+ *  3. **Lo que acompaña al kilo se reparte con él**: lo facturado, el peso y las
+ *     piezas. Copiarlos enteros diría que entraron 40 kg en cada local.
+ *  4. **Repartir es decidir quién se queda con qué**, así que lo hace quien ve
+ *     las tres sucursales, y queda auditado.
+ */
+describe('la compra general se reparte entre sucursales', () => {
+  /** Un artículo, aperturas en las tres sucursales y una factura general de 40 kg. */
+  async function escenarioGeneral(cantidad = '40') {
+    const p = await articulo('9100');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '10' }]);
+    await aperturaDe(escenario.sucursales.pueyrredon, CORTE, [{ productId: p.id, cantidad: '4' }]);
+    await aperturaDe(escenario.sucursales.sanMartin, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad }],
+    });
+    await prisma.document.update({
+      where: { id: doc.id },
+      data: { purchaseMode: 'GENERAL' },
+    });
+    return { producto: p, doc, item: doc.items[0] };
+  }
+
+  function partes(reparto: [string, string][]) {
+    return reparto.map(([branchId, cantidad]) => ({ branchId, cantidad }));
+  }
+
+  async function saldoDe(productId: string, branchId: string) {
+    const s = await prisma.stockBalance.findUnique({
+      where: { productId_branchId: { productId, branchId } },
+    });
+    return s?.quantity.toString() ?? null;
+  }
+
+  it('34a. sin reparto, la mercadería entra entera donde se cargó el papel', async () => {
+    /* La regresión que importa: el camino viejo no cambió. */
+    const { producto, doc } = await escenarioGeneral();
+    const r = await recibir(doc.id);
+
+    expect(r.movimientos).toBe(1);
+    expect(await saldoDe(producto.id, escenario.sucursales.devoto)).toBe('50');
+    expect(await saldoDe(producto.id, escenario.sucursales.pueyrredon)).toBe('4');
+  });
+
+  it('34b. repartidos 18, 12 y 10, cada sucursal recibe lo suyo', async () => {
+    const { producto, doc, item } = await escenarioGeneral();
+
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: item.id,
+          partes: partes([
+            [escenario.sucursales.devoto, '18'],
+            [escenario.sucursales.pueyrredon, '12'],
+            [escenario.sucursales.sanMartin, '10'],
+          ]),
+        },
+      ],
+    });
+
+    const r = await recibir(doc.id);
+    expect(r.resolucion).toBe('APLICADA');
+    expect(r.movimientos).toBe(3);
+
+    /* Los saldos: lo que había en la apertura más lo que le tocó a cada una. */
+    expect(await saldoDe(producto.id, escenario.sucursales.devoto)).toBe('28');
+    expect(await saldoDe(producto.id, escenario.sucursales.pueyrredon)).toBe('16');
+    expect(await saldoDe(producto.id, escenario.sucursales.sanMartin)).toBe('10');
+
+    /* Y la suma de lo que entró es exactamente lo que se compró. */
+    const movimientos = await prisma.stockLedger.findMany({
+      where: { documentId: doc.id },
+      select: { branchId: true, quantity: true, idempotencyKey: true },
+    });
+    const total = movimientos.reduce((a, m) => a.plus(new Decimal(m.quantity.toString())), new Decimal(0));
+    expect(total.toString()).toBe('40');
+    /* Tres claves de idempotencia distintas: si no, la base rechazaría la segunda. */
+    expect(new Set(movimientos.map((m) => m.idempotencyKey)).size).toBe(3);
+  });
+
+  it('34c. un reparto que no suma no se guarda, y dice cuánto falta', async () => {
+    const { doc, item } = await escenarioGeneral();
+
+    await expect(
+      guardarRepartoDeRecepcion(receptor, {
+        documentId: doc.id,
+        renglones: [
+          {
+            documentItemId: item.id,
+            partes: partes([
+              [escenario.sucursales.devoto, '18'],
+              [escenario.sucursales.pueyrredon, '12'],
+            ]),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/Faltan 10/);
+
+    /* Y no quedó nada escrito a medias. */
+    expect(await prisma.stockReceiptSplit.count({ where: { documentId: doc.id } })).toBe(0);
+  });
+
+  it('34d. un gramo de diferencia es una diferencia: acá no hay tolerancia', async () => {
+    const { doc, item } = await escenarioGeneral();
+
+    await expect(
+      guardarRepartoDeRecepcion(receptor, {
+        documentId: doc.id,
+        renglones: [
+          {
+            documentItemId: item.id,
+            partes: partes([
+              [escenario.sucursales.devoto, '18'],
+              [escenario.sucursales.pueyrredon, '12'],
+              [escenario.sucursales.sanMartin, '9,999'],
+            ]),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/Faltan 0.001/);
+  });
+
+  it('34e. lo facturado, el peso y las piezas se reparten con los kilos', async () => {
+    const p = await articulo('9101');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    await aperturaDe(escenario.sucursales.pueyrredon, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad: '10', piezas: 5, pesoKg: '10' }],
+    });
+
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: doc.items[0].id,
+          partes: partes([
+            [escenario.sucursales.devoto, '6'],
+            [escenario.sucursales.pueyrredon, '4'],
+          ]),
+        },
+      ],
+    });
+    await recibir(doc.id);
+
+    const movimientos = await prisma.stockLedger.findMany({
+      where: { documentId: doc.id },
+      orderBy: { seq: 'asc' },
+      select: { branchId: true, quantity: true, invoicedQuantity: true, pieceCount: true, realWeightKg: true },
+    });
+    expect(movimientos).toHaveLength(2);
+
+    /* Nada se duplica: cada total es el del renglón, repartido. */
+    const suma = (f: (m: (typeof movimientos)[number]) => string | null) =>
+      movimientos
+        .reduce((a, m) => a.plus(new Decimal(f(m) ?? '0')), new Decimal(0))
+        .toString();
+    expect(suma((m) => m.invoicedQuantity?.toString() ?? null)).toBe('10');
+    expect(suma((m) => m.realWeightKg?.toString() ?? null)).toBe('10');
+    expect(movimientos.reduce((a, m) => a + (m.pieceCount ?? 0), 0)).toBe(5);
+
+    /* Y en proporción, no en partes iguales: 6 y 4 de diez kilos. */
+    const devoto = movimientos.find((m) => m.branchId === escenario.sucursales.devoto)!;
+    expect(devoto.quantity.toString()).toBe('6');
+    expect(devoto.pieceCount).toBe(3);
+  });
+
+  it('34f. recibir dos veces no duplica nada', async () => {
+    const { producto, doc, item } = await escenarioGeneral();
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: item.id,
+          partes: partes([
+            [escenario.sucursales.devoto, '25'],
+            [escenario.sucursales.pueyrredon, '15'],
+          ]),
+        },
+      ],
+    });
+
+    const primera = await recibir(doc.id);
+    const segunda = await recibir(doc.id);
+
+    expect(primera.yaEstabaAplicada).toBe(false);
+    expect(segunda.yaEstabaAplicada).toBe(true);
+    expect(segunda.operationId).toBe(primera.operationId);
+    expect(await prisma.stockLedger.count({ where: { documentId: doc.id } })).toBe(2);
+    expect(await saldoDe(producto.id, escenario.sucursales.devoto)).toBe('35');
+    expect(await saldoDe(producto.id, escenario.sucursales.pueyrredon)).toBe('19');
+  });
+
+  it('34g. una sucursal sin apertura frena la recepción y se la nombra', async () => {
+    const p = await articulo('9102');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    /* Pueyrredón queda sin apertura a propósito. */
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad: '10' }],
+    });
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: doc.items[0].id,
+          partes: partes([
+            [escenario.sucursales.devoto, '6'],
+            [escenario.sucursales.pueyrredon, '4'],
+          ]),
+        },
+      ],
+    });
+
+    const previa = await vistaPreviaDeRecepcion(receptor, { documentId: doc.id });
+    expect(previa.impedimentos.join(' ')).toMatch(/Pueyrredón.*apertura/i);
+    await expect(recibir(doc.id)).rejects.toThrow(/apertura/i);
+    expect(await prisma.stockLedger.count({ where: { documentId: doc.id } })).toBe(0);
+  });
+
+  it('34h. si el renglón cambia y el reparto deja de cerrar, no se recibe', async () => {
+    const { doc, item } = await escenarioGeneral();
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: item.id,
+          partes: partes([
+            [escenario.sucursales.devoto, '25'],
+            [escenario.sucursales.pueyrredon, '15'],
+          ]),
+        },
+      ],
+    });
+
+    /* Se pesó en balanza y eran 38, no 40. El reparto de ayer ya no cierra. */
+    await prisma.documentItem.update({
+      where: { id: item.id },
+      data: { receivedWeightKg: '38' },
+    });
+
+    const previa = await vistaPreviaDeRecepcion(receptor, { documentId: doc.id });
+    expect(previa.impedimentos.join(' ')).toMatch(/de más|Faltan/);
+    await expect(recibir(doc.id)).rejects.toThrow(/No se puede recibir/);
+  });
+
+  it('34i. repartir es de quien ve las tres sucursales', async () => {
+    const { doc, item } = await escenarioGeneral();
+
+    await expect(
+      guardarRepartoDeRecepcion(escenario.operadorDevoto, {
+        documentId: doc.id,
+        renglones: [
+          {
+            documentItemId: item.id,
+            partes: partes([
+              [escenario.sucursales.devoto, '20'],
+              [escenario.sucursales.pueyrredon, '20'],
+            ]),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/alcance sobre todas|permiso/i);
+
+    expect(await prisma.stockReceiptSplit.count({ where: { documentId: doc.id } })).toBe(0);
+  });
+
+  it('34j. aplicada la recepción, el reparto ya no se toca', async () => {
+    const { doc, item } = await escenarioGeneral();
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: item.id,
+          partes: partes([
+            [escenario.sucursales.devoto, '20'],
+            [escenario.sucursales.pueyrredon, '20'],
+          ]),
+        },
+      ],
+    });
+    await recibir(doc.id);
+
+    await expect(
+      guardarRepartoDeRecepcion(receptor, {
+        documentId: doc.id,
+        renglones: [
+          {
+            documentItemId: item.id,
+            partes: partes([
+              [escenario.sucursales.devoto, '40'],
+            ]),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/ya se decidió/i);
+  });
+
+  it('34k. el reparto queda auditado, con el antes y el después', async () => {
+    const { doc, item } = await escenarioGeneral();
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        { documentItemId: item.id, partes: partes([[escenario.sucursales.devoto, '40']]) },
+      ],
+    });
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: item.id,
+          partes: partes([
+            [escenario.sucursales.devoto, '30'],
+            [escenario.sucursales.pueyrredon, '10'],
+          ]),
+        },
+      ],
+    });
+
+    const registros = await prisma.auditLog.findMany({
+      where: { action: AUDIT_ACTIONS.STOCKERP_RECEPCION_REPARTIDA, entityId: doc.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(registros).toHaveLength(2);
+    /* La corrección dice de qué se corrigió: el primer reparto está en el «antes». */
+    expect(JSON.stringify(registros[1].before)).toMatch(/Devoto=40/);
+    expect(JSON.stringify(registros[1].after)).toMatch(/Pueyrredón=10/);
+  });
+
+  it('34l. el reparto se borra y la mercadería vuelve a entrar entera', async () => {
+    const { producto, doc, item } = await escenarioGeneral();
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: item.id,
+          partes: partes([
+            [escenario.sucursales.devoto, '20'],
+            [escenario.sucursales.pueyrredon, '20'],
+          ]),
+        },
+      ],
+    });
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [{ documentItemId: item.id, partes: [] }],
+    });
+
+    const r = await recibir(doc.id);
+    expect(r.movimientos).toBe(1);
+    expect(await saldoDe(producto.id, escenario.sucursales.devoto)).toBe('50');
   });
 });

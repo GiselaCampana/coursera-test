@@ -116,6 +116,15 @@ export const AUDIT_ACTIONS = {
   STOCKERP_RECEPCION_SIMULTANEA: 'stockerp.recepcion_simultanea',
   /** El interruptor de recepciones reales se encendió o apagó. */
   STOCKERP_RECEPCIONES_INTERRUPTOR: 'stockerp.recepciones_interruptor_cambiado',
+  /**
+   * Alguien declaró a qué sucursales se reparte la mercadería de una compra.
+   *
+   * Se audita aunque todavía no mueva nada: el reparto es la decisión de quién
+   * se queda con qué, y cuando la recepción se aplique los movimientos van a
+   * decir sólo el resultado. Quién lo decidió, cuándo y qué repartió antes
+   * —porque un reparto se corrige— no está en ningún otro lado.
+   */
+  STOCKERP_RECEPCION_REPARTIDA: 'stockerp.recepcion_repartida',
 
   /* --- Fase 6: traslados entre sucursales ------------------------------- */
 

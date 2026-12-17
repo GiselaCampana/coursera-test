@@ -17,6 +17,13 @@ import {
 import { esUnaBaseDePruebas } from '@/lib/base-de-pruebas';
 import { convertirAUnidadDeExistencia } from '@/lib/services/stock-erp-unidades';
 import {
+  canonico,
+  repartirPiezas,
+  repartirProporcional,
+  validarReparto,
+  type ParteDelReparto,
+} from '@/lib/domain/reparto-de-recepcion';
+import {
   encolarRecepcionDesdeStock,
   sePublicaStockAContabilidad,
 } from '@/lib/services/contabilidad/stock';
@@ -219,6 +226,80 @@ export interface RenglonDeRecepcion {
   cantidadCubierta: string;
   /** Qué papeles lo cubren, para mostrarlo. */
   cubiertoPor: string | null;
+  /**
+   * A qué sucursales se reparte este renglón, si alguien lo declaró.
+   *
+   * **Vacío significa «entero en la sucursal del comprobante»**, que es como
+   * funcionó siempre y sigue siendo lo normal en la entrega directa. Un reparto
+   * declarado reemplaza ese destino único: la suma de sus partes es exactamente
+   * `cantidadDeExistencia`, y eso lo comprueba el servicio antes de escribir.
+   */
+  reparto: ParteDelReparto[];
+}
+
+/** Una sucursal a la que se le puede mandar mercadería de esta recepción. */
+export interface SucursalParaRepartir {
+  id: string;
+  nombre: string;
+  /** Sin apertura confirmada no puede recibir: no tiene saldo sobre el cual sumar. */
+  conApertura: boolean;
+  aperturaFicticia: boolean | null;
+  cutoffAt: Date | null;
+}
+
+/**
+ * Lo que realmente se va a escribir por un renglón: una entrada por sucursal.
+ *
+ * Es la única forma en que el resto del servicio mira el destino. Sin reparto
+ * devuelve **una** entrada con la sucursal del comprobante y la cantidad
+ * entera, que es exactamente lo que hacía antes: así el camino viejo y el nuevo
+ * son el mismo código y no pueden divergir.
+ *
+ * Lo que acompaña a la cantidad —lo facturado, el peso, las piezas— se reparte
+ * en proporción y sin perder nada (`repartirProporcional`). Son datos del
+ * movimiento: si se copiaran enteros en cada sucursal, el libro diría que
+ * entraron 40 kg facturados en cada una de las tres.
+ */
+export interface DestinoDeRenglon {
+  branchId: string;
+  cantidad: string;
+  cantidadFacturada: string;
+  piezas: number | null;
+  pesoKg: string | null;
+}
+
+export function destinosDeRenglon(
+  renglon: RenglonDeRecepcion,
+  branchIdDelComprobante: string,
+): DestinoDeRenglon[] {
+  if (renglon.cantidadDeExistencia === null) return [];
+  if (renglon.reparto.length === 0) {
+    return [
+      {
+        branchId: branchIdDelComprobante,
+        cantidad: renglon.cantidadDeExistencia,
+        cantidadFacturada: renglon.cantidadFacturada,
+        piezas: renglon.piezas,
+        pesoKg: pesoQueEntraAlLibro(renglon),
+      },
+    ];
+  }
+
+  /* Orden por sucursal: dos corridas tienen que escribir lo mismo. */
+  const partes = [...renglon.reparto].sort((a, b) => a.branchId.localeCompare(b.branchId));
+  const pesos = partes.map((p) => new Decimal(p.cantidad));
+  const facturadas = repartirProporcional(new Decimal(renglon.cantidadFacturada), pesos, 4);
+  const peso = pesoQueEntraAlLibro(renglon);
+  const pesosKg = peso === null ? null : repartirProporcional(new Decimal(peso), pesos, 3);
+  const piezas = renglon.piezas === null ? null : repartirPiezas(renglon.piezas, pesos);
+
+  return partes.map((p, i) => ({
+    branchId: p.branchId,
+    cantidad: new Decimal(p.cantidad).toString(),
+    cantidadFacturada: facturadas[i].toString(),
+    piezas: piezas === null ? null : piezas[i],
+    pesoKg: pesosKg === null ? null : pesosKg[i].toString(),
+  }));
 }
 
 /**
@@ -254,6 +335,17 @@ export interface VistaPreviaDeRecepcion {
   corteLocal: string | null;
   sucursalConApertura: boolean;
   aperturaFicticia: boolean | null;
+  /** `GENERAL` cuando la compra es de la empresa y no de un local puntual. */
+  esCompraGeneral: boolean;
+  /**
+   * Si esta persona puede declarar el reparto, y a qué sucursales.
+   *
+   * Vacío no quiere decir que no haya sucursales: quiere decir que para esta
+   * persona la mercadería entra donde se cargó el papel. Repartir es decidir
+   * qué local se queda con qué, y esa decisión es de quien ve las tres.
+   */
+  puedeRepartir: boolean;
+  sucursalesParaRepartir: SucursalParaRepartir[];
   renglones: RenglonDeRecepcion[];
   /** Lo que impide aplicar. Vacío = se puede. */
   impedimentos: string[];
@@ -343,6 +435,61 @@ export async function vistaPreviaDeRecepcion(
     );
   }
 
+  /*
+   * El reparto declarado, si lo hay, y las sucursales a las que se puede
+   * mandar mercadería.
+   *
+   * Las dos consultas se hacen siempre y no sólo en la compra general: un
+   * reparto declarado tiene que verse aunque después alguien cambie la
+   * modalidad del comprobante, porque si no quedaría escrito en la base y
+   * mudo en la pantalla.
+   */
+  const repartoGuardado = await prisma.stockReceiptSplit.findMany({
+    where: { documentId: doc.id },
+    orderBy: [{ documentItemId: 'asc' }, { branchId: 'asc' }],
+    select: { documentItemId: true, branchId: true, quantity: true },
+  });
+  const repartoPorRenglon = new Map<string, ParteDelReparto[]>();
+  for (const fila of repartoGuardado) {
+    const partes = repartoPorRenglon.get(fila.documentItemId) ?? [];
+    partes.push({ branchId: fila.branchId, cantidad: fila.quantity.toString() });
+    repartoPorRenglon.set(fila.documentItemId, partes);
+  }
+
+  /*
+   * Quién puede repartir: quien ve las tres sucursales.
+   *
+   * No es una comodidad de la pantalla. El reparto decide qué local se queda
+   * con qué, y quien tiene alcance sobre una sola sucursal podría mandarle
+   * kilos a otra —kilos que después le van a faltar a ESA otra en su recuento,
+   * no a él—. Mientras eso sea una decisión de los propietarios, el servidor lo
+   * exige acá y no lo esconde en la pantalla.
+   */
+  const puedeRepartir =
+    user.scopeAllBranches && hasPermission(user, PERMISSIONS.STOCKERP_RECEPCION_PREPARAR);
+  const sucursalesParaRepartir: SucursalParaRepartir[] = [];
+  if (puedeRepartir) {
+    const todas = await prisma.branch.findMany({
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    });
+    const aperturas = await prisma.stockCountSession.findMany({
+      where: { status: 'CONFIRMADA', branchId: { in: todas.map((b) => b.id) } },
+      select: { branchId: true, cutoffAt: true, ficticia: true },
+    });
+    const porSucursal = new Map(aperturas.map((a) => [a.branchId, a]));
+    for (const b of todas) {
+      const ap = porSucursal.get(b.id);
+      sucursalesParaRepartir.push({
+        id: b.id,
+        nombre: b.name,
+        conApertura: !!ap,
+        aperturaFicticia: ap?.ficticia ?? null,
+        cutoffAt: ap?.cutoffAt ?? null,
+      });
+    }
+  }
+
   const renglones: RenglonDeRecepcion[] = [];
   const cobertura = await coberturaDeVinculos(prisma, doc.items.map((i) => i.id), doc.docType);
   /* El saldo previsto se acumula por producto: dos renglones del mismo
@@ -368,6 +515,7 @@ export async function vistaPreviaDeRecepcion(
       saldoPrevisto: null as string | null,
       cantidadCubierta: '0',
       cubiertoPor: null as string | null,
+      reparto: repartoPorRenglon.get(it.id) ?? [],
     };
 
     /* Los gastos salen primero y sin condiciones: no son mercadería. */
@@ -472,6 +620,17 @@ export async function vistaPreviaDeRecepcion(
     const previsto = anterior.plus(cantidad);
     saldoAcumulado.set(it.productId, previsto);
 
+    /*
+     * Con reparto, el saldo del comprobante no significa nada.
+     *
+     * `anterior` y `previsto` se calculan contra la sucursal donde se cargó el
+     * papel, y un renglón repartido no entra entero ahí: mostrarlos diría que
+     * en esa sucursal van a quedar cuarenta kilos cuando le tocan dieciocho.
+     * Se dejan en nulo y la pantalla muestra lo que de verdad entra en cada
+     * una, que es el número con el que alguien va a controlar la descarga.
+     */
+    const repartido = base.reparto.length > 0;
+
     renglones.push({
       ...base,
       clase: 'MERCADERIA',
@@ -479,8 +638,8 @@ export async function vistaPreviaDeRecepcion(
       cantidadDeExistencia: cantidad.toString(),
       unidadDeExistencia: conv.unidad,
       factorUsado: conv.factor,
-      saldoAnterior: anterior.toString(),
-      saldoPrevisto: previsto.toString(),
+      saldoAnterior: repartido ? null : anterior.toString(),
+      saldoPrevisto: repartido ? null : previsto.toString(),
     });
   }
 
@@ -497,6 +656,92 @@ export async function vistaPreviaDeRecepcion(
   const bloqueados = renglones.filter((r) => r.clase === 'BLOQUEADO');
   for (const b of bloqueados) {
     impedimentos.push(`Renglón ${b.lineNumber} (${b.descripcion}): ${b.motivo}`);
+  }
+
+  /*
+   * EL REPARTO SE VUELVE A VALIDAR ACÁ, aunque ya se validó al guardarlo.
+   *
+   * Entre que se guardó y que alguien aplica puede haber pasado cualquier cosa:
+   * que se corrija el peso de la balanza, que se vincule un remito y el renglón
+   * pase a entrar por la mitad, que una sucursal pierda su apertura. Un reparto
+   * que ayer cerraba hoy puede sumar de menos, y aplicarlo así dejaría kilos
+   * comprados sin sucursal. Si no cierra, no se aplica: se vuelve a repartir.
+   */
+  const llegada = input.receivedAt ?? null;
+  const sucursalesDelReparto = new Set<string>();
+  for (const r of renglones) for (const p of r.reparto) sucursalesDelReparto.add(p.branchId);
+
+  /*
+   * Los nombres salen de una consulta propia y no de `sucursalesParaRepartir`:
+   * esa lista existe sólo para quien puede repartir, y los mensajes de error
+   * los tiene que entender también quien no puede —si no, lee «esa sucursal»—.
+   */
+  const sucursalesDestino =
+    sucursalesDelReparto.size > 0
+      ? await prisma.branch.findMany({
+          where: { id: { in: [...sucursalesDelReparto] } },
+          select: { id: true, name: true },
+        })
+      : [];
+  const nombresDeSucursal = new Map(sucursalesDestino.map((b) => [b.id, b.name]));
+
+  for (const r of renglones) {
+    if (r.reparto.length === 0) continue;
+
+    if (r.clase !== 'MERCADERIA' || r.cantidadDeExistencia === null) {
+      impedimentos.push(
+        `Renglón ${r.lineNumber} (${r.descripcion}): tiene un reparto declarado pero ya no entra mercadería por él. Borralo antes de recibir.`,
+      );
+      continue;
+    }
+    const errores = validarReparto({
+      cantidadQueEntra: r.cantidadDeExistencia,
+      partes: r.reparto,
+      /* Acá no se juzga el permiso: lo guardado está guardado y se mira si cierra. */
+      sucursalesPermitidas: r.reparto.map((p) => p.branchId),
+      nombres: Object.fromEntries(nombresDeSucursal),
+    });
+    for (const e of errores) {
+      impedimentos.push(`Renglón ${r.lineNumber} (${r.descripcion}): ${e.mensaje}`);
+    }
+  }
+
+  /*
+   * Cada sucursal de destino necesita lo mismo que necesitaría si el camión
+   * hubiera descargado en ella: apertura confirmada, y del mismo tipo.
+   *
+   * Lo de «del mismo tipo» no es burocracia: una apertura ficticia es de datos
+   * de prueba y una real es del inventario de verdad. Repartir una compra entre
+   * las dos mezcla en un mismo hecho mercadería que existe y mercadería que no.
+   */
+  if (sucursalesDelReparto.size > 0) {
+    const aperturas = await prisma.stockCountSession.findMany({
+      where: { status: 'CONFIRMADA', branchId: { in: [...sucursalesDelReparto] } },
+      select: { branchId: true, cutoffAt: true, ficticia: true },
+    });
+    const porSucursal = new Map(aperturas.map((a) => [a.branchId, a]));
+    const ficticias = new Set<boolean>();
+
+    for (const b of sucursalesDestino) {
+      const ap = porSucursal.get(b.id);
+      if (!ap) {
+        impedimentos.push(
+          `${b.name} recibe parte de esta compra y no tiene apertura de Stock ERP confirmada. Sin apertura no hay saldo sobre el cual recibir.`,
+        );
+        continue;
+      }
+      ficticias.add(ap.ficticia);
+      if (llegada && ap.cutoffAt && llegada.getTime() <= ap.cutoffAt.getTime()) {
+        impedimentos.push(
+          `La mercadería llegó el ${formatCorteAr(llegada)} y el corte de ${b.name} es ${formatCorteAr(ap.cutoffAt)}: esa parte ya estaría contada en su apertura. Corregí la fecha o el reparto.`,
+        );
+      }
+    }
+    if (ficticias.size > 1) {
+      impedimentos.push(
+        'El reparto mezcla sucursales con apertura ficticia y sucursales con apertura real. No se puede recibir una misma compra mitad en datos de prueba y mitad en datos reales.',
+      );
+    }
   }
 
   const conMercaderia = renglones.some((r) => r.clase === 'MERCADERIA');
@@ -535,6 +780,9 @@ export async function vistaPreviaDeRecepcion(
       : null,
     sucursalConApertura: !!apertura,
     aperturaFicticia: apertura?.ficticia ?? null,
+    esCompraGeneral: doc.purchaseMode === 'GENERAL',
+    puedeRepartir,
+    sucursalesParaRepartir,
     /*
      * **El saldo del libro no sale de acá para el perfil operativo.**
      *
@@ -878,6 +1126,141 @@ export async function listadoDeRecepciones(
 }
 
 /* ========================================================================== *
+ * El reparto: a qué sucursales entra la mercadería de una compra general
+ * ========================================================================== */
+
+export interface RepartoDeRenglon {
+  documentItemId: string;
+  /** Vacío borra el reparto de ese renglón: vuelve a entrar entero donde se cargó. */
+  partes: ParteDelReparto[];
+}
+
+/**
+ * **Declarar a qué sucursales entra la mercadería, antes de recibirla.**
+ *
+ * No mueve nada. Escribe la declaración y nada más: los movimientos los hace
+ * `recibirComprobante`, leyendo esto. Están separados por la misma razón por
+ * la que están separadas la factura y la recepción —el papel llega un día y la
+ * mercadería otro—: el reparto se decide con la lista de pedidos a la vista, y
+ * la recepción se confirma con el camión en la puerta.
+ *
+ * Se puede corregir todas las veces que haga falta mientras la recepción no se
+ * haya decidido. Después no: aplicada la recepción, el reparto ya es historia
+ * y los movimientos del libro son su prueba.
+ */
+export async function guardarRepartoDeRecepcion(
+  user: AuthUser,
+  input: { documentId: string; renglones: RepartoDeRenglon[] },
+): Promise<{ ok: true; renglonesConReparto: number }> {
+  if (!hasPermission(user, PERMISSIONS.STOCKERP_RECEPCION_PREPARAR)) {
+    throw new ForbiddenError(
+      'No tenés permiso para preparar recepciones. El permiso «stockerp.recepcion.preparar» se pide desde Configuración → Roles.',
+    );
+  }
+  /*
+   * Repartir exige ver las tres sucursales, y se exige acá: en el servidor.
+   *
+   * Quien tiene alcance sobre una sola podría mandarle kilos a otra, y esos
+   * kilos le van a faltar a ESA otra cuando la cuenten, no a él. Mientras
+   * quién se queda con qué sea una decisión de los propietarios, el que recibe
+   * recibe lo suyo y el reparto lo declara quien ve las tres.
+   */
+  if (!user.scopeAllBranches) {
+    throw new ForbiddenError(
+      'Repartir una compra entre sucursales es una decisión de quien tiene alcance sobre todas. Tu usuario está asignado a una sola.',
+    );
+  }
+
+  const previa = await vistaPreviaDeRecepcion(user, { documentId: input.documentId });
+  if (previa.yaDecidida) {
+    throw new ConflictError(
+      'La recepción de este comprobante ya se decidió: el reparto no se puede cambiar. Lo que entró está en el libro.',
+    );
+  }
+
+  const sucursales = await prisma.branch.findMany({ select: { id: true, name: true } });
+  const permitidas = sucursales.map((b) => b.id);
+  const nombres = Object.fromEntries(sucursales.map((b) => [b.id, b.name]));
+
+  const porRenglon = new Map(previa.renglones.map((r) => [r.documentItemId, r]));
+  const errores: string[] = [];
+  const antes: Record<string, string> = {};
+  const despues: Record<string, string> = {};
+
+  for (const pedido of input.renglones) {
+    const renglon = porRenglon.get(pedido.documentItemId);
+    if (!renglon) {
+      errores.push('Hay un renglón del reparto que no pertenece a este comprobante.');
+      continue;
+    }
+    antes[String(renglon.lineNumber)] = renglon.reparto
+      .map((p) => `${nombres[p.branchId] ?? p.branchId}=${p.cantidad}`)
+      .join(' · ');
+    despues[String(renglon.lineNumber)] = pedido.partes
+      .map((p) => `${nombres[p.branchId] ?? p.branchId}=${p.cantidad}`)
+      .join(' · ');
+
+    if (pedido.partes.length === 0) continue;
+
+    if (renglon.clase !== 'MERCADERIA' || renglon.cantidadDeExistencia === null) {
+      errores.push(
+        `Renglón ${renglon.lineNumber} (${renglon.descripcion}): no entra mercadería por él, así que no hay nada que repartir.`,
+      );
+      continue;
+    }
+    for (const e of validarReparto({
+      cantidadQueEntra: renglon.cantidadDeExistencia,
+      partes: pedido.partes,
+      sucursalesPermitidas: permitidas,
+      nombres,
+    })) {
+      errores.push(`Renglón ${renglon.lineNumber} (${renglon.descripcion}): ${e.mensaje}`);
+    }
+  }
+
+  if (errores.length > 0) throw new ValidationError(errores.join(' '));
+
+  const conReparto = input.renglones.filter((r) => r.partes.length > 0);
+
+  await prisma.$transaction(async (tx) => {
+    /*
+     * Se borra y se vuelve a escribir, en la misma transacción.
+     *
+     * No se actualiza fila por fila a propósito: un reparto es un conjunto
+     * —«18, 12 y 10»—, no tres números sueltos, y actualizarlos de a uno deja
+     * estados intermedios que no suman. Si algo falla, no queda ninguno.
+     */
+    await tx.stockReceiptSplit.deleteMany({
+      where: { documentItemId: { in: input.renglones.map((r) => r.documentItemId) } },
+    });
+    for (const r of conReparto) {
+      await tx.stockReceiptSplit.createMany({
+        data: r.partes.map((p) => ({
+          documentId: input.documentId,
+          documentItemId: r.documentItemId,
+          branchId: p.branchId,
+          quantity: new Decimal(p.cantidad.replace(',', '.')).toDecimalPlaces(3).toString(),
+          createdById: user.id,
+        })),
+      });
+    }
+    await recordAudit(
+      {
+        userId: user.id,
+        action: AUDIT_ACTIONS.STOCKERP_RECEPCION_REPARTIDA,
+        entity: 'StockReceiptSplit',
+        entityId: input.documentId,
+        before: antes,
+        after: despues,
+      },
+      tx,
+    );
+  });
+
+  return { ok: true, renglonesConReparto: conReparto.length };
+}
+
+/* ========================================================================== *
  * La huella
  * ========================================================================== */
 
@@ -925,6 +1308,24 @@ export function huellaDeRecepcion(datos: {
           : new Decimal(pesoQueEntraAlLibro(r)!).toString(),
         r.factorUsado ?? 'sin-presentacion',
         datos.receivedAt.toISOString(),
+        /*
+         * El reparto se agrega SÓLO si existe, y por eso no hubo que subir la
+         * versión de la huella.
+         *
+         * Una recepción sin reparto produce exactamente el mismo texto que
+         * antes, así que las que ya están aplicadas siguen teniendo su misma
+         * huella: reintentar una de ellas la sigue reconociendo como la misma
+         * en vez de contestar «con un contenido distinto». Subir la versión
+         * habría roto eso por un cambio que para ellas no cambia nada.
+         */
+        ...(r.reparto.length > 0
+          ? [
+              [...r.reparto]
+                .sort((a, b) => a.branchId.localeCompare(b.branchId))
+                .map((p) => `${p.branchId}=${new Decimal(p.cantidad).toDecimalPlaces(3).toString()}`)
+                .join(','),
+            ]
+          : []),
       ].join('|'),
     ),
   ].join('\n');
@@ -1059,6 +1460,67 @@ async function revalidarDentroDeLaTransaccion(
     if (producto.internalCode !== (r.plu ?? '')) {
       throw new ConflictError(
         `El PLU del renglón ${r.lineNumber} cambió mientras se confirmaba. No se escribió nada.`,
+      );
+    }
+  }
+
+  /*
+   * El reparto, releído adentro del bloqueo.
+   *
+   * Es el mismo riesgo que el resto de esta función, con una consecuencia
+   * peor: entre la vista previa y la confirmación, otra persona puede haber
+   * cambiado a qué sucursal va cada kilo. Escribir con el reparto viejo
+   * mandaría mercadería a un local al que ya nadie decidió mandarla, y el
+   * resultado se vería recién en la auditoría de los dos locales.
+   *
+   * Se compara el conjunto entero —sucursales y cantidades— y no sólo la suma:
+   * dos repartos que suman lo mismo no son el mismo reparto.
+   */
+  const repartoAhora = await tx.stockReceiptSplit.findMany({
+    where: { documentId: previa.documentId },
+    select: { documentItemId: true, branchId: true, quantity: true },
+  });
+  const comoTexto = (partes: { branchId: string; cantidad: string }[]) =>
+    [...partes]
+      .sort((a, b) => a.branchId.localeCompare(b.branchId))
+      .map((p) => `${p.branchId}=${new Decimal(p.cantidad).toDecimalPlaces(3).toString()}`)
+      .join(',');
+
+  const ahoraPorRenglon = new Map<string, { branchId: string; cantidad: string }[]>();
+  for (const f of repartoAhora) {
+    const lista = ahoraPorRenglon.get(f.documentItemId) ?? [];
+    lista.push({ branchId: f.branchId, cantidad: f.quantity.toString() });
+    ahoraPorRenglon.set(f.documentItemId, lista);
+  }
+
+  for (const r of previa.renglones) {
+    const antes = comoTexto(r.reparto);
+    const ahora = comoTexto(ahoraPorRenglon.get(r.documentItemId) ?? []);
+    if (antes !== ahora) {
+      throw new ConflictError(
+        `El reparto entre sucursales del renglón ${r.lineNumber} cambió mientras se confirmaba. No se escribió nada: volvé a mirar la vista previa.`,
+      );
+    }
+  }
+
+  /*
+   * Y la apertura de cada sucursal de destino, con el mismo criterio que la
+   * del comprobante: tiene que existir, y todas tienen que ser del mismo tipo.
+   */
+  const destinos = [...new Set(previa.renglones.flatMap((r) => r.reparto.map((p) => p.branchId)))];
+  if (destinos.length > 0) {
+    const aperturas = await tx.stockCountSession.findMany({
+      where: { status: 'CONFIRMADA', branchId: { in: destinos } },
+      select: { branchId: true, ficticia: true },
+    });
+    if (aperturas.length !== destinos.length) {
+      throw new ConflictError(
+        'Una de las sucursales del reparto dejó de tener apertura confirmada mientras se confirmaba la recepción. No se escribió nada.',
+      );
+    }
+    if (new Set(aperturas.map((a) => a.ficticia)).size > 1) {
+      throw new ConflictError(
+        'Las sucursales del reparto dejaron de tener aperturas del mismo tipo mientras se confirmaba. No se escribió nada.',
       );
     }
   }
@@ -1437,27 +1899,60 @@ async function aplicar(
       .filter((r) => r.clase === 'MERCADERIA')
       .sort((a, b) => a.documentItemId.localeCompare(b.documentItemId));
 
+    /*
+     * Un movimiento por renglón Y POR SUCURSAL.
+     *
+     * Sin reparto hay un destino —la sucursal del comprobante— y esto escribe
+     * exactamente lo que escribía antes. Con reparto hay uno por sucursal, y
+     * cada uno es un movimiento completo: su cantidad, su parte de lo
+     * facturado, su parte del peso y de las piezas. Repartir en la cabeza y
+     * escribir un solo movimiento «de la empresa» sería inventar una sucursal
+     * que no existe, y después nadie sabría de dónde sacar lo que le toca a
+     * cada local.
+     */
+    const aplicaciones = aEscribir.flatMap((r) =>
+      destinosDeRenglon(r, doc.branchId).map((d) => ({ renglon: r, destino: d })),
+    );
+
     /* Bloqueo de saldos en orden determinístico, para no abrazarse. */
-    const productos = [...new Set(aEscribir.map((r) => r.productId!))].sort();
-    for (const pid of productos) {
-      await tx.$executeRaw`SELECT id FROM "stock_balance" WHERE "productId" = ${pid} AND "branchId" = ${doc.branchId} FOR UPDATE`;
+    const saldosATomar = [
+      ...new Set(aplicaciones.map((a) => `${a.renglon.productId!}|${a.destino.branchId}`)),
+    ].sort();
+    for (const llave of saldosATomar) {
+      const [pid, bid] = llave.split('|');
+      await tx.$executeRaw`SELECT id FROM "stock_balance" WHERE "productId" = ${pid} AND "branchId" = ${bid} FOR UPDATE`;
     }
 
+    /* El saldo vivo es por artículo Y sucursal: son libros distintos. */
     const saldoVivo = new Map<string, Decimal>();
     let movimientos = 0;
 
-    for (const r of aEscribir) {
+    for (const { renglon: r, destino } of aplicaciones) {
       const pid = r.productId!;
-      const cantidad = new Decimal(r.cantidadDeExistencia!);
+      const bid = destino.branchId;
+      const cantidad = new Decimal(destino.cantidad);
       const saldoActual = await tx.stockBalance.findUnique({
-        where: { productId_branchId: { productId: pid, branchId: doc.branchId } },
+        where: { productId_branchId: { productId: pid, branchId: bid } },
       });
       const anterior =
-        saldoVivo.get(pid) ?? new Decimal(saldoActual?.quantity?.toString() ?? '0');
+        saldoVivo.get(`${pid}|${bid}`) ?? new Decimal(saldoActual?.quantity?.toString() ?? '0');
       const posterior = anterior.plus(cantidad);
-      saldoVivo.set(pid, posterior);
+      saldoVivo.set(`${pid}|${bid}`, posterior);
 
-      const movId = `${operacion.id}-${r.documentItemId}`;
+      /*
+       * El identificador del movimiento y su clave de idempotencia sólo llevan
+       * la sucursal cuando el renglón se repartió.
+       *
+       * Así una recepción sin reparto escribe los mismos identificadores que
+       * antes —los que ya tienen las recepciones aplicadas— y reintentarla la
+       * sigue reconociendo como la misma. Con reparto hacen falta: dos
+       * movimientos del mismo renglón necesitan dos claves distintas, o la
+       * base rechaza el segundo por repetido.
+       */
+      const sufijo = r.reparto.length > 0 ? `-${bid}` : '';
+      const movId = `${operacion.id}-${r.documentItemId}${sufijo}`;
+      const claveIdempotente = `${clave}:${r.documentItemId}${r.reparto.length > 0 ? `:${bid}` : ''}`;
+
       await tx.$executeRaw`
         INSERT INTO "stock_ledger"
           ("id","txId","productId","pluHistorico","branchId","type","direction",
@@ -1465,15 +1960,16 @@ async function aplicar(
            "balanceAfterSeq","documentId","documentItemId","invoicedQuantity",
            "invoicedUnit","pieceCount","realWeightKg","conversionFactorUsed",
            "reason","createdAt")
-        VALUES (${movId}, txid_current(), ${pid}, ${r.plu ?? ''}, ${doc.branchId},
+        VALUES (${movId}, txid_current(), ${pid}, ${r.plu ?? ''}, ${bid},
                 'PURCHASE_IN'::"StockMovementType", 'IN'::"StockDirection",
                 ${cantidad.toString()}::numeric, ${r.unidadDeExistencia!}::"StockUnit",
                 ${receivedAt}, ${operacion.id}, ${user.id},
-                ${`${clave}:${r.documentItemId}`}, ${posterior.toString()}::numeric,
+                ${claveIdempotente}, ${posterior.toString()}::numeric,
                 ${doc.id}, ${r.documentItemId},
-                ${r.cantidadFacturada}::numeric, ${r.unidadFacturada}::"StockUnit",
-                ${r.piezas}, ${pesoQueEntraAlLibro(r)}::numeric, ${r.factorUsado}::numeric,
-                'Recepción de compra', now())`;
+                ${destino.cantidadFacturada}::numeric, ${r.unidadFacturada}::"StockUnit",
+                ${destino.piezas}, ${destino.pesoKg}::numeric, ${r.factorUsado}::numeric,
+                ${r.reparto.length > 0 ? 'Recepción de compra (reparto entre sucursales)' : 'Recepción de compra'},
+                now())`;
 
       if (saldoActual) {
         await tx.stockBalance.update({
@@ -1495,7 +1991,7 @@ async function aplicar(
         await tx.stockBalance.create({
           data: {
             productId: pid,
-            branchId: doc.branchId,
+            branchId: bid,
             quantity: posterior.toString(),
             unit: r.unidadDeExistencia! as 'KG' | 'UNIT',
             lastLedgerId: movId,
@@ -1517,6 +2013,15 @@ async function aplicar(
         plu: r.plu,
         cantidad: r.cantidadDeExistencia,
         unidad: r.unidadDeExistencia,
+        /* Con reparto, el resultado dice adónde fue cada parte. Sin él, nada. */
+        ...(r.reparto.length > 0
+          ? {
+              reparto: destinosDeRenglon(r, doc.branchId).map((d) => ({
+                branchId: d.branchId,
+                cantidad: d.cantidad,
+              })),
+            }
+          : {}),
       })),
     };
     await tx.stockOperation.update({

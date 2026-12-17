@@ -70,6 +70,11 @@ const ESPERADAS_DE_STOCK_ERP = [
   '20260927100000_stock_erp_fase_7_correcciones',
   /* Correcciones de recepción: vínculo remito ↔ factura y devolución al proveedor. */
   '20261202100000_stock_erp_correcciones_recepcion',
+  /*
+   * El reparto de una compra general entre sucursales. Tabla nueva, nada más:
+   * sin ella el renglón sigue entrando entero en la sucursal del comprobante.
+   */
+  '20261217150000_stock_erp_reparto_de_recepcion',
 ];
 
 function migraciones(): string[] {

@@ -28,7 +28,7 @@ function sucursalDe(proyecto: string): string {
 }
 
 /** El prefijo de los comprobantes de este proyecto. */
-function numeroDe(proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6): string {
+function numeroDe(proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6 | 9): string {
   return `A 0001-900${proyecto === 'iphone' ? '1' : '2'}${caso}`;
 }
 
@@ -56,7 +56,7 @@ function grupo(page: Page, nombre: string) {
 }
 
 /** Abre la recepción de un comprobante por su número. */
-async function abrir(page: Page, proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6) {
+async function abrir(page: Page, proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6 | 9) {
   await abrirListado(page, proyecto);
   /*
    * Sirve para cualquiera de los seis grupos, decidido o no. El enlace de una
@@ -363,5 +363,73 @@ test.describe('el permiso de confirmar no viene con el rol administrador', () =>
     await abrir(page, info.project.name, 2);
     await expect(page.locator('[data-prueba="confirmar"]')).toHaveCount(0);
     await sinScrollHorizontal(page);
+  });
+});
+
+/**
+ * **La compra general, repartida entre sucursales.**
+ *
+ * Lo que se prueba acá es la pantalla, que es lo que el servidor no puede
+ * probar: que el número que importa —cuánto falta repartir— esté a la vista y
+ * se mueva mientras se escribe, que no se pueda guardar un reparto que no
+ * cierra, y que «el resto acá» haga la resta que si no hay que hacer de
+ * memoria arriba del camión.
+ *
+ * El comprobante es propio de esta prueba —el noveno del sembrado— porque
+ * sobre uno ya decidido el reparto no se puede tocar, con razón: lo que entró
+ * ya está en el libro. Con uno propio, el orden de las pruebas no importa. Y declarar un reparto no mueve una sola existencia: eso
+ * pasa recién al recibir.
+ */
+test.describe('la compra general se reparte entre sucursales', () => {
+  test('dice cuánto falta, no deja guardar si no cierra, y se puede borrar', async ({ page }, info) => {
+    await ingresar(page, 'configurador');
+    await abrir(page, info.project.name, 9);
+
+    const renglon = page.locator('[data-prueba="renglon"][data-clase="MERCADERIA"]').first();
+    await renglon.locator('[data-prueba="abrir-reparto"]').click();
+
+    const falta = renglon.locator('[data-prueba="reparto-falta"]');
+    const campos = renglon.locator('[data-prueba="reparto-cantidad"]');
+    const guardar = renglon.locator('[data-prueba="guardar-reparto"]');
+
+    /* Entran 4 kg. Con uno solo declarado, faltan tres y no se puede guardar. */
+    await expect(falta).toContainText('Faltan repartir');
+    await campos.first().fill('1');
+    await expect(falta).toContainText('3');
+    await expect(guardar).toBeDisabled();
+
+    /* Pasarse también frena, y lo dice con otras palabras. */
+    await campos.first().fill('9');
+    await expect(falta).toContainText('Te pasaste');
+    await expect(guardar).toBeDisabled();
+
+    /* «El resto acá» hace la resta: 1 en la primera y lo que sobra en la última. */
+    await campos.first().fill('1');
+    await renglon.locator('[data-prueba="resto-aca"]').last().click();
+    await expect(falta).toContainText('El reparto cierra');
+    await expect(guardar).toBeEnabled();
+
+    await captura(page, 'recepcion-reparto', info.project.name);
+    await sinScrollHorizontal(page);
+
+    await guardar.click();
+    await expect(renglon.locator('[data-prueba="reparto-resultado"]')).toContainText(
+      /Reparto guardado/i,
+    );
+    /* Y lo dice con todas las letras: guardar el reparto todavía no movió nada. */
+    await expect(renglon.locator('[data-prueba="reparto"]')).toContainText('no mueve nada');
+
+    /* Al volver a entrar, el reparto sigue declarado. */
+    await abrir(page, info.project.name, 9);
+    const otraVez = page.locator('[data-prueba="renglon"][data-clase="MERCADERIA"]').first();
+    await expect(otraVez.locator('[data-prueba="reparto-falta"]')).toContainText(
+      'El reparto cierra',
+    );
+
+    /* Y se borra: la mercadería vuelve a entrar entera donde se cargó el papel. */
+    await otraVez.locator('[data-prueba="borrar-reparto"]').click();
+    await expect(otraVez.locator('[data-prueba="reparto-resultado"]')).toContainText(
+      /Reparto borrado/i,
+    );
   });
 });
