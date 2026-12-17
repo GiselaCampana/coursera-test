@@ -433,3 +433,59 @@ test.describe('la compra general se reparte entre sucursales', () => {
     );
   });
 });
+
+/**
+ * **Lo que quedó acá y después viaja.**
+ *
+ * La otra mitad de la compra general. El panel aparece recién cuando la
+ * recepción está APLICADA —antes no hay mercadería que mandar— y lo único que
+ * hace es dejar el borrador cargado: el despacho es otra decisión, en la
+ * pantalla de traslados, con su permiso y su doble confirmación.
+ *
+ * Usa el comprobante del caso 1, que ya quedó recibido unas pruebas más
+ * arriba: es exactamente la situación en la que alguien querría mandar parte a
+ * otro local.
+ */
+test.describe('lo que entró se puede mandar a otra sucursal', () => {
+  test('arma el borrador con lo que entró y no despacha nada', async ({ page }, info) => {
+    await ingresar(page, 'configurador');
+    await abrir(page, info.project.name, 1);
+
+    const panel = page.locator('[data-prueba="mandar-a-otra-sucursal"]');
+    await expect(panel).toBeVisible();
+
+    /* El destino se elige; la sucursal de acá no está en la lista. */
+    const opciones = panel.locator('[data-prueba="destino-del-traslado"] option');
+    await expect(opciones.filter({ hasText: sucursalDe(info.project.name) })).toHaveCount(0);
+
+    await panel.locator('[data-prueba="destino-del-traslado"]').selectOption({ index: 0 });
+    await panel.locator('[data-prueba="armar-traslado"]').click();
+
+    const resultado = panel.locator('[data-prueba="resultado-traslado"]');
+    await expect(resultado).toContainText(/Borrador armado/i);
+    /* Lo que importa que diga: todavía no salió nada. */
+    await expect(resultado).toContainText(/Todavía no salió nada/i);
+
+    await captura(page, 'recepcion-mandar-a-otra-sucursal', info.project.name);
+    await sinScrollHorizontal(page);
+
+    /*
+     * Y el enlace lleva al borrador. El título de esa pantalla es el viaje
+     * —«origen → destino»— así que lo que se comprueba es que la sucursal de
+     * acá sea el ORIGEN, que es lo que tiene que ser: la mercadería está acá.
+     */
+    await panel.locator('[data-prueba="ver-traslado"]').click();
+    await expect(page).toHaveURL(/\/stock-erp\/traslados\/[^/]+$/);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      sucursalDe(info.project.name),
+    );
+
+    /* Volver a armarlo no crea un segundo borrador con la misma mercadería. */
+    await abrir(page, info.project.name, 1);
+    await page.locator('[data-prueba="destino-del-traslado"]').selectOption({ index: 0 });
+    await page.locator('[data-prueba="armar-traslado"]').click();
+    await expect(page.locator('[data-prueba="resultado-traslado"]')).toContainText(
+      /Ya había un borrador/i,
+    );
+  });
+});

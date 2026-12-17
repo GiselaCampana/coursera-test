@@ -6,7 +6,12 @@ import type {
   ClaseDeRenglon,
 } from '@/lib/services/stock-erp-recepcion';
 import { formatCorteAr } from '@/lib/datetime';
-import { recibirLaCompra, guardarElReparto, type Resultado } from '../acciones';
+import {
+  recibirLaCompra,
+  guardarElReparto,
+  armarElTraslado,
+  type Resultado,
+} from '../acciones';
 
 /**
  * **Vista previa y confirmación de una recepción, pensadas para el teléfono.**
@@ -46,6 +51,8 @@ export function Recibir({
   interruptorEncendido,
   fechaPropuesta,
   horaPropuesta,
+  puedeTrasladar,
+  sucursalesParaTrasladar,
 }: {
   previa: VistaPreviaDeRecepcion;
   puedePreparar: boolean;
@@ -54,6 +61,9 @@ export function Recibir({
   interruptorEncendido: boolean;
   fechaPropuesta: string;
   horaPropuesta: string;
+  puedeTrasladar: boolean;
+  /** Las sucursales a las que se puede mandar, sin la del comprobante. */
+  sucursalesParaTrasladar: { id: string; nombre: string }[];
 }) {
   const [r, setR] = useState<Resultado | null>(null);
   const [confirmando, setConfirmando] = useState(false);
@@ -173,6 +183,16 @@ export function Recibir({
           recepción no se cambia después de decidida.
         </p>
       )}
+
+      {previa.yaDecidida?.resolucion === 'APLICADA' &&
+        puedeTrasladar &&
+        sucursalesParaTrasladar.length > 0 && (
+          <MandarAOtraSucursal
+            documentId={previa.documentId}
+            sucursal={previa.sucursal}
+            sucursales={sucursalesParaTrasladar}
+          />
+        )}
 
       {frenos.length > 0 && (
         <div className="mensaje mensaje-error" data-prueba="impedimentos">
@@ -364,6 +384,94 @@ export function Recibir({
         </section>
       )}
     </>
+  );
+}
+
+/**
+ * **Lo que entró acá y después viaja.**
+ *
+ * La otra mitad de la compra general. Cuando la mercadería se separa al
+ * descargarla, el reparto de la recepción alcanza y no viaja nada. Cuando entra
+ * toda a un local y alguien lleva después lo que le toca a los otros, eso es un
+ * viaje de verdad y se registra como traslado: sale del origen, está en
+ * tránsito, y el destino la recibe. Decir que entró directo en el otro local
+ * dejaría un día de existencias equivocadas en los dos.
+ *
+ * Esto sólo arma el borrador, con los artículos y las cantidades ya cargadas,
+ * que era el trabajo aburrido. **No despacha nada**: casi nunca viaja todo, así
+ * que las cantidades se ajustan en la pantalla de traslados, que es donde el
+ * despacho tiene su permiso y su doble confirmación.
+ */
+function MandarAOtraSucursal({
+  documentId,
+  sucursal,
+  sucursales,
+}: {
+  documentId: string;
+  sucursal: string;
+  sucursales: { id: string; nombre: string }[];
+}) {
+  const [destino, setDestino] = useState(sucursales[0]?.id ?? '');
+  const [resultado, setResultado] = useState<Resultado | null>(null);
+  const [armando, setArmando] = useState(false);
+
+  async function armar(f: FormData) {
+    setArmando(true);
+    setResultado(await armarElTraslado(null, f));
+    setArmando(false);
+  }
+
+  return (
+    <section className="tarjeta" data-prueba="mandar-a-otra-sucursal">
+      <h2 className="chico">¿Parte de esto va a otra sucursal?</h2>
+      <p className="chico">
+        La mercadería entró en <strong>{sucursal}</strong>. Si algo tiene que viajar a otro local,
+        se arma el traslado con lo que entró y después ajustás las cantidades: lo que viaja casi
+        nunca es todo.
+      </p>
+      <form action={armar} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <input type="hidden" name="documentId" value={documentId} />
+        <select
+          name="destinoId"
+          value={destino}
+          onChange={(e) => setDestino(e.target.value)}
+          data-prueba="destino-del-traslado"
+          style={{ flex: '1 1 160px', minWidth: 0 }}
+        >
+          {sucursales.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.nombre}
+            </option>
+          ))}
+        </select>
+        <button
+          type="submit"
+          className="boton boton-secundario"
+          disabled={armando}
+          data-prueba="armar-traslado"
+        >
+          Armar el traslado
+        </button>
+      </form>
+
+      {resultado && (
+        <p
+          className={resultado.ok ? 'mensaje mensaje-ok' : 'mensaje mensaje-error'}
+          data-prueba="resultado-traslado"
+          style={{ overflowWrap: 'anywhere' }}
+        >
+          {resultado.mensaje}
+          {resultado.trasladoId && (
+            <>
+              {' '}
+              <a href={`/stock-erp/traslados/${resultado.trasladoId}`} data-prueba="ver-traslado">
+                Abrir el traslado →
+              </a>
+            </>
+          )}
+        </p>
+      )}
+    </section>
   );
 }
 

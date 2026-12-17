@@ -28,6 +28,8 @@ import {
   aprobarUnidadDeExistencia,
   guardarPresentacion,
 } from '@/lib/services/stock-erp-unidades';
+import { trasladoDesdeRecepcion } from '@/lib/services/stock-erp-traslados';
+import { registrarMerma } from '@/lib/services/stock-erp-correcciones';
 import { confirmDocument, createDocument } from '@/lib/services/documents';
 import { AUDIT_ACTIONS } from '@/lib/services/audit';
 import {
@@ -2518,5 +2520,193 @@ describe('la compra general se reparte entre sucursales', () => {
     const r = await recibir(doc.id);
     expect(r.movimientos).toBe(1);
     expect(await saldoDe(producto.id, escenario.sucursales.devoto)).toBe('50');
+  });
+});
+
+/* ========================================================================== *
+ * 35. Lo que entró acá y después viaja
+ * ========================================================================== */
+
+/**
+ * **La otra mitad de la compra general: lo que queda en un local y viaja.**
+ *
+ * Cuando la mercadería se separa al descargarla, el reparto de la recepción
+ * alcanza. Cuando entra toda a un local y alguien lleva después lo que le toca
+ * a los otros, eso es un viaje de verdad y se registra como traslado: sale del
+ * origen, está en tránsito, y el destino la recibe. Decir que entró directo en
+ * el otro local dejaría un día de existencias equivocadas en los dos.
+ *
+ * Lo que se prueba acá es que el borrador salga cargado con lo que de verdad
+ * hay —no con lo que entró, que puede ser otra cosa si ya se vendió o se
+ * mermó— y que **no despache nada**: el despacho es otra decisión.
+ */
+describe('lo que entró con una compra se puede mandar a otra sucursal', () => {
+  let trasladista: ReturnType<typeof comoUsuario>;
+  let mermador: ReturnType<typeof comoUsuario>;
+
+  beforeEach(() => {
+    trasladista = con([
+      PERMISSIONS.STOCKERP_RECEPCION_PREPARAR,
+      PERMISSIONS.STOCKERP_TRASLADO_PREPARAR,
+    ]);
+    mermador = con([PERMISSIONS.STOCKERP_MERMA]);
+  });
+
+  async function recibidoEnDevoto(cantidad = '40') {
+    const p = await articulo('9200');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    await aperturaDe(escenario.sucursales.pueyrredon, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad }],
+    });
+    await recibir(doc.id);
+    return { producto: p, doc };
+  }
+
+  it('35a. el borrador sale cargado con lo que entró, y no despacha nada', async () => {
+    const { producto, doc } = await recibidoEnDevoto();
+
+    const r = await trasladoDesdeRecepcion(trasladista, {
+      documentId: doc.id,
+      destinoId: escenario.sucursales.pueyrredon,
+    });
+
+    expect(r.renglones).toBe(1);
+    expect(r.yaExistia).toBe(false);
+
+    const traslado = await prisma.stockTransfer.findUniqueOrThrow({
+      where: { id: r.id },
+      include: { lines: true },
+    });
+    expect(traslado.status).toBe('BORRADOR');
+    expect(traslado.fromBranchId).toBe(escenario.sucursales.devoto);
+    expect(traslado.toBranchId).toBe(escenario.sucursales.pueyrredon);
+    expect(traslado.lines[0].quantity.toString()).toBe('40');
+    /* Dice de dónde salió, que es lo que después nadie puede reconstruir. */
+    expect(traslado.reason).toContain(doc.fullNumber!);
+
+    /* Y NADA se movió: el saldo de Devoto sigue entero y Pueyrredón en cero. */
+    const devoto = await prisma.stockBalance.findUnique({
+      where: {
+        productId_branchId: { productId: producto.id, branchId: escenario.sucursales.devoto },
+      },
+    });
+    expect(devoto?.quantity.toString()).toBe('40');
+    const pueyrredon = await prisma.stockBalance.findUnique({
+      where: {
+        productId_branchId: { productId: producto.id, branchId: escenario.sucursales.pueyrredon },
+      },
+    });
+    expect(pueyrredon?.quantity.toString()).toBe('0');
+  });
+
+  it('35b. dos veces no arma dos borradores con la misma mercadería', async () => {
+    const { doc } = await recibidoEnDevoto();
+    const primera = await trasladoDesdeRecepcion(trasladista, {
+      documentId: doc.id,
+      destinoId: escenario.sucursales.pueyrredon,
+    });
+    const segunda = await trasladoDesdeRecepcion(trasladista, {
+      documentId: doc.id,
+      destinoId: escenario.sucursales.pueyrredon,
+    });
+
+    expect(segunda.id).toBe(primera.id);
+    expect(segunda.yaExistia).toBe(true);
+    expect(await prisma.stockTransfer.count({ where: { fromBranchId: escenario.sucursales.devoto } })).toBe(1);
+    /* Y el borrador no quedó con el doble de renglones. */
+    expect(await prisma.stockTransferLine.count({ where: { transferId: primera.id } })).toBe(1);
+  });
+
+  it('35c. sin recepción aplicada no hay nada que trasladar', async () => {
+    const p = await articulo('9201');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad: '10' }],
+    });
+
+    await expect(
+      trasladoDesdeRecepcion(trasladista, {
+        documentId: doc.id,
+        destinoId: escenario.sucursales.pueyrredon,
+      }),
+    ).rejects.toThrow(/Recibilo primero/i);
+  });
+
+  it('35d. carga lo que HAY en el origen, no lo que entró', async () => {
+    const { producto, doc } = await recibidoEnDevoto();
+
+    /* Se perdieron 15 kg: lo que queda para mandar son 25, no 40. */
+    await registrarMerma(mermador, {
+      mermaId: 'merma-para-el-traslado',
+      branchId: escenario.sucursales.devoto,
+      productId: producto.id,
+      cantidad: '15',
+      categoria: 'DETERIORO_O_FRIO',
+      motivo: 'Prueba: se arruinó parte de lo recibido antes de repartirlo.',
+      confirmado: true,
+    });
+
+    const r = await trasladoDesdeRecepcion(trasladista, {
+      documentId: doc.id,
+      destinoId: escenario.sucursales.pueyrredon,
+    });
+
+    expect(r.recortados).toHaveLength(1);
+    const linea = await prisma.stockTransferLine.findFirstOrThrow({
+      where: { transferId: r.id },
+    });
+    expect(linea.quantity.toString()).toBe('25');
+  });
+
+  it('35e. repartida la compra, el traslado sale con lo que quedó acá', async () => {
+    const p = await articulo('9202');
+    await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    await aperturaDe(escenario.sucursales.pueyrredon, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    await aperturaDe(escenario.sucursales.sanMartin, CORTE, [{ productId: p.id, cantidad: '0' }]);
+    const doc = await comprobante({
+      branchId: escenario.sucursales.devoto,
+      renglones: [{ productId: p.id, cantidad: '30' }],
+    });
+    await guardarRepartoDeRecepcion(receptor, {
+      documentId: doc.id,
+      renglones: [
+        {
+          documentItemId: doc.items[0].id,
+          partes: [
+            { branchId: escenario.sucursales.devoto, cantidad: '20' },
+            { branchId: escenario.sucursales.pueyrredon, cantidad: '10' },
+          ],
+        },
+      ],
+    });
+    await recibir(doc.id);
+
+    const r = await trasladoDesdeRecepcion(trasladista, {
+      documentId: doc.id,
+      destinoId: escenario.sucursales.sanMartin,
+    });
+
+    /* Los 20 que quedaron en Devoto, no los 30 del comprobante. */
+    const linea = await prisma.stockTransferLine.findFirstOrThrow({ where: { transferId: r.id } });
+    expect(linea.quantity.toString()).toBe('20');
+  });
+
+  it('35f. armar un traslado exige el permiso de prepararlos', async () => {
+    const { doc } = await recibidoEnDevoto();
+
+    /*
+     * Con el operador, que no lo tiene: el administrador SÍ puede preparar
+     * traslados —`traslado.preparar` no es sensible y viene con su rol—, así
+     * que probarlo con él no probaría nada.
+     */
+    await expect(
+      trasladoDesdeRecepcion(escenario.operadorDevoto, {
+        documentId: doc.id,
+        destinoId: escenario.sucursales.pueyrredon,
+      }),
+    ).rejects.toThrow(/traslado\.preparar|permiso/i);
   });
 });

@@ -8,6 +8,7 @@ import {
   guardarRepartoDeRecepcion,
   type ResultadoDeRecepcion,
 } from '@/lib/services/stock-erp-recepcion';
+import { trasladoDesdeRecepcion } from '@/lib/services/stock-erp-traslados';
 import { AppError, ConflictError } from '@/lib/errors';
 
 /**
@@ -23,6 +24,8 @@ import { AppError, ConflictError } from '@/lib/errors';
 export interface Resultado {
   ok: boolean;
   mensaje: string;
+  /** El borrador de traslado que se acaba de armar, para poder abrirlo. */
+  trasladoId?: string;
   /**
    * Un conflicto de huella se marca aparte del resto de los errores.
    *
@@ -113,6 +116,47 @@ export async function guardarElReparto(_p: Resultado | null, f: FormData): Promi
         r.renglonesConReparto > 0
           ? 'Reparto guardado. Todavía no entró nada: se escribe al recibir.'
           : 'Reparto borrado: el renglón vuelve a entrar entero en la sucursal del comprobante.',
+    };
+  } catch (e) {
+    return traducir(e);
+  }
+}
+
+/**
+ * Armar el traslado de lo que entró con esta compra, hacia otra sucursal.
+ *
+ * No despacha nada: deja el borrador cargado con los artículos y las
+ * cantidades, que era el trabajo aburrido. Despachar es otra decisión, con su
+ * permiso y su doble confirmación, y vive en la pantalla de traslados.
+ */
+export async function armarElTraslado(_p: Resultado | null, f: FormData): Promise<Resultado> {
+  const documentId = String(f.get('documentId') ?? '');
+  try {
+    const user = await requireUser();
+    const r = await trasladoDesdeRecepcion(user, {
+      documentId,
+      destinoId: String(f.get('destinoId') ?? ''),
+    });
+    refrescar(documentId);
+    revalidatePath('/stock-erp/traslados');
+
+    const avisos = [
+      r.recortados.length > 0
+        ? `De ${r.recortados.join(', ')} se cargó lo que todavía hay en el origen, no lo que entró.`
+        : '',
+      r.omitidos.length > 0 ? `Quedaron afuera, sin saldo: ${r.omitidos.join(', ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    return {
+      ok: true,
+      trasladoId: r.id,
+      mensaje: `${
+        r.yaExistia
+          ? 'Ya había un borrador para esa sucursal, así que no se armó otro'
+          : `Borrador armado con ${r.renglones} renglón${r.renglones === 1 ? '' : 'es'}`
+      }. Todavía no salió nada: ajustá las cantidades y despachalo desde Traslados. ${avisos}`.trim(),
     };
   } catch (e) {
     return traducir(e);

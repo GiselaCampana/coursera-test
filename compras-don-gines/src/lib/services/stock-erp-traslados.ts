@@ -213,6 +213,185 @@ export async function crearBorrador(
   return { id: traslado.id };
 }
 
+/* ========================================================================== *
+ * El traslado que sale de una recepción
+ * ========================================================================== */
+
+export interface TrasladoDesdeRecepcion {
+  id: string;
+  /** Cuántos renglones quedaron cargados. */
+  renglones: number;
+  /** Artículos que no entraron porque el origen ya no tiene saldo. */
+  omitidos: string[];
+  /** Artículos cuya cantidad se recortó a lo que de verdad hay en el origen. */
+  recortados: string[];
+  /** El borrador ya existía: no se armó uno nuevo. */
+  yaExistia: boolean;
+}
+
+/** La marca que deja un borrador armado desde una recepción, para reconocerlo. */
+function marcaDeRecepcion(numero: string): string {
+  return `Desde la recepción de ${numero}`;
+}
+
+/**
+ * **Mandar a otra sucursal lo que entró con una compra.**
+ *
+ * Es la otra mitad de la compra general. Cuando la mercadería se separa al
+ * descargarla, el reparto de la recepción alcanza: cada local recibe lo suyo y
+ * no viaja nada. Cuando entra toda a un local y después alguien lleva lo que le
+ * toca a los otros, eso es un viaje de verdad, y un viaje se registra como
+ * traslado: la mercadería sale del origen, está en tránsito, y el destino la
+ * recibe. Mentirle al sistema diciendo que entró directo en el otro local
+ * dejaría un día de existencias equivocadas en los dos.
+ *
+ * Lo que esto hace es **ahorrar la carga a mano**, que era el verdadero costo:
+ * arma el borrador con los artículos y las cantidades que entraron por ese
+ * comprobante en esa sucursal. No despacha nada. Quien lo use ajusta las
+ * cantidades —casi nunca viaja todo— y despacha desde la pantalla de traslados,
+ * que es donde esa decisión tiene su doble confirmación y su permiso.
+ *
+ * Las cantidades se recortan a lo que HAY en el origen, no a lo que entró. Si
+ * de los 40 kg que llegaron ya se vendieron 12, ofrecer 40 sería ofrecer un
+ * despacho que la base va a rechazar, y el rechazo llegaría recién al final.
+ */
+export async function trasladoDesdeRecepcion(
+  user: AuthUser,
+  input: { documentId: string; destinoId: string },
+): Promise<TrasladoDesdeRecepcion> {
+  await exigirPermiso(user, PERMISSIONS.STOCKERP_TRASLADO_PREPARAR, {
+    entityId: input.documentId,
+    detalle: 'armar un traslado desde una recepción',
+  });
+
+  const doc = await prisma.document.findUnique({
+    where: { id: input.documentId },
+    select: {
+      id: true,
+      branchId: true,
+      fullNumber: true,
+      stockReceipt: { select: { resolution: true } },
+    },
+  });
+  if (!doc) throw new NotFoundError('No existe ese comprobante.');
+
+  /* La sucursal, igual que en la recepción: para quien no la alcanza, no existe. */
+  if (!user.scopeAllBranches && user.branchId !== doc.branchId) {
+    throw new NotFoundError('No existe ese comprobante.');
+  }
+
+  if (doc.stockReceipt?.resolution !== 'APLICADA') {
+    throw new ValidationError(
+      'Este comprobante todavía no asentó mercadería en el libro, así que no hay nada que trasladar. Recibilo primero.',
+    );
+  }
+
+  const numero = doc.fullNumber ?? doc.id;
+  const marca = marcaDeRecepcion(numero);
+
+  /*
+   * Si ya se armó uno, se devuelve ése.
+   *
+   * Dos toques al botón no pueden dejar dos borradores con la misma
+   * mercadería: el segundo despacho encontraría el saldo ya descontado por el
+   * primero, y entre los dos alguien tendría que adivinar cuál era el bueno.
+   */
+  const existente = await prisma.stockTransfer.findFirst({
+    where: {
+      fromBranchId: doc.branchId,
+      toBranchId: input.destinoId,
+      status: 'BORRADOR',
+      reason: marca,
+    },
+    select: { id: true, lines: { select: { id: true } } },
+  });
+  if (existente) {
+    return {
+      id: existente.id,
+      renglones: existente.lines.length,
+      omitidos: [],
+      recortados: [],
+      yaExistia: true,
+    };
+  }
+
+  /* Lo que entró por este comprobante EN ESTA SUCURSAL, sumado por artículo. */
+  const movimientos = await prisma.stockLedger.findMany({
+    where: { documentId: doc.id, branchId: doc.branchId, direction: 'IN' },
+    select: { productId: true, quantity: true },
+  });
+  if (movimientos.length === 0) {
+    throw new ValidationError(
+      'Este comprobante no dejó mercadería en esta sucursal. Si se repartió entre varias, el traslado sale desde la sucursal donde haya quedado.',
+    );
+  }
+
+  const entroPorArticulo = new Map<string, Decimal>();
+  for (const m of movimientos) {
+    const antes = entroPorArticulo.get(m.productId) ?? new Decimal(0);
+    entroPorArticulo.set(m.productId, antes.plus(new Decimal(m.quantity.toString())));
+  }
+
+  const productos = await prisma.product.findMany({
+    where: { id: { in: [...entroPorArticulo.keys()] } },
+    select: { id: true, normalizedName: true, internalCode: true },
+    orderBy: { internalCode: 'asc' },
+  });
+  const saldos = await prisma.stockBalance.findMany({
+    where: { branchId: doc.branchId, productId: { in: [...entroPorArticulo.keys()] } },
+    select: { productId: true, quantity: true },
+  });
+  const saldoDe = new Map(saldos.map((s) => [s.productId, new Decimal(s.quantity.toString())]));
+
+  const aCargar: { productId: string; cantidad: Decimal; nombre: string }[] = [];
+  const omitidos: string[] = [];
+  const recortados: string[] = [];
+
+  for (const p of productos) {
+    const entro = entroPorArticulo.get(p.id)!;
+    const saldo = saldoDe.get(p.id) ?? new Decimal(0);
+    const cantidad = Decimal.min(entro, saldo);
+    if (cantidad.lessThanOrEqualTo(0)) {
+      omitidos.push(p.normalizedName);
+      continue;
+    }
+    if (cantidad.lessThan(entro)) recortados.push(p.normalizedName);
+    aCargar.push({ productId: p.id, cantidad, nombre: p.normalizedName });
+  }
+
+  if (aCargar.length === 0) {
+    throw new ValidationError(
+      `De lo que entró con ${numero} ya no queda nada en el origen, así que no hay qué trasladar.`,
+    );
+  }
+
+  const { id } = await crearBorrador(user, {
+    origenId: doc.branchId,
+    destinoId: input.destinoId,
+  });
+  await prisma.stockTransfer.update({ where: { id }, data: { reason: marca } });
+
+  for (const linea of aCargar) {
+    try {
+      await agregarRenglon(user, {
+        trasladoId: id,
+        productId: linea.productId,
+        cantidad: linea.cantidad.toString(),
+      });
+    } catch {
+      /*
+       * Un renglón que el traslado no acepta —una unidad que dejó de estar
+       * aprobada, por ejemplo— no tira abajo el borrador entero: se informa
+       * como omitido y los demás quedan cargados. Quien lo mira decide.
+       */
+      omitidos.push(linea.nombre);
+    }
+  }
+
+  const cargados = await prisma.stockTransferLine.count({ where: { transferId: id } });
+  return { id, renglones: cargados, omitidos, recortados, yaExistia: false };
+}
+
 /** El borrador, con su bloqueo optimista comprobado. */
 async function borradorEditable(trasladoId: string, version?: number) {
   const traslado = await prisma.stockTransfer.findUnique({ where: { id: trasladoId } });

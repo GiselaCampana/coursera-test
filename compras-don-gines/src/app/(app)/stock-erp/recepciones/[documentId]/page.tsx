@@ -6,6 +6,7 @@ import {
   vistaPreviaDeRecepcion,
   interruptorDeRecepcionesReales,
 } from '@/lib/services/stock-erp-recepcion';
+import { prisma } from '@/lib/db';
 import { arTodayISO, horaArgentinaISO } from '@/lib/datetime';
 import { EnPreparacion } from '../../EnPreparacion';
 import { Recibir } from './Recibir';
@@ -42,6 +43,25 @@ export default async function Page({ params }: { params: Promise<{ documentId: s
   const previa = await vistaPreviaDeRecepcion(user, { documentId });
   const interruptor = await interruptorDeRecepcionesReales();
 
+  /*
+   * Las sucursales a las que se puede mandar lo que entró, sin la de acá.
+   *
+   * Se consultan en la pantalla y no en la vista previa de la recepción porque
+   * no tienen nada que ver con recibir: son para el viaje posterior, que es
+   * otro hecho. La lista se arma igual para todos; quién puede usarla lo
+   * decide el permiso, y el servicio lo vuelve a exigir.
+   */
+  const puedeTrasladar = hasPermission(user, PERMISSIONS.STOCKERP_TRASLADO_PREPARAR);
+  const sucursalesParaTrasladar = puedeTrasladar
+    ? (
+        await prisma.branch.findMany({
+          where: { id: { not: previa.branchId } },
+          orderBy: { name: 'asc' },
+          select: { id: true, name: true },
+        })
+      ).map((b) => ({ id: b.id, nombre: b.name }))
+    : [];
+
   return (
     <main className="contenido">
       <EnPreparacion>
@@ -68,6 +88,8 @@ export default async function Page({ params }: { params: Promise<{ documentId: s
          */
         fechaPropuesta={arTodayISO()}
         horaPropuesta={horaArgentinaISO()}
+        puedeTrasladar={puedeTrasladar}
+        sucursalesParaTrasladar={sucursalesParaTrasladar}
       />
     </main>
   );
