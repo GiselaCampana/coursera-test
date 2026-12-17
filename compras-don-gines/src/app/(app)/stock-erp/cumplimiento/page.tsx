@@ -6,6 +6,7 @@ import { tableroGerencial, incumplimientos } from '@/lib/services/stock-erp-audi
 import { formatARS } from '@/lib/money';
 import { formatDateTimeAr } from '@/lib/datetime';
 import { Incumplimientos } from './Incumplimientos';
+import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Cumplimiento y pérdidas' };
 export const dynamic = 'force-dynamic';
@@ -68,6 +69,7 @@ export default async function PaginaCumplimiento() {
 
   return (
     <main className="contenido">
+      <EnPreparacion />
       <h1>Cumplimiento y pérdidas</h1>
       <p className="medio">Los últimos seis meses de auditorías de existencias.</p>
 

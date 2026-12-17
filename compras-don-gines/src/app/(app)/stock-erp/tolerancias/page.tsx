@@ -5,6 +5,7 @@ import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { tolerancias } from '@/lib/services/stock-erp-tolerancias';
 import { Tolerancias } from './Tolerancias';
+import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Tolerancias' };
 export const dynamic = 'force-dynamic';
@@ -53,6 +54,7 @@ export default async function PaginaTolerancias() {
 
   return (
     <main className="contenido">
+      <EnPreparacion />
       <h1>Tolerancias</h1>
       <p className="medio">
         Cuánto puede diferir un recuento de lo que dice el libro sin que eso signifique que falta

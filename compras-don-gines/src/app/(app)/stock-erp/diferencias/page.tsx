@@ -4,6 +4,7 @@ import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { auditoriasParaResolver } from '@/lib/services/stock-erp-auditoria-resolucion';
 import { formatDateTimeAr } from '@/lib/datetime';
+import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Diferencias' };
 export const dynamic = 'force-dynamic';
@@ -34,6 +35,7 @@ export default async function PaginaDiferencias() {
 
   return (
     <main className="contenido">
+      <EnPreparacion />
       <h1>Diferencias</h1>
       <p className="medio">
         Los recuentos que llegaron. Enviarlos no cambió ningún saldo: lo que pasa con cada

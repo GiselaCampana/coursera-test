@@ -4,6 +4,7 @@ import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { misAuditorias } from '@/lib/services/stock-erp-auditoria';
 import { formatDateTimeAr } from '@/lib/datetime';
+import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Recuentos' };
 export const dynamic = 'force-dynamic';
@@ -39,6 +40,7 @@ export default async function PaginaAuditorias() {
 
   return (
     <main className="contenido">
+      <EnPreparacion />
       <h1>Recuentos</h1>
       <p className="medio">
         {user.scopeAllBranches

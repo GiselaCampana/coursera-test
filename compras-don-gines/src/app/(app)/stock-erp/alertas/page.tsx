@@ -5,6 +5,7 @@ import { PERMISSIONS } from '@/lib/auth/permissions';
 import { alertasDeAuditoria } from '@/lib/services/stock-erp-auditoria-alertas';
 import { formatARS } from '@/lib/money';
 import { formatDateTimeAr } from '@/lib/datetime';
+import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Alertas' };
 export const dynamic = 'force-dynamic';
@@ -51,6 +52,7 @@ export default async function PaginaAlertas() {
 
   return (
     <main className="contenido">
+      <EnPreparacion />
       <h1>Alertas</h1>
       <p className="medio">
         Las diferencias que alguien tiene que mirar. Aparecen acá apenas se envía el recuento, hayan

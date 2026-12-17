@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { requireUserOrRedirect, hasAnyPermission, hasPermission } from '@/lib/auth/session';
+import { requireUserOrRedirect, hasAnyPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
 import { exigirPerfilAdministrativo } from '@/lib/auth/perfiles';
+import { PERMISOS_QUE_ABREN_STOCK } from '@/lib/domain/areas-de-stock';
 
 export const metadata: Metadata = { title: 'Admin' };
 
@@ -40,14 +41,21 @@ export default async function PaginaAdmin() {
 
   const puedeCompras = hasAnyPermission(user, [...PERMISOS_DE_COMPRAS]);
   /*
-   * Stock no entra en esta versión, y por eso su tarjeta no es un enlace.
+   * Stock YA ESTÁ PUBLICADO, y por eso su tarjeta volvió a ser un enlace.
    *
-   * El módulo existe, probado y en homologación, pero llega con doce
-   * migraciones que esta entrega no necesita: cargar y confirmar una factura es
-   * Compras y nada más. El área se muestra igual, diciendo en qué estado está,
-   * porque esconderla haría que quien la vio en una reunión y no la encuentra
-   * concluya «se rompió» en vez de «todavía no».
+   * Decía «En homologación» y no llevaba a ningún lado, que era cierto cuando
+   * se escribió: el módulo venía con migraciones que aquella entrega no
+   * necesitaba y quedó afuera a propósito. Desde que se desplegó, esa tarjeta
+   * pasó a ser lo contrario de lo que esta pantalla promete: las quince
+   * pantallas del módulo estaban en línea y no había ningún enlace a ninguna,
+   * así que a Stock sólo se llegaba escribiendo la dirección a mano.
+   *
+   * Sigue diciendo «En preparación» porque lo está, y es la misma frase que
+   * encabeza cada pantalla del módulo: los saldos suben con las compras y
+   * todavía no bajan con las ventas. Eso es una advertencia sobre los números,
+   * no una puerta cerrada.
    */
+  const puedeStock = hasAnyPermission(user, PERMISOS_QUE_ABREN_STOCK);
 
   return (
     <>
@@ -80,19 +88,33 @@ export default async function PaginaAdmin() {
         </li>
 
         <li>
-          <div className="fila-dato">
-            <div className="fila-dato-cabecera">
-              <span className="fila-dato-titulo">Stock</span>
-              <span className="etiqueta-estado estado-aviso">En homologación</span>
+          {puedeStock ? (
+            <Link href="/stock-erp" className="fila-dato">
+              <div className="fila-dato-cabecera">
+                <span className="fila-dato-titulo">Stock</span>
+                <span className="etiqueta-estado estado-aviso">En preparación</span>
+              </div>
+              <div className="fila-dato-meta">
+                <span>
+                  Existencias, recepciones, traslados, correcciones y auditorías. Los saldos
+                  todavía no incluyen ventas.
+                </span>
+              </div>
+            </Link>
+          ) : (
+            <div className="fila-dato">
+              <div className="fila-dato-cabecera">
+                <span className="fila-dato-titulo">Stock</span>
+                <span className="etiqueta-estado estado-neutro">Sin acceso</span>
+              </div>
+              <div className="fila-dato-meta">
+                <span>
+                  El módulo está publicado, pero tu rol no tiene ningún permiso de Stock ERP. Se
+                  piden desde Configuración → Roles.
+                </span>
+              </div>
             </div>
-            <div className="fila-dato-meta">
-              <span>
-                Existencias, recepciones, traslados y correcciones. El módulo está
-                probado y en homologación; entra en una entrega aparte, con sus
-                migraciones y con los movimientos automáticos apagados.
-              </span>
-            </div>
-          </div>
+          )}
         </li>
 
         <li>
