@@ -28,7 +28,7 @@ function sucursalDe(proyecto: string): string {
 }
 
 /** El prefijo de los comprobantes de este proyecto. */
-function numeroDe(proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6): string {
+function numeroDe(proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6 | 9): string {
   return `A 0001-900${proyecto === 'iphone' ? '1' : '2'}${caso}`;
 }
 
@@ -56,7 +56,7 @@ function grupo(page: Page, nombre: string) {
 }
 
 /** Abre la recepción de un comprobante por su número. */
-async function abrir(page: Page, proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6) {
+async function abrir(page: Page, proyecto: string, caso: 1 | 2 | 3 | 4 | 5 | 6 | 9) {
   await abrirListado(page, proyecto);
   /*
    * Sirve para cualquiera de los seis grupos, decidido o no. El enlace de una
@@ -363,5 +363,129 @@ test.describe('el permiso de confirmar no viene con el rol administrador', () =>
     await abrir(page, info.project.name, 2);
     await expect(page.locator('[data-prueba="confirmar"]')).toHaveCount(0);
     await sinScrollHorizontal(page);
+  });
+});
+
+/**
+ * **La compra general, repartida entre sucursales.**
+ *
+ * Lo que se prueba acá es la pantalla, que es lo que el servidor no puede
+ * probar: que el número que importa —cuánto falta repartir— esté a la vista y
+ * se mueva mientras se escribe, que no se pueda guardar un reparto que no
+ * cierra, y que «el resto acá» haga la resta que si no hay que hacer de
+ * memoria arriba del camión.
+ *
+ * El comprobante es propio de esta prueba —el noveno del sembrado— porque
+ * sobre uno ya decidido el reparto no se puede tocar, con razón: lo que entró
+ * ya está en el libro. Con uno propio, el orden de las pruebas no importa. Y declarar un reparto no mueve una sola existencia: eso
+ * pasa recién al recibir.
+ */
+test.describe('la compra general se reparte entre sucursales', () => {
+  test('dice cuánto falta, no deja guardar si no cierra, y se puede borrar', async ({ page }, info) => {
+    await ingresar(page, 'configurador');
+    await abrir(page, info.project.name, 9);
+
+    const renglon = page.locator('[data-prueba="renglon"][data-clase="MERCADERIA"]').first();
+    await renglon.locator('[data-prueba="abrir-reparto"]').click();
+
+    const falta = renglon.locator('[data-prueba="reparto-falta"]');
+    const campos = renglon.locator('[data-prueba="reparto-cantidad"]');
+    const guardar = renglon.locator('[data-prueba="guardar-reparto"]');
+
+    /* Entran 4 kg. Con uno solo declarado, faltan tres y no se puede guardar. */
+    await expect(falta).toContainText('Faltan repartir');
+    await campos.first().fill('1');
+    await expect(falta).toContainText('3');
+    await expect(guardar).toBeDisabled();
+
+    /* Pasarse también frena, y lo dice con otras palabras. */
+    await campos.first().fill('9');
+    await expect(falta).toContainText('Te pasaste');
+    await expect(guardar).toBeDisabled();
+
+    /* «El resto acá» hace la resta: 1 en la primera y lo que sobra en la última. */
+    await campos.first().fill('1');
+    await renglon.locator('[data-prueba="resto-aca"]').last().click();
+    await expect(falta).toContainText('El reparto cierra');
+    await expect(guardar).toBeEnabled();
+
+    await captura(page, 'recepcion-reparto', info.project.name);
+    await sinScrollHorizontal(page);
+
+    await guardar.click();
+    await expect(renglon.locator('[data-prueba="reparto-resultado"]')).toContainText(
+      /Reparto guardado/i,
+    );
+    /* Y lo dice con todas las letras: guardar el reparto todavía no movió nada. */
+    await expect(renglon.locator('[data-prueba="reparto"]')).toContainText('no mueve nada');
+
+    /* Al volver a entrar, el reparto sigue declarado. */
+    await abrir(page, info.project.name, 9);
+    const otraVez = page.locator('[data-prueba="renglon"][data-clase="MERCADERIA"]').first();
+    await expect(otraVez.locator('[data-prueba="reparto-falta"]')).toContainText(
+      'El reparto cierra',
+    );
+
+    /* Y se borra: la mercadería vuelve a entrar entera donde se cargó el papel. */
+    await otraVez.locator('[data-prueba="borrar-reparto"]').click();
+    await expect(otraVez.locator('[data-prueba="reparto-resultado"]')).toContainText(
+      /Reparto borrado/i,
+    );
+  });
+});
+
+/**
+ * **Lo que quedó acá y después viaja.**
+ *
+ * La otra mitad de la compra general. El panel aparece recién cuando la
+ * recepción está APLICADA —antes no hay mercadería que mandar— y lo único que
+ * hace es dejar el borrador cargado: el despacho es otra decisión, en la
+ * pantalla de traslados, con su permiso y su doble confirmación.
+ *
+ * Usa el comprobante del caso 1, que ya quedó recibido unas pruebas más
+ * arriba: es exactamente la situación en la que alguien querría mandar parte a
+ * otro local.
+ */
+test.describe('lo que entró se puede mandar a otra sucursal', () => {
+  test('arma el borrador con lo que entró y no despacha nada', async ({ page }, info) => {
+    await ingresar(page, 'configurador');
+    await abrir(page, info.project.name, 1);
+
+    const panel = page.locator('[data-prueba="mandar-a-otra-sucursal"]');
+    await expect(panel).toBeVisible();
+
+    /* El destino se elige; la sucursal de acá no está en la lista. */
+    const opciones = panel.locator('[data-prueba="destino-del-traslado"] option');
+    await expect(opciones.filter({ hasText: sucursalDe(info.project.name) })).toHaveCount(0);
+
+    await panel.locator('[data-prueba="destino-del-traslado"]').selectOption({ index: 0 });
+    await panel.locator('[data-prueba="armar-traslado"]').click();
+
+    const resultado = panel.locator('[data-prueba="resultado-traslado"]');
+    await expect(resultado).toContainText(/Borrador armado/i);
+    /* Lo que importa que diga: todavía no salió nada. */
+    await expect(resultado).toContainText(/Todavía no salió nada/i);
+
+    await captura(page, 'recepcion-mandar-a-otra-sucursal', info.project.name);
+    await sinScrollHorizontal(page);
+
+    /*
+     * Y el enlace lleva al borrador. El título de esa pantalla es el viaje
+     * —«origen → destino»— así que lo que se comprueba es que la sucursal de
+     * acá sea el ORIGEN, que es lo que tiene que ser: la mercadería está acá.
+     */
+    await panel.locator('[data-prueba="ver-traslado"]').click();
+    await expect(page).toHaveURL(/\/stock-erp\/traslados\/[^/]+$/);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      sucursalDe(info.project.name),
+    );
+
+    /* Volver a armarlo no crea un segundo borrador con la misma mercadería. */
+    await abrir(page, info.project.name, 1);
+    await page.locator('[data-prueba="destino-del-traslado"]').selectOption({ index: 0 });
+    await page.locator('[data-prueba="armar-traslado"]').click();
+    await expect(page.locator('[data-prueba="resultado-traslado"]')).toContainText(
+      /Ya había un borrador/i,
+    );
   });
 });

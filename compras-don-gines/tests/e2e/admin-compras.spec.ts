@@ -47,15 +47,100 @@ test.describe('Admin → Compras', () => {
     await expect(page.getByRole('link', { name: /^Ventas/ })).toHaveCount(0);
 
     /*
-     * Stock se muestra pero NO es un enlace: en esta versión el módulo no está
-     * publicado. Que la tarjeta exista y diga en qué estado se encuentra es
-     * justamente lo que evita que alguien la busque y crea que se rompió.
+     * Stock YA es un enlace, y esta es la prueba que cambió con el despliegue.
+     *
+     * Antes comprobaba lo contrario —que la tarjeta existiera y NO llevara a
+     * ningún lado—, porque el módulo no estaba publicado. Ahora lo está, y una
+     * tarjeta sin enlace dejó de ser una advertencia honesta para pasar a ser
+     * un camino cortado: las pantallas estaban en línea y sólo se llegaba
+     * escribiendo la dirección.
+     *
+     * Lo que NO cambió es que la tarjeta diga en qué estado está el módulo.
+     * «En preparación» es la misma frase que encabeza cada pantalla de Stock:
+     * los saldos suben con las compras y todavía no bajan con las ventas.
      */
     await expect(
-      lista.locator('.etiqueta-estado', { hasText: 'En homologación' }),
+      lista.locator('.etiqueta-estado', { hasText: 'En preparación' }),
       'la etiqueta de estado, no la palabra suelta en la descripción',
-    ).toBeVisible();
-    await expect(page.locator('main a[href="/stock-erp"]')).toHaveCount(0);
+    ).toHaveCount(1);
+    await expect(page.locator('main a[href="/stock-erp"]')).toHaveCount(1);
+
+    await sinScrollHorizontal(page);
+  });
+
+  /**
+   * La puerta de Stock: que el enlace lleve al índice y el índice a las pantallas.
+   *
+   * El administrador no tiene los once permisos sensibles —no se heredan por ser
+   * administrador—, así que el índice tiene que mostrarle las dos cosas: lo que puede abrir, con
+   * su enlace, y lo que no, con el nombre del permiso que le falta. Eso último es lo que evita
+   * el pedido «no me anda Stock» cuando en realidad falta otorgar un permiso.
+   */
+  test('desde Admin se entra a Stock y el índice lleva a cada pantalla', async ({ page }) => {
+    await ingresar(page, 'admin');
+    await page.goto('/admin');
+
+    await page.locator('main a[href="/stock-erp"]').click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Stock ERP');
+
+    /* Las pantallas de todos los días, cada una con su enlace. */
+    for (const ruta of ['/stock-erp/existencias', '/stock-erp/recepciones', '/stock-erp/traslados']) {
+      await expect(page.locator(`main a[href="${ruta}"]`)).toHaveCount(1);
+    }
+
+    /* Y las de la auditoría ciega, que hasta ahora no estaban enlazadas desde ningún lado. */
+    for (const ruta of ['/stock-erp/alertas', '/stock-erp/diferencias', '/stock-erp/programas']) {
+      await expect(page.locator(`main a[href="${ruta}"]`)).toHaveCount(1);
+    }
+
+    /* Unidades es sensible: el administrador no la hereda y el índice dice qué permiso falta. */
+    const sinPermiso = page.locator('[data-prueba="areas-sin-permiso"]');
+    await expect(sinPermiso).toBeVisible();
+    await expect(sinPermiso.getByText('stockerp.unidades.configurar')).toBeVisible();
+    await expect(page.locator('main a[href="/stock-erp/unidades"]')).toHaveCount(0);
+
+    await sinScrollHorizontal(page);
+
+    /* Y desde adentro se vuelve al índice sin escribir la dirección. */
+    await page.locator('main a[href="/stock-erp/existencias"]').click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Existencias');
+    await page.locator('[data-prueba="volver-a-stock-erp"] a').click();
+    await expect(page).toHaveURL(/\/stock-erp$/);
+  });
+
+  /**
+   * El índice no es una puerta lateral: al operador le muestra lo suyo y nada más.
+   *
+   * Es el control que importa de esta pantalla. El operador tiene cuatro permisos de Stock ERP
+   * —recibir mercadería y contar— y ninguno que deje deducir las existencias teóricas. Si el
+   * índice le ofreciera Existencias o Correcciones, el corte entre perfiles habría dejado de
+   * existir en la pantalla nueva.
+   */
+  test('al operador el índice de Stock le ofrece sólo lo suyo', async ({ page }) => {
+    await ingresar(page, 'operador');
+    await page.goto('/stock-erp');
+
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Stock ERP');
+    await expect(page.locator('main a[href="/stock-erp/recepciones"]')).toHaveCount(1);
+    await expect(page.locator('main a[href="/stock-erp/auditorias"]')).toHaveCount(1);
+
+    for (const ruta of [
+      '/stock-erp/existencias',
+      '/stock-erp/movimientos',
+      '/stock-erp/correcciones',
+      '/stock-erp/aperturas',
+      '/stock-erp/traslados',
+      '/stock-erp/alertas',
+      '/stock-erp/diferencias',
+      '/stock-erp/tolerancias',
+      '/stock-erp/programas',
+      '/stock-erp/cumplimiento',
+      '/stock-erp/integridad',
+      '/stock-erp/auditoria',
+      '/stock-erp/unidades',
+    ]) {
+      await expect(page.locator(`main a[href="${ruta}"]`), ruta).toHaveCount(0);
+    }
 
     await sinScrollHorizontal(page);
   });

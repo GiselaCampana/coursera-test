@@ -1161,6 +1161,23 @@ async function sembrarLasRecepciones(prisma: PrismaClient, adminId: string, prov
     ]);
 
     /*
+     * 9. La compra general, para practicar el reparto entre sucursales.
+     *
+     * Tiene su propio comprobante y no reusa ninguno de los anteriores por una
+     * razón concreta: todos ellos terminan recibidos o decididos durante la
+     * corrida, y sobre un comprobante ya decidido el reparto no se puede tocar
+     * —con razón: lo que entró ya está en el libro—. Con uno propio, el orden
+     * de las pruebas deja de importar.
+     *
+     * Su mercadería NUNCA se recibe en la corrida: la prueba declara el reparto
+     * y lo borra. Por eso puede usar el artículo con saldo sin moverle nada a
+     * nadie.
+     */
+    await comprobante(`900${sufijo}9`, '2026-09-08', [
+      { productId: conSaldo.id, descripcion: conSaldo.normalizedName, cantidad: '4' },
+    ]);
+
+    /*
      * 7 y 8. Dos ingresos ya asentados, el segundo RETROACTIVO.
      *
      * Hacen falta para poder mirar en el navegador la pantalla que explica las

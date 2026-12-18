@@ -11,6 +11,7 @@ import {
 import { formatARS } from '@/lib/money';
 import { formatDateTimeAr } from '@/lib/datetime';
 import { Programas } from './Programas';
+import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Programas de auditoría' };
 export const dynamic = 'force-dynamic';
@@ -70,6 +71,7 @@ export default async function PaginaProgramas() {
 
   return (
     <main className="contenido">
+      <EnPreparacion />
       <h1>Programas de auditoría</h1>
       <p className="medio">
         Auditorías que salen solas, sin que nadie se acuerde de pedirlas. El colaborador recibe una

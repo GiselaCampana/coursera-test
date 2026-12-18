@@ -28,6 +28,10 @@ test.describe('capturas', () => {
     await page.goto('/admin/compras');
     await page.screenshot({ path: `capturas/02b-admin-compras-${perfil}.png`, fullPage: true });
 
+    /* La puerta de Stock ERP, que es a lo que lleva la tarjeta de la portada. */
+    await page.goto('/stock-erp');
+    await page.screenshot({ path: `capturas/02c-stock-erp-${perfil}.png`, fullPage: true });
+
     await page.goto('/nueva-compra');
     await page.screenshot({ path: 'capturas/03-nueva-compra.png', fullPage: true });
 

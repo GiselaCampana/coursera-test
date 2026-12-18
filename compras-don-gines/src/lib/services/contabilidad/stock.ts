@@ -102,6 +102,8 @@ export async function encolarRecepcionDesdeStock(
       type: true,
       direction: true,
       documentItemId: true,
+      /* Para la compra general repartida: cada asiento dice en qué local entró. */
+      branch: { select: { stockKey: true, code: true } },
     },
     orderBy: { seq: 'asc' },
   });
@@ -140,15 +142,28 @@ export async function encolarRecepcionDesdeStock(
       branch: recibo.document.branch,
       receivedAt: recibo.receivedAt,
       resolution: recibo.resolution,
-      asientos: asientos.map((a) => ({
-        id: a.id,
-        productId: a.productId,
-        quantity: a.quantity,
-        unit: String(a.unit),
-        type: String(a.type),
-        direction: a.direction === 'OUT' ? 'OUT' : 'IN',
-        documentItemId: a.documentItemId,
-      })),
+      asientos: asientos.map((a) => {
+        /*
+         * La sucursal del asiento viaja SÓLO si no es la del comprobante.
+         *
+         * Pasa en una compra general repartida, donde una misma factura deja
+         * entradas en varios locales. En todo lo demás el sobre sale idéntico
+         * al de siempre, que es lo que mantiene válidos los vectores firmados
+         * del contrato.
+         */
+        const propia = a.branch.stockKey ?? a.branch.code;
+        const delComprobante = recibo.document.branch.stockKey ?? recibo.document.branch.code;
+        return {
+          id: a.id,
+          productId: a.productId,
+          quantity: a.quantity,
+          unit: String(a.unit),
+          type: String(a.type),
+          direction: a.direction === 'OUT' ? ('OUT' as const) : ('IN' as const),
+          documentItemId: a.documentItemId,
+          ...(propia !== delComprobante ? { branchStockKey: propia } : {}),
+        };
+      }),
       vinculos: vinculos.map((v) => ({
         remitoItemId: v.deliveryItemId,
         facturaItemId: v.invoiceItemId,

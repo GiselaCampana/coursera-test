@@ -94,6 +94,7 @@ model User {
   vinculosRemitoFactura  StockDeliveryLink[]   @relation("VinculoCreadoPor")
   devolucionesAProveedor StockSupplierReturn[] @relation("DevolucionRegistradaPor")
   recepcionesHabilitadas StockModuleSetting[] @relation("RecepcionesRealesCambiadasPor")
+  repartosDeRecepcion    StockReceiptSplit[]  @relation("RepartoDeRecepcionCargadoPor")
   /* Stock ERP, fase 6 */
   trasladosPreparados  StockTransfer[]      @relation("TrasladoPreparadoPor")
   trasladosDespachados StockTransfer[]      @relation("TrasladoDespachadoPor")
@@ -185,6 +186,7 @@ model Branch {
   alertasDeAuditoria   StockAuditAlert[]
   programasDeAuditoria StockAuditSchedule[]
   incidentesDeAuditoria StockAuditIncident[]
+  repartosDeRecepcion   StockReceiptSplit[]
 }
 
 // ---------------------------------------------------------------------------
@@ -792,6 +794,8 @@ model Document {
   supplierReturn            StockSupplierReturn?  @relation("DevolucionDeLaNota")
   /// Si es la factura original: las salidas por devolución de sus notas de crédito.
   supplierReturnsAsOriginal StockSupplierReturn[] @relation("DevolucionDeLaFactura")
+  /// El reparto entre sucursales, cuando la compra es general.
+  receiptSplits             StockReceiptSplit[]
 }
 
 model DocumentFile {
@@ -981,6 +985,8 @@ model DocumentItem {
   deliveryLinksAsInvoice  StockDeliveryLink[] @relation("VinculoFactura")
   /// Como renglón de REMITO: a qué renglones de factura corresponde.
   deliveryLinksAsDelivery StockDeliveryLink[] @relation("VinculoRemito")
+  /// A qué sucursales se reparte este renglón cuando la compra es general.
+  receiptSplits StockReceiptSplit[]
 }
 
 /// Las clases de gasto que un comprobante puede traer además de mercadería.
@@ -1982,6 +1988,51 @@ model StockReceipt {
   @@index([branchId, receivedAt])
   @@index([resolution])
   @@map("stock_receipt")
+}
+
+/// **A qué sucursales entra un renglón de una compra general.**
+///
+/// Existía la marca —un comprobante podía ser «compra general de la empresa»—
+/// y no existía el reparto: la recepción metía todo en la sucursal donde se
+/// había cargado el papel. Esta tabla es lo que esa marca prometía.
+///
+/// Una fila por renglón y sucursal. Sin filas, el renglón entra entero en la
+/// sucursal del comprobante, que es como funcionó siempre y sigue siendo lo
+/// normal para la entrega directa en el local.
+///
+/// `quantity` está en la **unidad de existencia** del renglón, no en la del
+/// comprobante: es lo que se va a escribir en el libro de esa sucursal. La
+/// suma de las filas de un renglón es exactamente lo que entra por él; esa
+/// regla vive en `src/lib/domain/reparto-de-recepcion.ts` y la comprueba el
+/// servicio antes de escribir, porque una base no puede validar una suma
+/// contra un número que se calcula en otro lado.
+///
+/// Se borra y se reescribe mientras la recepción no se aplicó. Después no:
+/// aplicada la recepción, el reparto es historia y los movimientos del libro
+/// son su prueba.
+model StockReceiptSplit {
+  id             String       @id @default(cuid())
+  documentId     String
+  document       Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentItemId String
+  documentItem   DocumentItem @relation(fields: [documentItemId], references: [id], onDelete: Cascade)
+  branchId       String
+  branch         Branch       @relation(fields: [branchId], references: [id])
+
+  /// En la unidad de existencia del renglón. Tres decimales, como el libro.
+  quantity Decimal @db.Decimal(14, 3)
+
+  createdById String?
+  createdBy   User?    @relation("RepartoDeRecepcionCargadoPor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  /// Una sola cantidad por renglón y sucursal. Lo hace cumplir la base: dos
+  /// filas para la misma sucursal son un reparto que nadie puede leer.
+  @@unique([documentItemId, branchId])
+  @@index([documentId])
+  @@index([branchId])
+  @@map("stock_receipt_split")
 }
 
 enum StockReceiptResolution {
