@@ -469,3 +469,116 @@ describe('el rol administrador que ya existe puede abrir Stock ERP', () => {
     }
   });
 });
+
+/** Corre el SQL que le da al administrador los dos primeros sensibles. */
+async function correrLaMigracionDeUnidadesYActivacion() {
+  const sql = readFileSync(
+    path.join(
+      process.cwd(),
+      'prisma/migrations/20261218040000_permisos_de_unidades_y_activacion/migration.sql',
+    ),
+    'utf8',
+  );
+  const sentencias = sql
+    .split(/;\s*\n/)
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && !x.split('\n').every((l) => l.trim().startsWith('--')));
+  for (const sentencia of sentencias) await prisma.$executeRawUnsafe(sentencia);
+}
+
+/**
+ * **Los dos primeros sensibles, otorgados por decisión de Gisela.**
+ *
+ * Es una excepción deliberada y conviene que se lea como tal. La regla dice
+ * que una capacidad que reinterpreta existencias se otorga a una persona por
+ * una decisión con autor y fecha; no dice que tenga que otorgarse desde una
+ * pantalla. Esta migración ES esa decisión, tomada el 18/12/2026 sobre dos
+ * permisos que **no escriben el libro**: aprobar la unidad de un artículo y
+ * decidir qué maneja cada sucursal.
+ *
+ * Lo que esta prueba vigila es el límite: que la excepción no se derrame. Los
+ * otros nueve siguen afuera, y el que los agregue acá va a tener que explicar
+ * por qué rompió esta prueba.
+ */
+describe('los dos primeros permisos sensibles llegan al administrador que ya existe', () => {
+  /** Un rol como el de producción antes de la migración. */
+  async function adminSinEsosDos() {
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: {
+        permissions: admin.permissions.filter(
+          (p) => p !== 'stockerp.unidades.configurar' && p !== 'stockerp.activacion.habilitar',
+        ),
+      },
+    });
+  }
+
+  it('le da exactamente los dos: aprobar unidades y activar artículos', async () => {
+    await adminSinEsosDos();
+    await correrLaMigracionDeUnidadesYActivacion();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    expect(despues.permissions).toContain('stockerp.unidades.configurar');
+    expect(despues.permissions).toContain('stockerp.activacion.habilitar');
+  });
+
+  it('y NINGUNO de los otros nueve sensibles', async () => {
+    await adminSinEsosDos();
+    /* Y sin ninguno de los nueve, para que el «después» signifique algo. */
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: {
+        permissions: admin.permissions.filter(
+          (p) => !PERMISOS_SENSIBLES_DE_STOCK_ERP.includes(p as never),
+        ),
+      },
+    });
+
+    await correrLaMigracionDeUnidadesYActivacion();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    const otrosNueve = PERMISOS_SENSIBLES_DE_STOCK_ERP.filter(
+      (p) => p !== 'stockerp.unidades.configurar' && p !== 'stockerp.activacion.habilitar',
+    );
+    expect(otrosNueve).toHaveLength(9);
+    for (const permiso of otrosNueve) {
+      expect(despues.permissions, `otorgó el sensible ${permiso}`).not.toContain(permiso);
+    }
+  });
+
+  it('no toca a Operador ni a Cajero, y repetirla no cambia nada', async () => {
+    await correrLaMigracionDeUnidadesYActivacion();
+    const primera = await prisma.role.findMany({ orderBy: { code: 'asc' } });
+    await correrLaMigracionDeUnidadesYActivacion();
+    const segunda = await prisma.role.findMany({ orderBy: { code: 'asc' } });
+
+    expect(segunda.map((r) => [r.code, [...r.permissions].sort()])).toEqual(
+      primera.map((r) => [r.code, [...r.permissions].sort()]),
+    );
+
+    for (const code of ['OPERADOR', 'CAJERO']) {
+      const rol = primera.find((r) => r.code === code);
+      if (!rol) continue;
+      expect(rol.permissions, `${code} aprueba unidades`).not.toContain(
+        'stockerp.unidades.configurar',
+      );
+      expect(rol.permissions, `${code} activa artículos`).not.toContain(
+        'stockerp.activacion.habilitar',
+      );
+    }
+  });
+
+  it('el código sigue diciendo que los once son sensibles', () => {
+    /*
+     * La excepción es de la FILA de producción, no de la regla: un rol nuevo
+     * creado desde Configuración → Roles sigue naciendo sin ninguno de los
+     * once, y la semilla también.
+     */
+    expect(PERMISOS_SENSIBLES_DE_STOCK_ERP).toContain(PERMISSIONS.STOCKERP_UNIDADES_CONFIGURAR);
+    expect(PERMISOS_SENSIBLES_DE_STOCK_ERP).toContain(PERMISSIONS.STOCKERP_ACTIVACION_HABILITAR);
+    expect(ADMIN_PERMISSIONS).not.toContain(PERMISSIONS.STOCKERP_UNIDADES_CONFIGURAR);
+    expect(ADMIN_PERMISSIONS).not.toContain(PERMISSIONS.STOCKERP_ACTIVACION_HABILITAR);
+  });
+});
