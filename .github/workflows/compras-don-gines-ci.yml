@@ -7,6 +7,8 @@ on:
       - envio-facturas-completas-sin-pruebas
       # 16/12/2026: el envío de facturas completas integrado sobre producción.
       - compras-facturas-completas-produccion
+      # 18/12/2026: el vínculo con el maestro de Caja (pedido firmado y pantalla).
+      - compras-vinculo-maestro-caja
       - claude/compras-don-gines-app-xuy4qp
       # La rama candidata: lo que se despliega en la demo pasa por la misma
       # verificación bloqueante que gobierna producción, y no por una más

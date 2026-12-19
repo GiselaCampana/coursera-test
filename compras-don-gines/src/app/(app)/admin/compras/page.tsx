@@ -1,13 +1,13 @@
-import type { Metadata } from 'next';
-import Link from 'next/link';
-import { requireUserOrRedirect, hasPermission } from '@/lib/auth/session';
-import { PERMISSIONS } from '@/lib/auth/permissions';
-import { exigirPerfilAdministrativo } from '@/lib/auth/perfiles';
-import { getDashboard } from '@/lib/services/reports';
-import { formatARS } from '@/lib/money';
+import type { Metadata } from "next";
+import Link from "next/link";
+import { requireUserOrRedirect, hasPermission } from "@/lib/auth/session";
+import { PERMISSIONS } from "@/lib/auth/permissions";
+import { exigirPerfilAdministrativo } from "@/lib/auth/perfiles";
+import { getDashboard } from "@/lib/services/reports";
+import { formatARS } from "@/lib/money";
 
-export const metadata: Metadata = { title: 'Compras' };
-export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: "Compras" };
+export const dynamic = "force-dynamic";
 
 /**
  * **El área de Compras, con sus tres trabajos arriba.**
@@ -37,7 +37,11 @@ export default async function PaginaAreaCompras() {
   const puedeVerPagos = hasPermission(user, PERMISSIONS.PAGOS_VER);
   const puedeVerPrecios = hasPermission(user, PERMISSIONS.PRECIOS_VER);
   const puedeVerReportes = hasPermission(user, PERMISSIONS.REPORTES_VER);
-  const puedeVerComprobantes = hasPermission(user, PERMISSIONS.COMPROBANTES_VER);
+  const puedeVerComprobantes = hasPermission(
+    user,
+    PERMISSIONS.COMPROBANTES_VER,
+  );
+  const puedeVincular = hasPermission(user, PERMISSIONS.PRODUCTOS_GESTIONAR);
 
   const vencimientos = data.vencidos.cantidad + data.venceHoy.cantidad;
 
@@ -49,8 +53,8 @@ export default async function PaginaAreaCompras() {
       <h1>Compras</h1>
       <p className="medio">
         {user.scopeAllBranches
-          ? 'Estás viendo las tres sucursales.'
-          : `Sucursal ${user.branchName ?? 'sin asignar'}.`}
+          ? "Estás viendo las tres sucursales."
+          : `Sucursal ${user.branchName ?? "sin asignar"}.`}
       </p>
 
       {/* Los tres trabajos. El primero es el que más se usa, así que va primero
@@ -64,7 +68,9 @@ export default async function PaginaAreaCompras() {
                 <span className="fila-dato-titulo">Cargar una factura</span>
               </div>
               <div className="fila-dato-meta">
-                <span>Sacale una foto al comprobante y revisá lo que se leyó.</span>
+                <span>
+                  Sacale una foto al comprobante y revisá lo que se leyó.
+                </span>
               </div>
             </Link>
           </li>
@@ -72,7 +78,10 @@ export default async function PaginaAreaCompras() {
 
         {puedeVerPrecios || puedeVerReportes ? (
           <li>
-            <Link href={puedeVerPrecios ? '/precios' : '/compras'} className="fila-dato">
+            <Link
+              href={puedeVerPrecios ? "/precios" : "/compras"}
+              className="fila-dato"
+            >
               <div className="fila-dato-cabecera">
                 <span className="fila-dato-titulo">Revisar costos</span>
                 {data.productosConAumento > 0 && puedeVerPrecios ? (
@@ -82,8 +91,12 @@ export default async function PaginaAreaCompras() {
                 ) : null}
               </div>
               <div className="fila-dato-meta">
-                <span>Costo por artículo, variaciones y precios sugeridos.</span>
-                <span>Comprado este mes {formatARS(data.comprasDelMes.importe)}</span>
+                <span>
+                  Costo por artículo, variaciones y precios sugeridos.
+                </span>
+                <span>
+                  Comprado este mes {formatARS(data.comprasDelMes.importe)}
+                </span>
               </div>
             </Link>
           </li>
@@ -95,18 +108,22 @@ export default async function PaginaAreaCompras() {
               <div className="fila-dato-cabecera">
                 <span className="fila-dato-titulo">Consultar vencimientos</span>
                 {vencimientos > 0 ? (
-                  <span className="fila-dato-importe negativo">{vencimientos}</span>
+                  <span className="fila-dato-importe negativo">
+                    {vencimientos}
+                  </span>
                 ) : null}
               </div>
               <div className="fila-dato-meta">
                 <span>
-                  Vencidos {data.vencidos.cantidad} · {formatARS(data.vencidos.importe)}
+                  Vencidos {data.vencidos.cantidad} ·{" "}
+                  {formatARS(data.vencidos.importe)}
                 </span>
                 <span>
-                  Vence hoy {data.venceHoy.cantidad} · {formatARS(data.venceHoy.importe)}
+                  Vence hoy {data.venceHoy.cantidad} ·{" "}
+                  {formatARS(data.venceHoy.importe)}
                 </span>
                 <span>
-                  Próximos 7 días {data.proximosSieteDias.cantidad} ·{' '}
+                  Próximos 7 días {data.proximosSieteDias.cantidad} ·{" "}
                   {formatARS(data.proximosSieteDias.importe)}
                 </span>
               </div>
@@ -116,7 +133,10 @@ export default async function PaginaAreaCompras() {
 
         {puedeVerComprobantes ? (
           <li>
-            <Link href="/comprobantes?estado=REQUIERE_REVISION" className="fila-dato">
+            <Link
+              href="/comprobantes?estado=REQUIERE_REVISION"
+              className="fila-dato"
+            >
               <div className="fila-dato-cabecera">
                 <span className="fila-dato-titulo">Comprobantes a revisar</span>
                 {data.pendientesDeRevision > 0 ? (
@@ -128,8 +148,29 @@ export default async function PaginaAreaCompras() {
               <div className="fila-dato-meta">
                 <span>
                   {data.pendientesDeRevision === 0
-                    ? 'No hay nada esperando revisión.'
-                    : 'Los que no cerraron solos y esperan que alguien los mire.'}
+                    ? "No hay nada esperando revisión."
+                    : "Los que no cerraron solos y esperan que alguien los mire."}
+                </span>
+              </div>
+            </Link>
+          </li>
+        ) : null}
+
+        {/* 18/12/2026: el vínculo con el maestro de Caja, sin el que ningún costo viaja. */}
+        {puedeVincular ? (
+          <li>
+            <Link
+              href="/admin/compras/vinculos"
+              className="fila-dato"
+              data-prueba="enlace-vinculos"
+            >
+              <div className="fila-dato-cabecera">
+                <span className="fila-dato-titulo">Vincular con Caja</span>
+              </div>
+              <div className="fila-dato-meta">
+                <span>
+                  Atar cada artículo a su artículo de Caja para que su costo
+                  llegue.
                 </span>
               </div>
             </Link>
@@ -151,15 +192,15 @@ export default async function PaginaAreaCompras() {
           <h2>Si la lectura de la foto falla</h2>
         </div>
         <p className="mb-chico">
-          La factura se carga igual: en la pantalla de carga se puede escribir todo a
-          mano, y los importes se pueden corregir renglón por renglón antes de
-          confirmar. Un comprobante no queda confirmado mientras le falte un importe,
-          aunque el total cierre.
+          La factura se carga igual: en la pantalla de carga se puede escribir
+          todo a mano, y los importes se pueden corregir renglón por renglón
+          antes de confirmar. Un comprobante no queda confirmado mientras le
+          falte un importe, aunque el total cierre.
         </p>
         {hasPermission(user, PERMISSIONS.COMPROBANTES_CARGAR) ? (
           <p className="mb0 chico">
-            Para saber <em>por qué</em> una foto se lee mal sin guardar nada, está{' '}
-            <Link href="/diagnostico">Diagnóstico de lectura</Link>.
+            Para saber <em>por qué</em> una foto se lee mal sin guardar nada,
+            está <Link href="/diagnostico">Diagnóstico de lectura</Link>.
           </p>
         ) : null}
       </div>
