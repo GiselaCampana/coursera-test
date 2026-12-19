@@ -136,6 +136,13 @@ export const AREAS_DE_STOCK: AreaDeStock[] = [
   },
   {
     grupo: 'Control y configuración',
+    ruta: '/stock-erp/interruptores',
+    titulo: 'Interruptores del módulo',
+    descripcion: 'Qué partes de Stock ERP escriben el libro de existencias, y quién las encendió.',
+    permisos: [PERMISSIONS.STOCKERP_MODULO_CONFIGURAR],
+  },
+  {
+    grupo: 'Control y configuración',
     ruta: '/stock-erp/unidades',
     titulo: 'Unidades',
     descripcion: 'En qué unidad se cuenta cada artículo, y las diferencias con el proveedor.',

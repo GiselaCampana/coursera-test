@@ -185,4 +185,5 @@ jobs:
             tests/e2e/stock-erp-consultas.spec.ts \
             tests/e2e/stock-erp-traslados.spec.ts \
             tests/e2e/stock-erp-correcciones.spec.ts \
+            tests/e2e/stock-erp-interruptores.spec.ts \
             tests/e2e/admin-compras.spec.ts

@@ -9,6 +9,10 @@ import {
   cambiarInterruptorDeRecepciones,
   interruptorDeRecepcionesReales,
 } from '@/lib/services/stock-erp-recepcion';
+import {
+  panelDeInterruptores,
+  cambiarUnInterruptor,
+} from '@/lib/services/stock-erp-interruptores';
 import { AUDIT_ACTIONS } from '@/lib/services/audit';
 import { PERMISSIONS, PERMISOS_SENSIBLES_DE_STOCK_ERP } from '@/lib/auth/permissions';
 import {
@@ -965,5 +969,143 @@ describe('los cuatro interruptores reales, como conjunto', () => {
     }
     const actual = await estado();
     for (const c of COLUMNAS) expect(actual[c], `${c} sigue apagado`).toBe(false);
+  });
+});
+
+/* ========================================================================== *
+ * El panel: dónde se encienden, que es lo que faltaba
+ * ========================================================================== */
+
+/**
+ * **La pantalla que no existía.**
+ *
+ * Los cuatro interruptores tenían servicio, permiso, motivo obligatorio y
+ * auditoría desde su fase. Lo que no tenían era dónde tocarlos: todas las
+ * pantallas MOSTRABAN el estado y ninguna lo cambiaba, así que el módulo no se
+ * podía poner en marcha desde la aplicación por más permisos que tuviera una
+ * persona. Se descubrió al explicarle a Gisela cómo inaugurar el inventario.
+ *
+ * Lo que se prueba acá no es el dibujo: es que la puerta nueva no afloje
+ * ninguna de las reglas que ya existían.
+ */
+describe('el panel de interruptores', () => {
+  it('lista los cuatro, con lo que habilita cada uno, y todos arrancan apagados', async () => {
+    const panel = await panelDeInterruptores(jefeDeModulo);
+
+    expect(panel.map((i) => i.nombre)).toEqual([
+      'APERTURAS',
+      'RECEPCIONES',
+      'TRASLADOS',
+      'CORRECCIONES',
+    ]);
+    for (const i of panel) {
+      expect(i.encendido, `${i.nombre} nació encendido`).toBe(false);
+      expect(i.titulo.length).toBeGreaterThan(0);
+      expect(i.queHabilita.length).toBeGreaterThan(20);
+      expect(i.cambiadoPor).toBeNull();
+    }
+    /* El de recepciones lleva la advertencia que importa. */
+    const recepciones = panel.find((i) => i.nombre === 'RECEPCIONES')!;
+    expect(recepciones.advertencia).toMatch(/sólo crece/i);
+  });
+
+  it('para MIRARLO también hace falta el permiso', async () => {
+    /*
+     * Deliberado: para quien no puede cambiar nada, una lista de qué partes
+     * escriben el libro no es información útil, es un mapa de dónde apretar.
+     */
+    await expect(panelDeInterruptores(sinPermiso)).rejects.toThrow(/modulo\.configurar|permiso/i);
+  });
+
+  it('cambiar uno exige motivo escrito', async () => {
+    await expect(
+      cambiarUnInterruptor(jefeDeModulo, { cual: 'APERTURAS', encender: true, motivo: '   ' }),
+    ).rejects.toThrow(/por qué|motivo/i);
+
+    const panel = await panelDeInterruptores(jefeDeModulo);
+    expect(panel.find((i) => i.nombre === 'APERTURAS')!.encendido).toBe(false);
+  });
+
+  it('sin el permiso no se cambia nada, aunque el pedido llegue derecho al servicio', async () => {
+    await expect(
+      cambiarUnInterruptor(sinPermiso, {
+        cual: 'APERTURAS',
+        encender: true,
+        motivo: 'Prueba: no debería poder.',
+      }),
+    ).rejects.toThrow(/modulo\.configurar|permiso/i);
+
+    const crudo = await estadoCrudo();
+    expect(crudo[0]?.realOpeningEnabled ?? false).toBe(false);
+  });
+
+  it('un interruptor que no existe se rechaza', async () => {
+    await expect(
+      cambiarUnInterruptor(jefeDeModulo, {
+        cual: 'VENTAS',
+        encender: true,
+        motivo: 'Prueba: no existe.',
+      }),
+    ).rejects.toThrow(/no existe/i);
+  });
+
+  it('encender uno NO enciende los otros tres', async () => {
+    /* El hallazgo que esta prueba cuida: un panel que reparte mal encendería
+       de más, y «de más» acá significa escribir el libro sin que nadie lo
+       haya decidido. */
+    await cambiarUnInterruptor(jefeDeModulo, {
+      cual: 'TRASLADOS',
+      encender: true,
+      motivo: 'Prueba: sólo traslados.',
+    });
+
+    const panel = await panelDeInterruptores(jefeDeModulo);
+    expect(panel.find((i) => i.nombre === 'TRASLADOS')!.encendido).toBe(true);
+    for (const otro of ['APERTURAS', 'RECEPCIONES', 'CORRECCIONES'] as const) {
+      expect(panel.find((i) => i.nombre === otro)!.encendido, `se encendió ${otro}`).toBe(false);
+    }
+  });
+
+  it('el panel dice quién lo dejó así, cuándo y por qué', async () => {
+    await cambiarUnInterruptor(jefeDeModulo, {
+      cual: 'CORRECCIONES',
+      encender: true,
+      motivo: 'Prueba: arranca el control de mermas.',
+    });
+
+    const correcciones = (await panelDeInterruptores(jefeDeModulo)).find(
+      (i) => i.nombre === 'CORRECCIONES',
+    )!;
+    expect(correcciones.encendido).toBe(true);
+    expect(correcciones.cambiadoPor).toBe(escenario.admin.name);
+    expect(correcciones.cambiadoEl).toBeInstanceOf(Date);
+    expect(correcciones.motivo).toMatch(/control de mermas/i);
+  });
+
+  it('encender y apagar deja las dos vueltas en la auditoría', async () => {
+    await cambiarUnInterruptor(jefeDeModulo, {
+      cual: 'APERTURAS',
+      encender: true,
+      motivo: 'Prueba: las tres sucursales están contadas.',
+    });
+    await cambiarUnInterruptor(jefeDeModulo, {
+      cual: 'APERTURAS',
+      encender: false,
+      motivo: 'Prueba: terminó la carga.',
+    });
+
+    const registros = await prisma.auditLog.findMany({
+      where: { action: AUDIT_ACTIONS.STOCKERP_INTERRUPTOR_CAMBIADO },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(registros.length).toBeGreaterThanOrEqual(2);
+    const ultimos = registros.slice(-2);
+    expect(JSON.stringify(ultimos[0].after)).toMatch(/true/);
+    expect(JSON.stringify(ultimos[1].after)).toMatch(/false/);
+    expect(JSON.stringify(ultimos[1].after)).toMatch(/terminó la carga/i);
+
+    /* Y el libro quedó apagado al final, que es lo que el apagado promete. */
+    const panel = await panelDeInterruptores(jefeDeModulo);
+    expect(panel.find((i) => i.nombre === 'APERTURAS')!.encendido).toBe(false);
   });
 });

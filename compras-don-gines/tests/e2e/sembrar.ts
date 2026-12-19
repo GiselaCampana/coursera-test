@@ -172,6 +172,16 @@ async function sembrarCon(prisma: PrismaClient) {
            */
           PERMISSIONS.STOCKERP_RECEPCION_CONFIRMAR,
           /*
+           * Encender y apagar las partes del módulo.
+           *
+           * Es sensible y tampoco viene en `ADMIN_PERMISSIONS`. Se otorga acá
+           * para poder ejercitar en el navegador la pantalla de interruptores,
+           * que es donde el módulo se pone en marcha. El administrador de
+           * fábrica sigue sin él, y eso es lo que permite comprobar que a él
+           * la pantalla le dice que no.
+           */
+          PERMISSIONS.STOCKERP_MODULO_CONFIGURAR,
+          /*
            * Fase 6: despachar y recibir traslados.
            *
            * Los dos son sensibles y por eso tampoco vienen en

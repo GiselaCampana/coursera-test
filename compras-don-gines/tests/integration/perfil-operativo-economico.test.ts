@@ -582,3 +582,106 @@ describe('los dos primeros permisos sensibles llegan al administrador que ya exi
     expect(ADMIN_PERMISSIONS).not.toContain(PERMISSIONS.STOCKERP_ACTIVACION_HABILITAR);
   });
 });
+
+/** Corre el SQL de la tanda 2: encender el módulo y confirmar aperturas. */
+async function correrLaMigracionDeLaTanda2() {
+  const sql = readFileSync(
+    path.join(
+      process.cwd(),
+      'prisma/migrations/20261219060000_permisos_para_inaugurar_el_inventario/migration.sql',
+    ),
+    'utf8',
+  );
+  const sentencias = sql
+    .split(/;\s*\n/)
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && !x.split('\n').every((l) => l.trim().startsWith('--')));
+  for (const sentencia of sentencias) await prisma.$executeRawUnsafe(sentencia);
+}
+
+/**
+ * **La tanda 2: los dos que hacen falta para inaugurar el inventario.**
+ *
+ * Van juntos porque separados no sirven: confirmar una apertura real exige el
+ * interruptor encendido, y encender el interruptor sin poder confirmar deja el
+ * módulo abierto sin que nadie lo use.
+ *
+ * Lo que esta prueba vigila es que la excepción siga siendo una excepción
+ * contada: cuatro de los once otorgados, siete afuera.
+ */
+describe('los permisos para inaugurar el inventario llegan al administrador que ya existe', () => {
+  async function adminSinLosDeLaTanda2() {
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: {
+        permissions: admin.permissions.filter(
+          (p) => p !== 'stockerp.modulo.configurar' && p !== 'stockerp.apertura.confirmar',
+        ),
+      },
+    });
+  }
+
+  it('le da encender el módulo y confirmar la apertura', async () => {
+    await adminSinLosDeLaTanda2();
+    await correrLaMigracionDeLaTanda2();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    expect(despues.permissions).toContain('stockerp.modulo.configurar');
+    expect(despues.permissions).toContain('stockerp.apertura.confirmar');
+  });
+
+  it('y ninguno de los siete que siguen afuera', async () => {
+    const admin = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    await prisma.role.update({
+      where: { code: 'ADMIN' },
+      data: {
+        permissions: admin.permissions.filter(
+          (p) => !PERMISOS_SENSIBLES_DE_STOCK_ERP.includes(p as never),
+        ),
+      },
+    });
+
+    await correrLaMigracionDeLaTanda2();
+
+    const despues = await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } });
+    /*
+     * Los otorgados por migración son cuatro: los dos de la tanda 1 —aprobar
+     * unidades y activar artículos— y los dos de ésta. Los siete restantes
+     * escriben el libro y se otorgan cuando Gisela lo decida, uno por uno.
+     */
+    const otorgados = [
+      'stockerp.unidades.configurar',
+      'stockerp.activacion.habilitar',
+      'stockerp.modulo.configurar',
+      'stockerp.apertura.confirmar',
+    ];
+    const afuera = PERMISOS_SENSIBLES_DE_STOCK_ERP.filter((p) => !otorgados.includes(p));
+    expect(afuera).toHaveLength(7);
+    for (const permiso of afuera) {
+      expect(despues.permissions, `otorgó el sensible ${permiso}`).not.toContain(permiso);
+    }
+  });
+
+  it('no toca a Operador ni a Cajero, y repetirla no cambia nada', async () => {
+    await correrLaMigracionDeLaTanda2();
+    const primera = await prisma.role.findMany({ orderBy: { code: 'asc' } });
+    await correrLaMigracionDeLaTanda2();
+    const segunda = await prisma.role.findMany({ orderBy: { code: 'asc' } });
+
+    expect(segunda.map((r) => [r.code, [...r.permissions].sort()])).toEqual(
+      primera.map((r) => [r.code, [...r.permissions].sort()]),
+    );
+
+    for (const code of ['OPERADOR', 'CAJERO']) {
+      const rol = primera.find((r) => r.code === code);
+      if (!rol) continue;
+      expect(rol.permissions, `${code} enciende el módulo`).not.toContain(
+        'stockerp.modulo.configurar',
+      );
+      expect(rol.permissions, `${code} confirma aperturas`).not.toContain(
+        'stockerp.apertura.confirmar',
+      );
+    }
+  });
+});

@@ -106,15 +106,31 @@ describe('las áreas de Stock ERP', () => {
   it('5. al administrador no le ofrece lo sensible, que no hereda por ser administrador', () => {
     const suyas = AREAS_DE_STOCK.filter((a) => puedeAbrir(ADMIN_PERMISSIONS, a)).map((a) => a.ruta);
 
-    /* Unidades se abre con un permiso sensible: el rol administrador no lo trae. */
-    expect(suyas).not.toContain('/stock-erp/unidades');
-    /* Pero el resto del módulo sí: catorce de quince. */
-    expect(suyas.length).toBe(AREAS_DE_STOCK.length - 1);
+    /*
+     * Las dos pantallas que SÓLO se abren con un permiso sensible: configurar
+     * unidades y los interruptores del módulo. El rol administrador de fábrica
+     * no trae ninguno de los dos, así que no las ve.
+     *
+     * La cuenta se deriva de la lista y no se escribe a mano: cuando se agregó
+     * la de interruptores, un «catorce de quince» escrito a mano falló por el
+     * motivo equivocado —parecía un permiso de más y era una pantalla nueva—.
+     */
+    const soloConSensible = AREAS_DE_STOCK.filter((a) =>
+      a.permisos.every((p) => PERMISOS_SENSIBLES_DE_STOCK_ERP.includes(p)),
+    ).map((a) => a.ruta);
+
+    expect(soloConSensible.sort()).toEqual(
+      ['/stock-erp/interruptores', '/stock-erp/unidades'].sort(),
+    );
+    for (const ruta of soloConSensible) expect(suyas).not.toContain(ruta);
+    expect(suyas.length).toBe(AREAS_DE_STOCK.length - soloConSensible.length);
 
     const sensiblesQueAbren = PERMISOS_QUE_ABREN_STOCK.filter((p) =>
       PERMISOS_SENSIBLES_DE_STOCK_ERP.includes(p),
+    ).sort();
+    expect(sensiblesQueAbren).toEqual(
+      [PERMISSIONS.STOCKERP_UNIDADES_CONFIGURAR, PERMISSIONS.STOCKERP_MODULO_CONFIGURAR].sort(),
     );
-    expect(sensiblesQueAbren).toEqual([PERMISSIONS.STOCKERP_UNIDADES_CONFIGURAR]);
   });
 
   it('6. todos los permisos del índice son de Stock ERP y todos los grupos se usan', () => {
