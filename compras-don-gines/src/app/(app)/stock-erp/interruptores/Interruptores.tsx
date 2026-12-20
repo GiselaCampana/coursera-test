@@ -6,7 +6,7 @@ import { formatCorteAr } from '@/lib/datetime';
 import { cambiarElInterruptorDelModulo, type Resultado } from './acciones';
 
 /**
- * **Los cuatro interruptores, uno debajo del otro.**
+ * **Los cinco interruptores, uno debajo del otro.**
  *
  * Cada tarjeta dice tres cosas antes de ofrecer el botón: en qué estado está,
  * qué habilita cuando está encendido, y quién lo dejó así y cuándo. Lo último

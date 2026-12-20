@@ -75,6 +75,13 @@ const ESPERADAS_DE_STOCK_ERP = [
    * sin ella el renglón sigue entrando entero en la sucursal del comprobante.
    */
   '20261217150000_stock_erp_reparto_de_recepcion',
+  /*
+   * Las ventas descuentan. El valor del enum va solo en su propia migración
+   * —PostgreSQL no deja usarlo en la transacción que lo agrega— y la que sigue
+   * trae el quinto interruptor, la bandeja de eventos y las puertas de la base.
+   */
+  '20261221020000_stock_erp_ventas_estado',
+  '20261221030000_stock_erp_ventas_descuentan',
 ];
 
 function migraciones(): string[] {

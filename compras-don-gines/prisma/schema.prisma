@@ -116,6 +116,8 @@ model User {
   recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
   ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
   correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
+  /* Stock ERP, fase 9: las ventas descuentan */
+  ventasHabilitadas       StockModuleSetting[] @relation("VentasRealesCambiadasPor")
 
   revisionesDePrecioPedidas   PriceReview[] @relation("RevisionDePrecioPedidaPor")
   revisionesDePrecioDecididas PriceReview[] @relation("RevisionDePrecioDecididaPor")
@@ -187,6 +189,8 @@ model Branch {
   programasDeAuditoria StockAuditSchedule[]
   incidentesDeAuditoria StockAuditIncident[]
   repartosDeRecepcion   StockReceiptSplit[]
+  // --- Stock ERP (fase 9): las ventas descuentan --------------------------
+  movimientosDeVenta    StockSaleEvent[]
 }
 
 // ---------------------------------------------------------------------------
@@ -549,6 +553,8 @@ model Product {
   alertasDeAuditoria StockAuditAlert[]
   enProgramasDeAuditoria StockAuditScheduleItem[]
   incidentesDeAuditoria  StockAuditIncident[]
+  // --- Stock ERP (fase 9): las ventas descuentan --------------------------
+  movimientosDeVenta     StockSaleEvent[]
 
   @@index([normalizedName])
   @@index([familyId])
@@ -1725,6 +1731,9 @@ enum StockOperationKind {
   REVERSION
   /// Salida física de una nota de crédito por devolución al proveedor.
   DEVOLUCION_PROVEEDOR
+  /// Una venta confirmada en Ventas y Caja, que descuenta del libro. También la
+  /// devolución de un cliente, que vuelve a entrar por el mismo camino.
+  VENTA
 }
 
 enum StockCountSessionStatus {
@@ -2101,11 +2110,152 @@ model StockModuleSetting {
   correctionsChangedAt   DateTime?
   correctionsReason      String?
 
+  /// **Las ventas de Ventas y Caja descuentan del libro.**
+  ///
+  /// El quinto, y el que cierra el círculo. Los comentarios de los otros cuatro
+  /// dicen todos la misma frase —«mientras las ventas no descuenten no hay con
+  /// qué verificar nada contra la góndola»—, y éste es el interruptor que la
+  /// saca. Un saldo que sólo sube no es un inventario: es una cuenta que crece
+  /// sola.
+  ///
+  /// Nace apagado, como los otros, y por la misma razón: encenderlo hace que
+  /// cada venta confirmada en una caja mueva un saldo real. Antes de encenderlo
+  /// la sucursal tiene que tener su apertura confirmada y sus recepciones al
+  /// día, o el primer día de ventas deja la mitad de los artículos esperando un
+  /// saldo que nunca se cargó.
+  ///
+  /// **El orden importa.** Primero se enciende acá, y recién después se activa
+  /// la conexión del lado de Ventas: su punto de corte decide qué ventas se
+  /// mandan, y lo anterior al corte queda excluido para siempre. Al revés, las
+  /// ventas del primer rato llegarían con el interruptor apagado, volverían
+  /// rechazadas y se quedarían esperando en su bandeja.
+  realSalesEnabled Boolean @default(false)
+  salesChangedById String?
+  salesChangedBy   User?   @relation("VentasRealesCambiadasPor", fields: [salesChangedById], references: [id], onDelete: SetNull)
+  salesChangedAt   DateTime?
+  salesReason      String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([unica])
   @@map("stock_module_setting")
+}
+
+/// En qué quedó un movimiento que mandó Ventas y Caja.
+enum StockSaleEventState {
+  /// Se asentó en el libro. Es el final.
+  APLICADO
+  /// Llegó, todavía no se puede aplicar, y **no se pierde**.
+  ///
+  /// Falta algo de este lado: el artículo sin vincular al maestro, la sucursal
+  /// sin apertura, el interruptor apagado, el saldo que no alcanza. Ventas lo
+  /// conserva pendiente en su bandeja y lo reintenta; cuando lo que falta se
+  /// carga, el reintento lo aplica. Por eso se contesta un rechazo
+  /// **temporal**: aceptarlo y archivarlo haría que Ventas lo diera por hecho y
+  /// dejara de reintentar, con la mercadería vendida y el saldo quieto.
+  EN_ESPERA
+  /// Llegó, está bien, y **no mueve el saldo vendible**. Es una decisión, no una
+  /// espera.
+  ///
+  /// El caso es la devolución de un cliente que vuelve rota o a revisar: la
+  /// mercadería entró al local pero no a la góndola, así que sumarla al saldo
+  /// diría que hay para vender algo que no se puede vender. Ventas recibe
+  /// «aplicado» —la decisión es definitiva y no hay nada que reintentar— y acá
+  /// queda la fila diciendo qué llegó y por qué no sumó.
+  SIN_EFECTO
+  /// No se va a aplicar nunca: el contenido no corresponde a este sistema.
+  RECHAZADO
+}
+
+/// **Un movimiento de stock que mandó Ventas y Caja.**
+///
+/// La caja es la que sabe qué se vendió; Compras es la que lleva el libro. Cada
+/// renglón de cada venta confirmada llega acá como un sobre firmado del contrato
+/// `stock.movimientos` v1, y de acá sale —o no— un asiento en el libro.
+///
+/// La fila se escribe **siempre**, se aplique o no. Es lo que hace que «se
+/// vendieron 47 kilos de panceta que el libro no tiene» sea una pregunta con
+/// respuesta en vez de un hueco: cada evento queda con lo que vino, a qué se
+/// pudo resolver, en qué estado quedó y por qué.
+model StockSaleEvent {
+  id String @id @default(cuid())
+
+  /// La clave de idempotencia que manda Caja: la identidad del hecho.
+  ///
+  /// El mismo renglón de la misma venta reenviado trae la misma clave, y se
+  /// aplica una sola vez. Es la única garantía de que un corte de red en el
+  /// medio no descuente la mercadería dos veces.
+  idempotencyKey String @unique
+
+  contract        String
+  contractVersion Int
+  /// `STOCK_OUT` o `STOCK_IN`, tal como lo nombra el contrato de Ventas.
+  eventType       String
+  ambiente        String
+  /// Lo que el emisor declara: un movimiento de un entorno de pruebas.
+  sintetico       Boolean
+
+  saleId     String
+  saleLineId String?
+  /// La devolución que lo originó, cuando el movimiento es una entrada.
+  returnId   String?
+
+  /// El código de sucursal **tal como vino**, y la sucursal a la que se resolvió.
+  ///
+  /// Se guardan los dos a propósito: sin el código crudo, un evento que no se
+  /// pudo resolver no dice a qué sucursal quiso ir.
+  branchCode String
+  branchId   String?
+  branch     Branch? @relation(fields: [branchId], references: [id])
+
+  /// El PLU **tal como vino**, el identificador estable del artículo si viajó, y
+  /// el artículo de Compras al que se resolvió.
+  ///
+  /// El PLU es un número de catálogo: se le cambia a un artículo y se le
+  /// reasigna a otro. Un movimiento que viaje sólo con él descuenta del artículo
+  /// que hoy tiene ese número, que puede no ser el que se vendió, y eso no se
+  /// nota. Es la misma lección que ya está escrita en el contrato de costos.
+  pluRecibido      String
+  ventasArticuloId String?
+  productId        String?
+  product          Product? @relation(fields: [productId], references: [id])
+
+  direction StockDirection
+  unit      StockUnit
+  quantity  Decimal @db.Decimal
+  /// `SALE`, `RETURN`, `REPLACEMENT` o `IMPLEMENTATION_ADJUSTMENT`.
+  reason    String
+
+  /// Cuándo ocurrió la venta. **No** es cuándo llegó el aviso.
+  occurredAt DateTime
+  receivedAt DateTime @default(now())
+  /// Cuántas veces llegó. Un reintento no escribe una fila nueva.
+  intentos   Int      @default(1)
+
+  estado StockSaleEventState
+  /// Por qué quedó esperando o rechazado. Nunca lleva la firma ni el secreto.
+  motivo String?
+
+  operationId String?         @unique
+  operation   StockOperation? @relation(fields: [operationId], references: [id], onDelete: SetNull)
+  /// El asiento que escribió, cuando lo escribió.
+  ledgerId    String?         @unique
+
+  /// El sobre como llegó, **sin la firma**.
+  ///
+  /// La firma no se guarda ni se audita, igual que del otro lado: es el único
+  /// dato del sobre que, guardado, se vuelve un secreto más que cuidar.
+  sobre Json
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([estado, receivedAt])
+  @@index([saleId])
+  @@index([productId, branchId])
+  @@index([branchId, occurredAt])
+  @@map("stock_sale_event")
 }
 
 /// El estado de un artículo **en una sucursal**. El corazón de la activación
@@ -2214,6 +2364,8 @@ model StockOperation {
   ajusteReversado   StockCountLine?  @relation("AjusteReversado")
   receipt       StockReceipt?
   supplierReturn StockSupplierReturn?
+  /// El movimiento de Ventas y Caja que la originó, cuando vino de una venta.
+  movimientoDeVenta StockSaleEvent?
 
   @@index([kind, appliedAt])
   @@index([documentId])

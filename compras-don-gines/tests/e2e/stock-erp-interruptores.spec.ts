@@ -4,7 +4,7 @@ import { ingresar, sinScrollHorizontal } from './ayudas';
 /**
  * **La pantalla donde el módulo se pone en marcha.**
  *
- * Los cuatro interruptores existían desde su fase —con permiso, motivo
+ * Los cinco interruptores existen desde su fase —con permiso, motivo
  * obligatorio y auditoría— y no había dónde tocarlos: todas las pantallas
  * mostraban el estado y ninguna lo cambiaba. Se descubrió explicando cómo
  * inaugurar el inventario, que era imposible de terminar.
@@ -61,9 +61,9 @@ test.describe('los interruptores del módulo', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Interruptores del módulo');
 
     const tarjetas = page.locator('[data-prueba="interruptor-del-modulo"]');
-    await expect(tarjetas).toHaveCount(4);
+    await expect(tarjetas).toHaveCount(5);
 
-    for (const nombre of ['APERTURAS', 'RECEPCIONES', 'TRASLADOS', 'CORRECCIONES']) {
+    for (const nombre of ['APERTURAS', 'RECEPCIONES', 'VENTAS', 'TRASLADOS', 'CORRECCIONES']) {
       const tarjeta = page.locator(`[data-interruptor="${nombre}"]`);
       await expect(tarjeta, nombre).toHaveAttribute('data-encendido', 'no');
       await expect(tarjeta.locator('[data-prueba="estado"]')).toHaveText('apagado');
@@ -77,6 +77,17 @@ test.describe('los interruptores del módulo', () => {
     await expect(
       page.locator('[data-interruptor="RECEPCIONES"] [data-prueba="advertencia"]'),
     ).toContainText(/sólo crece/i);
+
+    /*
+     * Y el de ventas, la suya: el orden en que se enciende.
+     *
+     * Encenderlo después de activar la conexión del otro lado deja las ventas
+     * del primer rato rechazadas y esperando, así que esa frase tiene que estar
+     * a la vista de quien va a tocar el interruptor y no en un documento.
+     */
+    await expect(
+      page.locator('[data-interruptor="VENTAS"] [data-prueba="advertencia"]'),
+    ).toContainText(/ANTES de activar la conexión/i);
 
     await page.screenshot({
       path: `test-results/capturas/interruptores-${info.project.name}.png`,

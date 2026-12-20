@@ -95,6 +95,18 @@ export const AUDIT_ACTIONS = {
   STOCKERP_BLOQUEADO_UNIDAD: 'stockerp.bloqueado_por_unidad',
   STOCKERP_INTERRUPTOR_CAMBIADO: 'stockerp.interruptor_cambiado',
 
+  /* --- Stock ERP, fase 9: las ventas descuentan ------------------------ */
+  /**
+   * Una venta de Ventas y Caja movió el saldo.
+   *
+   * Se registra sin usuario a propósito: no hubo ninguna persona de Compras en
+   * el medio, el actor es la otra aplicación. Lo que queda escrito es qué se
+   * movió y de qué venta salió, nunca la firma del sobre.
+   */
+  STOCKERP_VENTA_ASENTADA: 'stockerp.venta_asentada',
+  /** Se encendió o se apagó el interruptor de ventas reales. */
+  STOCKERP_VENTAS_INTERRUPTOR: 'stockerp.ventas_interruptor',
+
   /* --- Stock ERP, fase 4: la recepción de una compra ------------------- */
   /**
    * Se decidió qué pasa con la mercadería de un comprobante.

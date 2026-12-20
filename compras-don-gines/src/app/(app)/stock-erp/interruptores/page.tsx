@@ -11,12 +11,12 @@ export const dynamic = 'force-dynamic';
 /**
  * **Dónde se enciende el módulo.**
  *
- * Los cuatro interruptores existían desde su fase, cada uno con su permiso, su
+ * Los cinco interruptores existen desde su fase, cada uno con su permiso, su
  * motivo obligatorio y su auditoría. Lo que faltaba era esta pantalla: todas
  * las demás MOSTRABAN si estaban encendidos y ninguna los encendía, así que el
  * módulo no se podía poner en marcha desde la aplicación.
  *
- * No hay un botón que encienda los cuatro juntos, y no es un olvido: cada uno
+ * No hay un botón que encienda los cinco juntos, y no es un olvido: cada uno
  * es una decisión distinta, en un momento distinto. Las aperturas se encienden
  * el día que las sucursales están contadas y se apagan después; las recepciones
  * no deberían encenderse hasta que las ventas descuenten.

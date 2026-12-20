@@ -792,18 +792,23 @@ describe('la demo hospedada siembra con su propia guarda', () => {
 });
 
 /* ========================================================================== *
- * Los CUATRO interruptores reales, como conjunto
+ * Los CINCO interruptores reales, como conjunto
  *
  * Las afirmaciones de arriba nacieron de a una, fase por fase, y cada una mira
  * el interruptor de su fase. La consolidación necesita la pregunta entera: los
- * cuatro apagados, y ninguna de las cuatro maneras conocidas de encenderlos por
+ * cinco apagados, y ninguna de las maneras conocidas de encenderlos por
  * accidente disponible.
+ *
+ * El quinto es el de las ventas, y entra en el mismo conjunto por la misma
+ * razón que los otros cuatro: es el que hace que cada venta de cada caja mueva
+ * un saldo real.
  * ========================================================================== */
 
-describe('los cuatro interruptores reales, como conjunto', () => {
+describe('los cinco interruptores reales, como conjunto', () => {
   const COLUMNAS = [
     'realOpeningEnabled',
     'realPurchaseReceiptsEnabled',
+    'realSalesEnabled',
     'realTransfersEnabled',
     'realCorrectionsEnabled',
   ] as const;
@@ -816,7 +821,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
     return filas[0]!;
   }
 
-  it('los cuatro nacen apagados y su valor por omisión en la base es false', async () => {
+  it('los cinco nacen apagados y su valor por omisión en la base es false', async () => {
     const actual = await estado();
     for (const c of COLUMNAS) expect(actual[c], `${c} apagado`).toBe(false);
 
@@ -824,8 +829,9 @@ describe('los cuatro interruptores reales, como conjunto', () => {
       SELECT column_name, column_default FROM information_schema.columns
        WHERE table_name = 'stock_module_setting'
          AND column_name IN ('realOpeningEnabled', 'realPurchaseReceiptsEnabled',
-                             'realTransfersEnabled', 'realCorrectionsEnabled')`;
-    expect(defaults).toHaveLength(4);
+                             'realSalesEnabled', 'realTransfersEnabled',
+                             'realCorrectionsEnabled')`;
+    expect(defaults).toHaveLength(5);
     for (const d of defaults) {
       expect(d.column_default, `${d.column_name} por omisión false`).toMatch(/false/);
     }
@@ -864,7 +870,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
   it('ningún archivo del código enciende ninguno mirando el entorno', () => {
     /*
      * La fase 7 ya afirmaba esto para su interruptor. Acá se hace para los
-     * cuatro, y recorriendo `src` entero: una variable de entorno es la palanca
+     * cinco, y recorriendo `src` entero: una variable de entorno es la palanca
      * más fácil de agregar «temporalmente» y la más fácil de olvidar.
      */
     const raiz = path.join(RAIZ, 'src');
@@ -896,7 +902,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
      * vive en la base y no en una variable, así que un reinicio no lo puede
      * mover por sí solo: lo único que podría moverlo es código que corra al
      * arrancar. Se comprueba entonces quién escribe esas columnas, y que sean
-     * únicamente los cuatro servicios que piden permiso, autor y motivo.
+     * únicamente los cinco servicios que piden permiso, autor y motivo.
      *
      * El arranque de la aplicación no llama a ninguno de ellos —ni el seed, que
      * es lo que sí corre en cada despliegue, y eso tiene su propia prueba
@@ -918,6 +924,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
       'lib/services/stock-erp-recepcion.ts',
       'lib/services/stock-erp-traslados.ts',
       'lib/services/stock-erp-correcciones.ts',
+      'lib/services/stock-erp-ventas.ts',
     ]);
 
     const escritores = new Set<string>();
@@ -933,7 +940,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
     for (const e of escritores) {
       expect(permitidos.has(e), `${e} escribe un interruptor y no debería`).toBe(true);
     }
-    expect(escritores.size, 'los cuatro servicios siguen siendo los que escriben').toBe(4);
+    expect(escritores.size, 'los cinco servicios siguen siendo los que escriben').toBe(5);
   });
 
   it('cada uno exige permiso, y la base exige autor y motivo', async () => {
@@ -989,12 +996,13 @@ describe('los cuatro interruptores reales, como conjunto', () => {
  * ninguna de las reglas que ya existían.
  */
 describe('el panel de interruptores', () => {
-  it('lista los cuatro, con lo que habilita cada uno, y todos arrancan apagados', async () => {
+  it('lista los cinco, con lo que habilita cada uno, y todos arrancan apagados', async () => {
     const panel = await panelDeInterruptores(jefeDeModulo);
 
     expect(panel.map((i) => i.nombre)).toEqual([
       'APERTURAS',
       'RECEPCIONES',
+      'VENTAS',
       'TRASLADOS',
       'CORRECCIONES',
     ]);
@@ -1007,6 +1015,14 @@ describe('el panel de interruptores', () => {
     /* El de recepciones lleva la advertencia que importa. */
     const recepciones = panel.find((i) => i.nombre === 'RECEPCIONES')!;
     expect(recepciones.advertencia).toMatch(/sólo crece/i);
+
+    /*
+     * Y el de ventas, la suya: el orden en que se enciende. Encenderlo después
+     * de activar la conexión del otro lado deja las ventas del primer rato
+     * rechazadas y esperando, así que esa frase tiene que estar en la pantalla.
+     */
+    const ventas = panel.find((i) => i.nombre === 'VENTAS')!;
+    expect(ventas.advertencia).toMatch(/ANTES de activar la conexión/i);
   });
 
   it('para MIRARLO también hace falta el permiso', async () => {
@@ -1040,16 +1056,21 @@ describe('el panel de interruptores', () => {
   });
 
   it('un interruptor que no existe se rechaza', async () => {
+    /*
+     * Decía 'VENTAS', que era el ejemplo canónico de algo que no existía. Dejó
+     * de serlo el día que las ventas empezaron a descontar, así que el ejemplo
+     * ahora es el que todavía no existe.
+     */
     await expect(
       cambiarUnInterruptor(jefeDeModulo, {
-        cual: 'VENTAS',
+        cual: 'ELABORACIONES',
         encender: true,
         motivo: 'Prueba: no existe.',
       }),
     ).rejects.toThrow(/no existe/i);
   });
 
-  it('encender uno NO enciende los otros tres', async () => {
+  it('encender uno NO enciende los otros cuatro', async () => {
     /* El hallazgo que esta prueba cuida: un panel que reparte mal encendería
        de más, y «de más» acá significa escribir el libro sin que nadie lo
        haya decidido. */

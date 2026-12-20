@@ -57,6 +57,13 @@ export const AREAS_DE_STOCK: AreaDeStock[] = [
   },
   {
     grupo: 'El día a día',
+    ruta: '/stock-erp/ventas',
+    titulo: 'Ventas que descuentan',
+    descripcion: 'Lo que vendió cada caja y qué quedó esperando para descontarse.',
+    permisos: [PERMISSIONS.STOCKERP_MOVIMIENTOS_VER],
+  },
+  {
+    grupo: 'El día a día',
     ruta: '/stock-erp/movimientos',
     titulo: 'Movimientos',
     descripcion: 'Cada entrada y cada salida, con su origen y su autor.',

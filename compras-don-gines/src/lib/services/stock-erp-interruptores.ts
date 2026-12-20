@@ -19,9 +19,13 @@ import {
   interruptorDeCorreccionesReales,
   cambiarInterruptorDeCorrecciones,
 } from '@/lib/services/stock-erp-correcciones';
+import {
+  interruptorDeVentasReales,
+  cambiarInterruptorDeVentas,
+} from '@/lib/services/stock-erp-ventas';
 
 /**
- * **Los cuatro interruptores del módulo, en un solo lugar.**
+ * **Los cinco interruptores del módulo, en un solo lugar.**
  *
  * Cada uno existía desde su fase, con su servicio, su motivo obligatorio y su
  * auditoría. Lo que no existía era **dónde tocarlos**: las pantallas mostraban
@@ -40,7 +44,12 @@ import {
  * escribía. Esa frase es la que tiene que leer antes de confirmar, y por eso
  * viaja con cada interruptor en vez de vivir en la pantalla.
  */
-export type NombreDeInterruptor = 'APERTURAS' | 'RECEPCIONES' | 'TRASLADOS' | 'CORRECCIONES';
+export type NombreDeInterruptor =
+  | 'APERTURAS'
+  | 'RECEPCIONES'
+  | 'VENTAS'
+  | 'TRASLADOS'
+  | 'CORRECCIONES';
 
 export interface EstadoDeInterruptor {
   nombre: NombreDeInterruptor;
@@ -82,6 +91,14 @@ const TITULOS: Record<
       'Los saldos todavía no bajan con las ventas. Con esto encendido, el inventario sólo crece, y un inventario que sólo crece es peor que no tener inventario porque parece un dato.',
     ejemploDeMotivo: 'Las ventas ya descuentan y las aperturas están confirmadas',
   },
+  VENTAS: {
+    titulo: 'Las ventas descuentan del libro',
+    queHabilita:
+      'Hace que cada venta confirmada en una caja descuente la mercadería del libro de existencias. Es el que convierte el saldo en un inventario: hasta acá sólo sube.',
+    advertencia:
+      'Encendelo ANTES de activar la conexión del lado de Ventas y Caja: su punto de corte decide qué ventas se mandan, y lo anterior al corte queda excluido para siempre. Y encendelo con las aperturas confirmadas y las recepciones al día, o el primer día de ventas deja artículos esperando un saldo que nunca se cargó.',
+    ejemploDeMotivo: 'Devoto está contada y recibida: arrancan las ventas',
+  },
   TRASLADOS: {
     titulo: 'Traslados con datos reales',
     queHabilita:
@@ -100,7 +117,7 @@ const TITULOS: Record<
 };
 
 /**
- * El estado de los cuatro. Exige el permiso para MIRAR, no sólo para tocar.
+ * El estado de los cinco. Exige el permiso para MIRAR, no sólo para tocar.
  *
  * Es deliberado y no es simetría por simetría: esta pantalla dice en una sola
  * vista qué partes del módulo escriben el libro. Para quien no puede cambiar
@@ -109,9 +126,10 @@ const TITULOS: Record<
 export async function panelDeInterruptores(user: AuthUser): Promise<EstadoDeInterruptor[]> {
   exigirConfigurarElModulo(user);
 
-  const [aperturas, recepciones, traslados, correcciones] = await Promise.all([
+  const [aperturas, recepciones, ventas, traslados, correcciones] = await Promise.all([
     interruptorDeAperturasReales(),
     interruptorDeRecepcionesReales(),
+    interruptorDeVentasReales(),
     interruptorDeTrasladosReales(),
     interruptorDeCorreccionesReales(),
   ]);
@@ -124,6 +142,7 @@ export async function panelDeInterruptores(user: AuthUser): Promise<EstadoDeInte
     {
       APERTURAS: aperturas,
       RECEPCIONES: recepciones,
+      VENTAS: ventas,
       TRASLADOS: traslados,
       CORRECCIONES: correcciones,
     };
@@ -174,6 +193,9 @@ export async function cambiarUnInterruptor(
       break;
     case 'RECEPCIONES':
       await cambiarInterruptorDeRecepciones(user, datos);
+      break;
+    case 'VENTAS':
+      await cambiarInterruptorDeVentas(user, datos);
       break;
     case 'TRASLADOS':
       await cambiarInterruptorDeTraslados(user, datos);
