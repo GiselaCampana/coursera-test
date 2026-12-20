@@ -82,6 +82,11 @@ const ESPERADAS_DE_STOCK_ERP = [
    */
   '20261221020000_stock_erp_ventas_estado',
   '20261221030000_stock_erp_ventas_descuentan',
+  /*
+   * El PLU de Ventas al lado del código interno en cada asiento. Una columna
+   * opcional y nada más: la vieja no se renombra ni se rellena.
+   */
+  '20261221050000_stock_erp_plu_oficial_en_el_libro',
 ];
 
 function migraciones(): string[] {

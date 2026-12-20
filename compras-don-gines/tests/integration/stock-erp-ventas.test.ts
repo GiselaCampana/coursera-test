@@ -258,6 +258,13 @@ describe('una venta descuenta del libro', () => {
       userId: null,
     });
     expect(asientos[0]!.quantity.toString()).toBe('2.5');
+    /*
+     * Los dos números, cada uno en su columna. `pluHistorico` lleva el código
+     * interno de Compras —que es lo que esa columna guardó siempre, aunque se
+     * llame «PLU»— y el PLU de Ventas va aparte, puesto por el disparador.
+     */
+    expect(asientos[0]!.pluHistorico).toBe(queso.internalCode);
+    expect(asientos[0]!.pluOficialHistorico).toBe('7001');
     expect(asientos[0]!.balanceAfterSeq.toString()).toBe('7.5');
     /* La fecha efectiva es cuándo se vendió, no cuándo llegó el aviso. */
     expect(asientos[0]!.effectiveAt.toISOString()).toBe(CUANDO_SE_VENDIO);

@@ -104,7 +104,14 @@ async function articulo(plu: string, unidad: 'KG' | 'UNIT' | null = 'KG', activo
   return p;
 }
 
-/** Prepara un borrador ficticio con los artículos que se le pasen. */
+/**
+ * Prepara un borrador ficticio con los artículos que se le pasen.
+ *
+ * Lo que la prueba llama `plu` es el **código interno** de Compras, que es lo
+ * que `articulo()` escribe en `internalCode`. No es el PLU de Caja: esos
+ * artículos no están vinculados al maestro, así que su PLU oficial es nulo, y
+ * por eso las búsquedas de abajo van por el código interno.
+ */
 async function borradorCon(plus: { plu: string; unidad?: 'KG' | 'UNIT' | null }[]) {
   for (const a of plus) await articulo(a.plu, a.unidad === undefined ? 'KG' : a.unidad);
   return prepararApertura(preparador, { branchId: escenario.sucursales.devoto, ficticia: true });
@@ -112,8 +119,8 @@ async function borradorCon(plus: { plu: string; unidad?: 'KG' | 'UNIT' | null }[
 
 async function lineaDe(sessionId: string, plu: string) {
   const a = await verApertura(preparador, sessionId);
-  const l = a.lineas.find((x) => x.plu === plu);
-  if (!l) throw new Error(`No hay línea para el PLU ${plu}`);
+  const l = a.lineas.find((x) => x.codigoInterno === plu);
+  if (!l) throw new Error(`No hay línea para el código interno ${plu}`);
   return l;
 }
 
@@ -139,7 +146,7 @@ async function listaParaConfirmar() {
 async function resolverElResto(sessionId: string, propios: string[]) {
   const ap = await verApertura(preparador, sessionId);
   for (const l of ap.lineas) {
-    if (propios.includes(l.plu)) continue;
+    if (propios.includes(l.codigoInterno)) continue;
     if (l.estado === 'NO_SE_MANEJA') continue;
     await marcarNoSeManeja(preparador, {
       activationId: l.activationId,
@@ -189,7 +196,7 @@ describe('el borrador', () => {
       branchId: escenario.sucursales.devoto,
       ficticia: true,
     });
-    const plus = ap.lineas.map((l) => l.plu);
+    const plus = ap.lineas.map((l) => l.codigoInterno);
     expect(plus).toContain('9001');
     expect(plus).toContain('9002');
     expect(plus, 'los inactivos no son obligatorios').not.toContain('9003');
@@ -225,8 +232,8 @@ describe('el borrador', () => {
 
     /* Al actualizar, los conteos ya cargados NO se pierden. */
     const actualizada = await actualizarSnapshot(preparador, ap.sessionId);
-    expect(actualizada.lineas.find((l) => l.plu === '9001')!.cantidad).toBe('12.5');
-    expect(actualizada.lineas.find((l) => l.plu === '9009')!.estado).toBe('PENDIENTE');
+    expect(actualizada.lineas.find((l) => l.codigoInterno === '9001')!.cantidad).toBe('12.5');
+    expect(actualizada.lineas.find((l) => l.codigoInterno === '9009')!.estado).toBe('PENDIENTE');
   });
 
   it('no deja preparar dos aperturas confirmadas, ni borradores en paralelo confusos', async () => {
@@ -480,7 +487,7 @@ describe('la confirmación escribe todo junto o nada', () => {
                'OPENING_BALANCE'::"StockMovementType", 'IN'::"StockDirection",
                1::numeric, 'KG'::"StockUnit", now(), $4, $5, 1::numeric)`,
       segundo.productId,
-      segundo.plu,
+      segundo.codigoInterno,
       escenario.sucursales.devoto,
       opAjena.id,
       `${clave}:${segundo.productId}`,

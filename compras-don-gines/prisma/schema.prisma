@@ -2383,8 +2383,22 @@ model StockLedger {
 
   productId String
   product   Product @relation(fields: [productId], references: [id])
-  /// El PLU tal como era al momento del movimiento. La historia no se reescribe.
+  /// El **código interno** de Compras tal como era al momento del movimiento.
+  ///
+  /// El nombre dice «PLU» y nunca lo fue: lo que esta columna guardó siempre es
+  /// `Product.internalCode`, que viene del catálogo del Control de Stock
+  /// anterior y puede ser un número distinto del PLU de la balanza. Se lo deja
+  /// como está —el libro es inmutable, y reinterpretar una columna vieja sería
+  /// reescribir la historia sin tocarla— y el PLU de verdad vive al lado.
   pluHistorico String
+  /// **El PLU de Ventas y Caja al momento del movimiento.**
+  ///
+  /// Nulo cuando el artículo todavía no estaba vinculado al maestro, y nulo en
+  /// todo lo anterior a esta columna. Un nulo acá se lee «con qué PLU se
+  /// registró esto no se sabe», que es la verdad; completarlo hoy con el PLU
+  /// actual sería inventar un dato histórico, y el PLU es justamente lo que
+  /// puede haber cambiado desde entonces.
+  pluOficialHistorico String?
   branchId  String
   branch    Branch @relation(fields: [branchId], references: [id])
 

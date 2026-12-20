@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { prisma } from "@/lib/db";
+import { Prisma } from "@prisma/client";
 import { ForbiddenError, ValidationError } from "@/lib/errors";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { hasPermission, type AuthUser } from "@/lib/auth/session";
@@ -48,7 +49,20 @@ export interface ArticuloDeVentas {
   habilitado: boolean;
 }
 
-export type CriterioDeVinculo = "PLU" | "CODIGO" | "PLU_Y_CODIGO" | "MANUAL";
+export type CriterioDeVinculo =
+  | "PLU"
+  | "CODIGO"
+  | "PLU_Y_CODIGO"
+  /**
+   * El código con el que un proveedor nombra al artículo coincide con un código
+   * comercial del maestro.
+   *
+   * Pasa cuando el proveedor factura con el EAN, que es bastante común. Es una
+   * igualdad exacta, no un parecido: encuentra al candidato y después decide
+   * una persona, igual que los otros dos.
+   */
+  | "CODIGO_PROVEEDOR"
+  | "MANUAL";
 
 export type EstadoDeFila =
   /** Un solo candidato, y la unidad coincide. Listo para confirmar. */
@@ -69,11 +83,31 @@ export interface ArticuloLocal {
   active: boolean;
   ventasArticuloId: string | null;
   ventasVinculo: string;
+  /** El PLU que quedó copiado al vincular. Nulo mientras no haya vínculo. */
+  ventasPlu?: number | null;
+  /**
+   * Cómo nombra cada proveedor a este artículo.
+   *
+   * Dos cosas a la vez: un criterio más para encontrar al candidato, y el dato
+   * que hace falta para no confundir tres números distintos en la pantalla.
+   * «ART-00228 en Errecalde» no es el PLU ni el código interno.
+   */
+  codigosDeProveedor?: { proveedor: string; codigo: string }[];
 }
 
 export interface FilaDeVinculo {
   productId: string;
-  plu: string;
+  /**
+   * El PLU de Ventas y Caja, o null mientras no haya vínculo confirmado.
+   *
+   * Era el código interno de Compras mostrado con la etiqueta «PLU», que es
+   * justamente la confusión que esta pantalla existe para resolver.
+   */
+  plu: string | null;
+  /** El código con el que Compras conoce al artículo. Nunca es el PLU. */
+  codigoInterno: string;
+  /** Y cómo lo nombra cada proveedor. Tampoco son el PLU. */
+  codigosDeProveedor: { proveedor: string; codigo: string }[];
   articulo: string;
   unidadLocal: "KG" | "UNIT";
   /** El candidato, si hay uno solo. */
@@ -116,7 +150,12 @@ export function emparejar(
   return locales.map((l) => {
     const base = {
       productId: l.id,
-      plu: l.internalCode,
+      plu:
+        l.ventasVinculo === "VINCULADO" && l.ventasPlu != null
+          ? String(l.ventasPlu)
+          : null,
+      codigoInterno: l.internalCode,
+      codigosDeProveedor: l.codigosDeProveedor ?? [],
       articulo: l.normalizedName,
       unidadLocal: l.purchaseUnit,
     };
@@ -148,9 +187,20 @@ export function emparejar(
     const plu = pluNumerico(l.internalCode);
     const porNumero = plu === null ? [] : (porPlu.get(plu) ?? []);
     const porEan = l.barcode ? (porCodigo.get(l.barcode) ?? []) : [];
+    /*
+     * Y por el código del proveedor, cuando el proveedor factura con el EAN.
+     *
+     * Es igualdad exacta contra los códigos comerciales del maestro, igual que
+     * el EAN propio: encuentra candidatos, no vincula. Si trae uno distinto del
+     * que traen los otros dos criterios, la fila queda a revisar, que es lo que
+     * corresponde.
+     */
+    const porProveedor = (l.codigosDeProveedor ?? []).flatMap(
+      (c) => porCodigo.get(c.codigo.trim()) ?? [],
+    );
 
     const todos = [...porNumero];
-    for (const a of porEan)
+    for (const a of [...porEan, ...porProveedor])
       if (!todos.some((x) => x.id === a.id)) todos.push(a);
 
     if (todos.length === 0) {
@@ -163,10 +213,12 @@ export function emparejar(
         reparos:
           plu === null
             ? [
-                "El código interno no es un PLU numérico, así que no hay por dónde buscarlo.",
+                "El código interno no es un número de PLU, y no hay código comercial ni " +
+                  "código de proveedor que coincida: no hay por dónde buscarlo. Puede ser " +
+                  "un insumo interno, que no lleva PLU.",
               ]
             : [
-                "Ningún artículo de Ventas tiene este PLU ni este código comercial.",
+                "Ningún artículo de Ventas tiene este número ni estos códigos comerciales.",
               ],
       };
     }
@@ -174,7 +226,7 @@ export function emparejar(
     const reparos: string[] = [];
     if (todos.length > 1) {
       reparos.push(
-        "El PLU y el código comercial apuntan a artículos distintos de Ventas. " +
+        "El PLU y los códigos comerciales apuntan a artículos distintos de Ventas. " +
           "Lo resuelve una persona: automáticamente no se vincula ninguno.",
       );
     }
@@ -188,7 +240,9 @@ export function emparejar(
           ? "PLU_Y_CODIGO"
           : porNumero.some((a) => a.id === unico.id)
             ? "PLU"
-            : "CODIGO";
+            : porEan.some((a) => a.id === unico.id)
+              ? "CODIGO"
+              : "CODIGO_PROVEEDOR";
 
     if (unico && unico.unidad !== l.purchaseUnit) {
       reparos.push(
@@ -600,6 +654,16 @@ export interface VistaPreviaDeVinculos {
   maestro: number;
   locales: number;
   resumen: Record<EstadoDeFila, number>;
+  /**
+   * El resumen de TODO el catálogo, no sólo de lo que pasó el filtro.
+   *
+   * Los dos números hacen falta: el del filtro dice qué estoy mirando, y el del
+   * total dice cuánto falta. Sin el segundo, filtrar por un proveedor hace
+   * parecer que quedan tres artículos pendientes cuando quedan trescientos.
+   */
+  resumenDelCatalogo: Record<EstadoDeFila, number>;
+  /** Los proveedores que tienen artículos, para el filtro. */
+  proveedores: { id: string; nombre: string; articulos: number }[];
   filas: FilaDeVinculo[];
   articulosDeVentas: Pick<
     ArticuloDeVentas,
@@ -607,13 +671,31 @@ export interface VistaPreviaDeVinculos {
   >[];
 }
 
+export interface FiltroDeVinculos {
+  ruta?: string;
+  maestro?: ArticuloDeVentas[];
+  /** Sólo los artículos de ese comprobante. */
+  documentId?: string;
+  /**
+   * Sólo los artículos de ese proveedor.
+   *
+   * «De ese proveedor» quiere decir dos cosas, y las dos cuentan: que sea su
+   * proveedor habitual, o que ese proveedor le haya puesto un código alguna
+   * vez. Lo segundo es lo que hace que la lista sirva para trabajar factura por
+   * factura: el artículo aparece bajo el proveedor que lo factura, aunque su
+   * proveedor habitual sea otro.
+   */
+  supplierId?: string;
+  estado?: EstadoDeFila;
+  /** Busca en el nombre, el código interno y los códigos de proveedor. */
+  texto?: string;
+  /** Tope de filas devueltas. El resumen sigue contando todo. */
+  limite?: number;
+}
+
 /** Qué vínculos se propondrían. **No escribe nada.** */
 export async function vistaPreviaDeVinculos(
-  opciones: {
-    ruta?: string;
-    maestro?: ArticuloDeVentas[];
-    documentId?: string;
-  } = {},
+  opciones: FiltroDeVinculos = {},
 ): Promise<VistaPreviaDeVinculos> {
   const deVentas =
     opciones.maestro ??
@@ -629,34 +711,138 @@ export async function vistaPreviaDeVinculos(
         })
       ).flatMap((i) => (i.productId ? [i.productId] : []))
     : null;
-  const locales = (await prisma.product.findMany({
-    ...(delComprobante ? { where: { id: { in: delComprobante } } } : {}),
-    orderBy: { internalCode: "asc" },
-    select: {
-      id: true,
-      internalCode: true,
-      normalizedName: true,
-      barcode: true,
-      purchaseUnit: true,
-      active: true,
-      ventasArticuloId: true,
-      ventasVinculo: true,
-    },
-  })) as ArticuloLocal[];
+  const texto = opciones.texto?.trim();
+  const where: Prisma.ProductWhereInput = {
+    ...(delComprobante ? { id: { in: delComprobante } } : {}),
+    ...(opciones.supplierId
+      ? {
+          OR: [
+            { defaultSupplierId: opciones.supplierId },
+            { aliases: { some: { supplierId: opciones.supplierId } } },
+          ],
+        }
+      : {}),
+    ...(texto
+      ? {
+          AND: [
+            {
+              OR: [
+                { normalizedName: { contains: texto, mode: "insensitive" } },
+                { internalCode: { contains: texto, mode: "insensitive" } },
+                { barcode: { contains: texto, mode: "insensitive" } },
+                {
+                  aliases: {
+                    some: {
+                      supplierCode: { contains: texto, mode: "insensitive" },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        }
+      : {}),
+  };
 
-  const filas = emparejar(locales, deVentas);
-  const resumen: Record<EstadoDeFila, number> = {
+  const SELECCION = {
+    id: true,
+    internalCode: true,
+    normalizedName: true,
+    barcode: true,
+    purchaseUnit: true,
+    active: true,
+    ventasArticuloId: true,
+    ventasVinculo: true,
+    ventasPlu: true,
+    aliases: {
+      where: { supplierCode: { not: null } },
+      select: {
+        supplierCode: true,
+        supplier: { select: { tradeName: true } },
+      },
+    },
+  } satisfies Prisma.ProductSelect;
+
+  const comoLocal = (p: Prisma.ProductGetPayload<{ select: typeof SELECCION }>) =>
+    ({
+      id: p.id,
+      internalCode: p.internalCode,
+      normalizedName: p.normalizedName,
+      barcode: p.barcode,
+      purchaseUnit: p.purchaseUnit,
+      active: p.active,
+      ventasArticuloId: p.ventasArticuloId,
+      ventasVinculo: p.ventasVinculo,
+      ventasPlu: p.ventasPlu,
+      codigosDeProveedor: p.aliases.flatMap((a) =>
+        a.supplierCode
+          ? [
+              {
+                proveedor: a.supplier?.tradeName ?? "Proveedor",
+                codigo: a.supplierCode,
+              },
+            ]
+          : [],
+      ),
+    }) satisfies ArticuloLocal;
+
+  /*
+   * Dos consultas y no una: el resumen del catálogo entero tiene que seguir
+   * siendo del catálogo entero aunque la lista esté filtrada. Sin eso, filtrar
+   * por un proveedor hace parecer que quedan tres pendientes cuando quedan
+   * trescientos.
+   */
+  const [filtrados, todosLosLocales, proveedores] = await Promise.all([
+    prisma.product.findMany({
+      where,
+      orderBy: { internalCode: "asc" },
+      select: SELECCION,
+    }),
+    prisma.product.findMany({ orderBy: { internalCode: "asc" }, select: SELECCION }),
+    prisma.supplier.findMany({
+      select: {
+        id: true,
+        tradeName: true,
+        _count: { select: { products: true, productAliases: true } },
+      },
+      orderBy: { tradeName: "asc" },
+    }),
+  ]);
+
+  const locales = filtrados.map(comoLocal);
+  const vacio = (): Record<EstadoDeFila, number> => ({
     CANDIDATO: 0,
     A_REVISAR: 0,
     SIN_CANDIDATO: 0,
     VINCULADO: 0,
-  };
-  for (const f of filas) resumen[f.estado] += 1;
+  });
+
+  const resumenDelCatalogo = vacio();
+  for (const f of emparejar(todosLosLocales.map(comoLocal), deVentas)) {
+    resumenDelCatalogo[f.estado] += 1;
+  }
+
+  const todasLasFilas = emparejar(locales, deVentas);
+  const resumen = vacio();
+  for (const f of todasLasFilas) resumen[f.estado] += 1;
+
+  const porEstado = opciones.estado
+    ? todasLasFilas.filter((f) => f.estado === opciones.estado)
+    : todasLasFilas;
+  const filas = porEstado.slice(0, Math.min(opciones.limite ?? 300, 1000));
 
   return {
     maestro: deVentas.length,
     locales: locales.length,
     resumen,
+    resumenDelCatalogo,
+    proveedores: proveedores
+      .map((p) => ({
+        id: p.id,
+        nombre: p.tradeName,
+        articulos: p._count.products + p._count.productAliases,
+      }))
+      .filter((p) => p.articulos > 0),
     filas,
     /* Para elegir a mano cuando no hay candidato: sólo lo necesario, sin precios. */
     articulosDeVentas: deVentas.map((a) => ({
@@ -708,7 +894,8 @@ export async function confirmarVinculo(
   });
   if (ocupado) {
     throw new ValidationError(
-      `Ese artículo de Ventas ya está vinculado a «${ocupado.normalizedName}» (PLU ${ocupado.internalCode}). ` +
+      `Ese artículo de Ventas ya está vinculado a «${ocupado.normalizedName}» ` +
+        `(código interno ${ocupado.internalCode}). ` +
         "Dos fichas apuntando al mismo maestro publicarían dos costos para el mismo artículo.",
     );
   }
@@ -760,6 +947,168 @@ export async function confirmarVinculo(
     estado: actualizado.ventasVinculo,
     nota,
   };
+}
+
+/**
+ * Cuántos vínculos entran en una tanda.
+ *
+ * El tope no es por rendimiento: es porque a partir de cierto número dejar de
+ * ser una decisión. Confirmar doscientos vínculos de una es revisar doscientos;
+ * confirmar dos mil es apretar un botón.
+ */
+export const TOPE_DE_LA_TANDA = 200;
+
+export interface ResultadoDeLaTanda {
+  vinculados: number;
+  salteados: { productId: string; motivo: string }[];
+  /** Los códigos internos de lo que se vinculó, para el aviso. */
+  codigos: string[];
+}
+
+/**
+ * **Confirma de una tanda los vínculos inequívocos.**
+ *
+ * Inequívoco quiere decir lo que ya decía la vista previa: un solo candidato,
+ * por PLU o por código comercial, con la unidad coincidente y el artículo
+ * habilitado en Ventas. Todo lo demás —dos candidatos, unidad distinta,
+ * deshabilitado— queda afuera y se revisa de a uno. Eso es lo que separa esto
+ * de vincular por parecido, que es lo que no se hace nunca.
+ *
+ * Tres recaudos, y los tres tienen una razón concreta:
+ *
+ *  - **Se recalcula acá.** No se confía en lo que manda la pantalla: entre que
+ *    se dibujó la lista y se apretó el botón alguien pudo vincular uno de esos
+ *    artículos desde otro lado.
+ *  - **`esperado` tiene que coincidir.** Si la cuenta cambió entre mirar y
+ *    confirmar, no se escribe NADA. Una tanda que vincula más de lo que la
+ *    persona vio es una tanda que nadie revisó.
+ *  - **Una sola entrada de auditoría**, con los códigos. Doscientas entradas
+ *    sueltas no dicen que fue una decisión; una con la lista, sí.
+ */
+export async function confirmarVinculosEnBloque(
+  user: AuthUser,
+  entrada: {
+    productIds: string[];
+    /** Cuántos esperaba vincular quien apretó el botón. */
+    esperado: number;
+    /** El filtro con el que se armó la lista, para recalcular lo mismo. */
+    supplierId?: string;
+    /** El maestro, cuando no se lo lee de la exportación. Para las pruebas. */
+    maestro?: ArticuloDeVentas[];
+  },
+): Promise<ResultadoDeLaTanda> {
+  if (!hasPermission(user, PERMISSIONS.PRODUCTOS_GESTIONAR)) {
+    throw new ForbiddenError(
+      "No tenés permiso para vincular artículos con Ventas.",
+    );
+  }
+  const pedidos = [...new Set(entrada.productIds)];
+  if (pedidos.length === 0) {
+    throw new ValidationError("No viene ningún artículo para vincular.");
+  }
+  if (pedidos.length > TOPE_DE_LA_TANDA) {
+    throw new ValidationError(
+      `Una tanda admite hasta ${TOPE_DE_LA_TANDA} artículos. Vinieron ${pedidos.length}: ` +
+        "por encima de eso deja de ser una decisión revisada.",
+    );
+  }
+
+  /* Se vuelve a emparejar acá: lo que manda la pantalla puede estar vencido. */
+  const vista = await vistaPreviaDeVinculos({
+    ...(entrada.supplierId ? { supplierId: entrada.supplierId } : {}),
+    ...(entrada.maestro ? { maestro: entrada.maestro } : {}),
+    limite: 1000,
+  });
+  const porId = new Map(vista.filas.map((f) => [f.productId, f]));
+
+  const aVincular: FilaDeVinculo[] = [];
+  const salteados: { productId: string; motivo: string }[] = [];
+  for (const id of pedidos) {
+    const fila = porId.get(id);
+    if (!fila) {
+      salteados.push({ productId: id, motivo: "Ya no está en la lista." });
+    } else if (fila.estado === "VINCULADO") {
+      salteados.push({ productId: id, motivo: "Alguien ya lo vinculó." });
+    } else if (fila.estado !== "CANDIDATO" || !fila.candidato) {
+      salteados.push({
+        productId: id,
+        motivo: "Dejó de ser inequívoco: se revisa de a uno.",
+      });
+    } else {
+      aVincular.push(fila);
+    }
+  }
+
+  if (aVincular.length !== entrada.esperado) {
+    throw new ValidationError(
+      `La cuenta cambió entre mirar y confirmar: ibas a vincular ${entrada.esperado} y ahora ` +
+        `son ${aVincular.length}. No se escribió nada. Volvé a mirar la lista.`,
+    );
+  }
+
+  /*
+   * Y el último recaudo, dentro de la transacción: dos fichas no pueden
+   * apuntar al mismo artículo de Ventas, ni siquiera dentro de la misma tanda.
+   * Publicarían dos costos para el mismo artículo.
+   */
+  const codigos: string[] = [];
+  await prisma.$transaction(async (tx) => {
+    const vistos = new Set<string>();
+    for (const f of aVincular) {
+      const destino = f.candidato!.id;
+      if (vistos.has(destino)) {
+        throw new ValidationError(
+          "Dos artículos de la tanda apuntan al mismo artículo de Ventas. No se escribió nada.",
+        );
+      }
+      vistos.add(destino);
+
+      const ocupado = await tx.product.findFirst({
+        where: { ventasArticuloId: destino, id: { not: f.productId } },
+        select: { internalCode: true, normalizedName: true },
+      });
+      if (ocupado) {
+        throw new ValidationError(
+          `«${f.articulo}» apunta a un artículo de Ventas que ya tiene a «${ocupado.normalizedName}» ` +
+            `(código interno ${ocupado.internalCode}). No se escribió nada.`,
+        );
+      }
+
+      await tx.product.update({
+        where: { id: f.productId },
+        data: {
+          ventasArticuloId: destino,
+          ventasPlu: f.candidato!.plu,
+          ventasVinculo: "VINCULADO",
+          ventasVinculoPor: f.criterio ?? "MANUAL",
+          ventasVinculoEn: ahora(),
+          ventasVinculoPorId: user.id,
+          ventasVinculoNota: null,
+        },
+      });
+      codigos.push(f.codigoInterno);
+    }
+
+    await recordAudit(
+      {
+        userId: user.id,
+        action: AUDIT_ACTIONS.ARTICULO_VINCULADO_A_VENTAS,
+        entity: "Product",
+        after: {
+          tanda: true,
+          vinculados: aVincular.length,
+          salteados: salteados.length,
+          /* Los códigos, para que la entrada diga QUÉ se vinculó y no cuántos. */
+          codigosInternos: codigos,
+          plus: aVincular.map((f) => f.candidato!.plu),
+          proveedor: entrada.supplierId ?? null,
+        },
+      },
+      tx,
+    );
+  });
+
+  return { vinculados: aVincular.length, salteados, codigos };
 }
 
 /** Los que no se pueden publicar todavía, para tenerlos a la vista. */

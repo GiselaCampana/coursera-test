@@ -74,12 +74,24 @@ function Linea({
     <article
       className="tarjeta"
       data-prueba="linea"
-      data-plu={linea.plu}
+      data-plu={linea.plu ?? ''}
+      data-codigo-interno={linea.codigoInterno}
       data-estado={linea.estado}
       style={{ background: COLOR[linea.estado], marginBottom: 10 }}
     >
       <header style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-        <strong data-prueba="plu">{linea.plu}</strong>
+        {/*
+          El número de la balanza, que es el que se busca contando. Sin vínculo
+          confirmado no hay PLU, y se dice: un número con esa etiqueta que no
+          sirve para encontrar el artículo es peor que ninguno.
+        */}
+        {linea.plu ? (
+          <strong data-prueba="plu">PLU {linea.plu}</strong>
+        ) : (
+          <span data-prueba="sin-plu" className="chico">
+            Código interno {linea.codigoInterno} · sin PLU oficial
+          </span>
+        )}
         <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{linea.nombre}</span>
         <span className="chico" data-prueba="estado-linea">
           {linea.estado}
@@ -118,11 +130,11 @@ function Linea({
             <input type="hidden" name="activationId" value={linea.activationId} />
             <input type="hidden" name="sessionId" value={sessionId} />
             <div style={{ flex: '1 1 120px' }}>
-              <label className="etiqueta" htmlFor={`c-${linea.plu}`}>
+              <label className="etiqueta" htmlFor={`c-${linea.codigoInterno}`}>
                 Cantidad ({linea.unidadDeExistencia})
               </label>
               <input
-                id={`c-${linea.plu}`}
+                id={`c-${linea.codigoInterno}`}
                 name="cantidad"
                 inputMode="decimal"
                 defaultValue={linea.cantidad ?? ''}
@@ -154,10 +166,10 @@ function Linea({
           <form data-prueba="form-no-se-maneja" action={(f) => enviar(noSeManejaAca, f)}>
             <input type="hidden" name="activationId" value={linea.activationId} />
             <input type="hidden" name="sessionId" value={sessionId} />
-            <label className="etiqueta" htmlFor={`m-${linea.plu}`}>
+            <label className="etiqueta" htmlFor={`m-${linea.codigoInterno}`}>
               ¿Por qué no se maneja acá?
             </label>
-            <input id={`m-${linea.plu}`} name="motivo" data-prueba="motivo-no-se-maneja" />
+            <input id={`m-${linea.codigoInterno}`} name="motivo" data-prueba="motivo-no-se-maneja" />
             <button
               type="submit"
               className="boton-secundario"
@@ -203,7 +215,8 @@ export function Conteo({
     if (!texto.trim()) return true;
     const t = texto.trim().toLowerCase();
     return (
-      l.plu.toLowerCase().includes(t) ||
+      (l.plu ?? '').toLowerCase().includes(t) ||
+      l.codigoInterno.toLowerCase().includes(t) ||
       l.nombre.toLowerCase().includes(t) ||
       (l.familia ?? '').toLowerCase().includes(t)
     );

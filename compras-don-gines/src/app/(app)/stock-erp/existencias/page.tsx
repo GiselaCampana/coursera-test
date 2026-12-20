@@ -296,12 +296,24 @@ function Fila({ fila }: { fila: FilaDelTablero }) {
       className="tarjeta"
       data-prueba="fila"
       data-estado={fila.estado}
-      data-plu={fila.plu}
+      data-plu={fila.plu ?? ''}
+      data-codigo-interno={fila.codigoInterno}
       data-sucursal={fila.branchId}
       style={{ background: p.color, marginBottom: 10 }}
     >
       <header style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-        <strong data-prueba="plu">{fila.plu}</strong>
+        {/*
+          El número que se muestra es el de la balanza, no el del catálogo
+          viejo de Compras. Sin vínculo confirmado no hay PLU que mostrar, y
+          decirlo es más útil que mostrar otro número con esa etiqueta.
+        */}
+        {fila.plu ? (
+          <strong data-prueba="plu">PLU {fila.plu}</strong>
+        ) : (
+          <span data-prueba="sin-plu" className="chico">
+            Código interno {fila.codigoInterno} · sin PLU oficial
+          </span>
+        )}
         <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{fila.nombre}</span>
         <span className="chico" data-prueba="sucursal-nombre">
           {fila.sucursal}

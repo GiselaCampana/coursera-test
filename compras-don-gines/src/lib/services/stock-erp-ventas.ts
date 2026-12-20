@@ -455,6 +455,10 @@ export async function asentarMovimientoDeVenta(
      * `userId` va en nulo a propósito: no hubo ninguna persona de Compras acá. El
      * sistema de origen queda escrito en `sourceSystem`, que es el campo que
      * existe para decir de dónde vino un movimiento.
+     *
+     * `pluHistorico` lleva el código interno, como en todos los demás asientos:
+     * esa columna guardó siempre eso, aunque se llame «PLU». El PLU de Ventas
+     * —el que mandó la caja— lo pone el disparador en `pluOficialHistorico`.
      */
     const movId = `${operacion.id}-${articulo.id}`;
     const tipoDeMovimiento = m.direction === 'OUT' ? 'SALE_OUT' : 'CUSTOMER_RETURN_IN';
@@ -470,7 +474,7 @@ export async function asentarMovimientoDeVenta(
         ("id","txId","productId","pluHistorico","branchId","type","direction",
          "quantity","unit","effectiveAt","operationId","userId","idempotencyKey",
          "balanceAfterSeq","reason","sourceSystem","createdAt")
-      VALUES (${movId}, txid_current(), ${articulo.id}, ${m.product_plu},
+      VALUES (${movId}, txid_current(), ${articulo.id}, ${articulo.internalCode},
               ${sucursal.id}, ${tipoDeMovimiento}::"StockMovementType",
               ${m.direction}::"StockDirection", ${cantidad.toString()}::numeric,
               ${m.unit}::"StockUnit", ${ocurrioEn}, ${operacion.id}, NULL,

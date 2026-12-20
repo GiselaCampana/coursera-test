@@ -4,6 +4,7 @@ import { limpiarBase, sembrarEscenario, type Escenario } from "./ayudas";
 import { confirmDocument, createDocument } from "@/lib/services/documents";
 import {
   confirmarVinculo,
+  confirmarVinculosEnBloque,
   emparejar,
   pendientesDeVinculacion,
   revisarVinculosContraElMaestro,
@@ -221,7 +222,7 @@ describe("vista previa de vinculaciones", () => {
       MAESTRO,
     );
     expect(filas[0]!.estado).toBe("SIN_CANDIDATO");
-    expect(filas[0]!.reparos[0]).toMatch(/no es un PLU numérico/i);
+    expect(filas[0]!.reparos[0]).toMatch(/no es un número de PLU/i);
   });
 });
 
@@ -721,5 +722,220 @@ describe("vincular los artículos de una factura puntual", () => {
       (f) => f.productId === p.id,
     )!;
     expect(fila.estado).toBe("A_REVISAR");
+  });
+});
+
+/* ========================================================================== *
+ * La vinculación, para todos los proveedores
+ * ========================================================================== */
+
+/**
+ * **La pantalla dejó de ser la de un proveedor.**
+ *
+ * Arrancó mirando una factura autorizada de Los Calvos, que era lo que había
+ * que poder confirmar primero. El catálogo entero no se revisa así: hacen falta
+ * filtros para trabajar de a tandas, y una manera de confirmar de una los que
+ * no tienen nada que decidir.
+ *
+ * Lo que esto cuida es la frontera: **inequívoco** sigue queriendo decir un
+ * candidato único, con la unidad que coincide y el artículo habilitado. Vincular
+ * de a cien no afloja esa definición; sólo evita apretar cien botones.
+ */
+describe("vincular para todos los proveedores", () => {
+  it("filtra por proveedor sin perder la cuenta del catálogo entero", async () => {
+    const propio = await articuloLocal({ plu: "4101" });
+    await articuloLocal({ plu: "4103" });
+    /*
+     * El segundo proveedor, a propósito: el escenario le pone el primero como
+     * proveedor habitual a sus artículos, así que filtrar por ése no
+     * discriminaría nada y la prueba no probaría el filtro.
+     */
+    const proveedor = await prisma.supplier.findUniqueOrThrow({
+      where: { id: escenario.proveedorErrecaldeId },
+    });
+    await prisma.productAlias.create({
+      data: {
+        productId: propio.id,
+        supplierId: proveedor.id,
+        supplierCode: "LC-0001",
+        alias: "LONGANIZA CORTA",
+        normalized: "LONGANIZA CORTA",
+      },
+    });
+
+    const filtrada = await vistaPreviaDeVinculos({
+      maestro: MAESTRO,
+      supplierId: proveedor.id,
+    });
+
+    const codigos = filtrada.filas.map((f) => f.codigoInterno);
+    /* Entra el que ese proveedor factura… */
+    expect(codigos).toContain("4101");
+    /* …y no entra el que no tiene nada que ver con él. */
+    expect(codigos).not.toContain("4103");
+
+    /*
+     * El resumen del filtro dice qué estoy mirando; el del catálogo, cuánto
+     * falta. Sin el segundo, filtrar por un proveedor hace parecer que queda
+     * un pendiente cuando quedan todos.
+     */
+    expect(filtrada.resumen.CANDIDATO).toBe(1);
+    expect(filtrada.resumenDelCatalogo.CANDIDATO).toBe(2);
+    expect(filtrada.locales).toBeLessThan(
+      (await vistaPreviaDeVinculos({ maestro: MAESTRO })).locales,
+    );
+    expect(filtrada.proveedores.some((p) => p.id === proveedor.id)).toBe(true);
+  });
+
+  it("encuentra el candidato por el código del proveedor", async () => {
+    /*
+     * El proveedor factura con el EAN, que es bastante común. Es igualdad
+     * exacta contra los códigos comerciales del maestro, no un parecido por
+     * nombre: encuentra al candidato y después decide una persona.
+     */
+    const p = await articuloLocal({ plu: "SIN-NUMERO", nombre: "JAMON COCIDO" });
+    const proveedor = await prisma.supplier.findFirstOrThrow();
+    await prisma.productAlias.create({
+      data: {
+        productId: p.id,
+        supplierId: proveedor.id,
+        supplierCode: "7790001000035",
+        alias: "JAMON",
+        normalized: "JAMON",
+      },
+    });
+
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const fila = vista.filas.find((f) => f.codigoInterno === "SIN-NUMERO")!;
+    expect(fila.estado).toBe("CANDIDATO");
+    expect(fila.criterio).toBe("CODIGO_PROVEEDOR");
+    expect(fila.candidato?.plu).toBe(4103);
+    /* Y la fila distingue los tres números en vez de llamarlos a todos PLU. */
+    expect(fila.plu).toBeNull();
+    expect(fila.codigosDeProveedor).toEqual([
+      { proveedor: proveedor.tradeName, codigo: "7790001000035" },
+    ]);
+  });
+
+  it("confirma de una tanda sólo los inequívocos, y deja una entrada de auditoría", async () => {
+    const uno = await articuloLocal({ plu: "4101" });
+    const dos = await articuloLocal({ plu: "4103" });
+    /* Éste no es inequívoco: la unidad no coincide. */
+    const dudoso = await articuloLocal({ plu: "4102", unidad: "KG" });
+
+    const antes = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const inequivocas = antes.filas.filter((f) => f.estado === "CANDIDATO");
+    expect(inequivocas.map((f) => f.codigoInterno).sort()).toEqual(["4101", "4103"]);
+    expect(
+      antes.filas.find((f) => f.codigoInterno === "4102")!.estado,
+      "la unidad distinta no es inequívoca",
+    ).toBe("A_REVISAR");
+
+    const r = await confirmarVinculosEnBloque(escenario.admin, {
+      productIds: [uno.id, dos.id, dudoso.id],
+      esperado: 2,
+      maestro: MAESTRO,
+    });
+
+    expect(r.vinculados).toBe(2);
+    expect(r.salteados).toEqual([
+      { productId: dudoso.id, motivo: "Dejó de ser inequívoco: se revisa de a uno." },
+    ]);
+
+    const vinculado = await prisma.product.findUniqueOrThrow({ where: { id: uno.id } });
+    expect(vinculado.ventasVinculo).toBe("VINCULADO");
+    expect(vinculado.ventasPlu).toBe(4101);
+    expect(vinculado.ventasVinculoPor).toBe("PLU");
+    /* El dudoso sigue sin tocar: nadie lo decidió. */
+    expect(
+      (await prisma.product.findUniqueOrThrow({ where: { id: dudoso.id } })).ventasVinculo,
+    ).toBe("PENDIENTE");
+
+    /* UNA entrada, con los códigos: doscientas sueltas no dicen que fue una decisión. */
+    const auditoria = await prisma.auditLog.findMany({
+      where: { action: "articulo.vinculado_a_ventas" },
+    });
+    expect(auditoria).toHaveLength(1);
+    expect(JSON.stringify(auditoria[0]!.after)).toContain('"4101"');
+    expect(JSON.stringify(auditoria[0]!.after)).toContain('"4103"');
+  });
+
+  it("si la cuenta cambió entre mirar y confirmar, no escribe NADA", async () => {
+    const uno = await articuloLocal({ plu: "4101" });
+    const dos = await articuloLocal({ plu: "4103" });
+
+    await expect(
+      confirmarVinculosEnBloque(escenario.admin, {
+        productIds: [uno.id, dos.id],
+        /* La pantalla decía tres y la base tiene dos. */
+        esperado: 3,
+        maestro: MAESTRO,
+      }),
+    ).rejects.toThrow(/cuenta cambió/i);
+
+    for (const p of [uno, dos]) {
+      expect(
+        (await prisma.product.findUniqueOrThrow({ where: { id: p.id } })).ventasVinculo,
+      ).toBe("PENDIENTE");
+    }
+    expect(
+      await prisma.auditLog.count({ where: { action: "articulo.vinculado_a_ventas" } }),
+    ).toBe(0);
+  });
+
+  it("dos artículos de la misma tanda no pueden apuntar al mismo de Ventas", async () => {
+    /*
+     * Publicarían dos costos para el mismo artículo de Caja. La base no lo
+     * impide —no hay unicidad en esa columna— así que lo impide la tanda, y
+     * cuando lo encuentra no escribe nada.
+     */
+    const uno = await articuloLocal({ plu: "4101" });
+    const dos = await articuloLocal({ plu: "4101-BIS" });
+    /*
+     * Dos caminos al mismo artículo: uno lo encuentra por el PLU y el otro por
+     * el código con el que lo factura su proveedor. El código de barras no
+     * sirve para armar este caso —es único en Compras— y eso también dice algo:
+     * el duplicado llega por los otros dos criterios.
+     */
+    const proveedor = await prisma.supplier.findFirstOrThrow();
+    await prisma.productAlias.create({
+      data: {
+        productId: dos.id,
+        supplierId: proveedor.id,
+        supplierCode: "7790001000011",
+        alias: "LONGANIZA",
+        normalized: "LONGANIZA",
+      },
+    });
+
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const ids = vista.filas
+      .filter((f) => f.estado === "CANDIDATO" && [uno.id, dos.id].includes(f.productId))
+      .map((f) => f.productId);
+
+    await expect(
+      confirmarVinculosEnBloque(escenario.admin, {
+        productIds: ids,
+        esperado: ids.length,
+        maestro: MAESTRO,
+      }),
+    ).rejects.toThrow(/mismo artículo de Ventas/i);
+
+    for (const p of [uno, dos]) {
+      expect(
+        (await prisma.product.findUniqueOrThrow({ where: { id: p.id } })).ventasVinculo,
+      ).toBe("PENDIENTE");
+    }
+  });
+
+  it("sin el permiso no vincula ninguna tanda", async () => {
+    const uno = await articuloLocal({ plu: "4101" });
+    await expect(
+      confirmarVinculosEnBloque(escenario.operadorDevoto, {
+        productIds: [uno.id],
+        esperado: 1,
+        maestro: MAESTRO,
+      }),
+    ).rejects.toThrow(/permiso/i);
   });
 });

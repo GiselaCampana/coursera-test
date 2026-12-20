@@ -164,7 +164,7 @@ describe('la sincronización informa, pero no decide', () => {
   it('un producto nuevo del catálogo queda pendiente y bloqueado', async () => {
     await sincronizarConDoble(CATALOGO_FALSO);
     const lista = await listarUnidades(escenario.admin, {});
-    const nuevo = lista.find((x) => x.plu === '7001');
+    const nuevo = lista.find((x) => x.codigoInterno === '7001');
     expect(nuevo, 'el artículo nuevo tiene que aparecer en el circuito').toBeDefined();
     expect(nuevo!.estado).toBe('PENDIENTE');
     expect(nuevo!.bloqueado, 'sin unidad aprobada no se puede mover').toBe(true);
@@ -175,7 +175,7 @@ describe('la sincronización informa, pero no decide', () => {
     const p = await productoDePrueba('7002', 'UNIT');
     await aprobarUnidadDeExistencia(configurador, { productId: p.id, unidad: 'KG', confirmado: true });
 
-    const estado = (await listarUnidades(escenario.admin, {})).find((x) => x.plu === '7002')!;
+    const estado = (await listarUnidades(escenario.admin, {})).find((x) => x.codigoInterno === '7002')!;
     expect(estado.discrepancia, 'la diferencia se informa').toBe(true);
     expect(estado.unidadDelCatalogo).toBe('UNIT');
     expect(estado.unidadDeExistencia, 'y no se corrige sola').toBe('KG');

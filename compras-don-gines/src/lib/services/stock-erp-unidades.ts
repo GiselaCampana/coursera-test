@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { Decimal } from '@/lib/money';
 import type { AuthUser } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
+import { identidadDelArticulo } from '@/lib/domain/identidad-del-articulo';
 import { hasPermission } from '@/lib/auth/session';
 import { ForbiddenError, NotFoundError, ValidationError, ConflictError } from '@/lib/errors';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
@@ -71,7 +72,16 @@ async function exigirPermiso(
 
 export interface EstadoDeUnidad {
   productId: string;
-  plu: string;
+  /**
+   * El PLU de Ventas y Caja, o null mientras no haya vínculo confirmado.
+   *
+   * Era `p.internalCode`, el código interno de Compras, mostrado con la
+   * etiqueta «PLU». Dos números distintos para el mismo artículo, y el que se
+   * mostraba no servía para buscarlo en la balanza.
+   */
+  plu: string | null;
+  /** El código con el que Compras conoce al artículo. Nunca es el PLU. */
+  codigoInterno: string;
   nombre: string;
   familia: string | null;
   /** Lo que informa el catálogo. `null` = todavía no llegó por sincronización. */
@@ -129,9 +139,11 @@ function armarEstado(
   const cfg = p.stockConfig;
   const aprobada = cfg?.status === 'APROBADA' ? (cfg.stockUnit as UnidadDeStock | null) : null;
   const delCatalogo = (p.catalogUnit as UnidadDeStock | null) ?? null;
+  const identidad = identidadDelArticulo(p);
   return {
     productId: p.id,
-    plu: p.internalCode,
+    plu: identidad.plu,
+    codigoInterno: identidad.codigoInterno,
     nombre: p.normalizedName,
     familia: p.family?.name ?? null,
     unidadDelCatalogo: delCatalogo,
@@ -393,7 +405,7 @@ export async function aprobarUnidadDeExistencia(
           stockUnit: input.unidad,
           status: 'APROBADA',
           motivo,
-          plu: producto.internalCode,
+          ...identidadDelArticulo(producto),
           unidadDelCatalogo: producto.catalogUnit ?? null,
         },
       },
@@ -492,7 +504,7 @@ export async function guardarPresentacion(
         }
       : null,
     after: {
-      plu: producto.internalCode,
+      ...identidadDelArticulo(producto),
       proveedorId,
       codigoDelProveedor: codigo,
       purchaseUnit: input.unidadDeCompra,
@@ -642,7 +654,7 @@ export async function reconocerDiscrepancia(
     entity: 'ProductStockConfig',
     entityId: producto.stockConfig.id,
     after: {
-      plu: producto.internalCode,
+      ...identidadDelArticulo(producto),
       unidadDelCatalogo: producto.catalogUnit ?? null,
       unidadDeExistencia: producto.stockConfig.stockUnit,
       motivo: input.motivo.trim(),

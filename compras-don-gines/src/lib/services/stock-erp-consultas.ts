@@ -5,6 +5,7 @@ import { Decimal } from '@/lib/money';
 import type { AuthUser } from '@/lib/auth/session';
 import { hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
+import { identidadDelArticulo } from '@/lib/domain/identidad-del-articulo';
 import { ForbiddenError } from '@/lib/errors';
 import { AUDIT_ACTIONS, AUDIT_ACTION_LABEL, recordAudit } from '@/lib/services/audit';
 
@@ -233,8 +234,11 @@ function condiciones(filtro: FiltroDeMovimientos): Prisma.StockLedgerWhereInput 
        * justamente los movimientos de aquella época.
        */
       { pluHistorico: { contains: texto, mode: 'insensitive' } },
+      /* El PLU de Ventas con el que se registró el movimiento, si lo hubo. */
+      { pluOficialHistorico: { contains: texto, mode: 'insensitive' } },
       { product: { internalCode: { contains: texto, mode: 'insensitive' } } },
       { product: { normalizedName: { contains: texto, mode: 'insensitive' } } },
+      ...(pluBuscado(texto) === null ? [] : [{ product: { ventasPlu: pluBuscado(texto)! } }]),
     ];
   }
   return where;
@@ -538,9 +542,31 @@ export const ESTADOS_CON_NUMERO: EstadoDeExistencia[] = [
   'CERO_POR_MOVIMIENTOS',
 ];
 
+/**
+ * El texto buscado leído como PLU, o null si no es un número de PLU.
+ *
+ * `ventasPlu` es un entero, así que no admite «contiene»: o es el número o no
+ * lo es. Se exige que sean sólo dígitos para que buscar «sup» no termine
+ * comparando contra un PLU.
+ */
+function pluBuscado(texto: string): number | null {
+  if (!/^\d{1,5}$/.test(texto)) return null;
+  const n = Number(texto);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 export interface FilaDelTablero {
   productId: string;
-  plu: string;
+  /**
+   * El PLU de Ventas y Caja, o null mientras no haya vínculo confirmado.
+   *
+   * Es el número que está en la balanza y en la etiqueta, y es el que alguien
+   * parado en la góndola va a buscar. Era el código interno de Compras, que
+   * puede ser otro número y no sirve para encontrar el artículo.
+   */
+  plu: string | null;
+  /** El código con el que Compras conoce al artículo. Nunca es el PLU. */
+  codigoInterno: string;
   nombre: string;
   familia: string | null;
   branchId: string;
@@ -662,6 +688,15 @@ export async function tableroDeExistencias(
       ...(texto
         ? {
             OR: [
+              /*
+               * **El PLU oficial primero, que es por el que se busca de verdad.**
+               *
+               * Quien está parado en la góndola tiene el número de la balanza en
+               * la mano. Buscar sólo por el código interno de Compras hacía que
+               * ese número no encontrara nada, que es lo mismo que decir que el
+               * buscador no servía.
+               */
+              ...(pluBuscado(texto) === null ? [] : [{ ventasPlu: pluBuscado(texto)! }]),
               { internalCode: { contains: texto, mode: 'insensitive' } },
               { normalizedName: { contains: texto, mode: 'insensitive' } },
               { family: { name: { contains: texto, mode: 'insensitive' } } },
@@ -771,7 +806,7 @@ export async function tableroDeExistencias(
 
       filas.push({
         productId: producto.id,
-        plu: producto.internalCode,
+        ...identidadDelArticulo(producto),
         nombre: producto.normalizedName,
         familia: producto.family?.name ?? null,
         branchId: sucursal.id,

@@ -6,6 +6,10 @@ import { Decimal } from '@/lib/money';
 import type { AuthUser } from '@/lib/auth/session';
 import { hasPermission } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/permissions';
+import {
+  identidadDelArticulo,
+  identidadParaElLibro,
+} from '@/lib/domain/identidad-del-articulo';
 import { ForbiddenError, NotFoundError, ValidationError, ConflictError } from '@/lib/errors';
 import { AUDIT_ACTIONS, recordAudit } from '@/lib/services/audit';
 import { instanteDesdeHoraArgentina } from '@/lib/datetime';
@@ -164,7 +168,15 @@ export async function cambiarInterruptor(
 export interface LineaDeApertura {
   activationId: string;
   productId: string;
-  plu: string;
+  /**
+   * El PLU de Ventas y Caja, o null mientras no haya vínculo confirmado.
+   *
+   * Es el número que alguien va a buscar en la balanza mientras cuenta. Era el
+   * código interno de Compras, que puede ser otro.
+   */
+  plu: string | null;
+  /** El código con el que Compras conoce al artículo. Nunca es el PLU. */
+  codigoInterno: string;
   nombre: string;
   familia: string | null;
   estado: EstadoDeLinea;
@@ -374,7 +386,7 @@ export async function verApertura(user: AuthUser, sessionId: string): Promise<Ap
     return {
       activationId: a.id,
       productId: a.productId,
-      plu: a.product.internalCode,
+      ...identidadDelArticulo(a.product),
       nombre: a.product.normalizedName,
       familia: a.product.family?.name ?? null,
       estado,
@@ -519,7 +531,7 @@ export async function guardarConteo(
     action: AUDIT_ACTIONS.STOCKERP_CONTEO_GUARDADO,
     entity: 'ProductStockActivation',
     entityId: input.activationId,
-    after: { plu: fila.product.internalCode, cantidad: cantidad.toString(), unidad: cfg.stockUnit },
+    after: { ...identidadDelArticulo(fila.product), cantidad: cantidad.toString(), unidad: cfg.stockUnit },
   });
 }
 
@@ -559,7 +571,7 @@ export async function contarEnCero(user: AuthUser, activationId: string): Promis
     action: AUDIT_ACTIONS.STOCKERP_CERO_CONFIRMADO,
     entity: 'ProductStockActivation',
     entityId: activationId,
-    after: { plu: fila.product.internalCode, cantidad: '0' },
+    after: { ...identidadDelArticulo(fila.product), cantidad: '0' },
   });
 }
 
@@ -603,7 +615,7 @@ export async function marcarNoSeManeja(
     action: AUDIT_ACTIONS.STOCKERP_NO_SE_MANEJA,
     entity: 'ProductStockActivation',
     entityId: input.activationId,
-    after: { plu: fila.product.internalCode, motivo: input.motivo.trim() },
+    after: { ...identidadDelArticulo(fila.product), motivo: input.motivo.trim() },
   });
 }
 
@@ -992,7 +1004,13 @@ async function aplicar(user: AuthUser, input: ConfirmarInput): Promise<Resultado
     const lineas = sesion.activations.map((a) => ({
       fila: a,
       estado: estadoDeLinea(a),
-      plu: a.product.internalCode,
+      /*
+       * Los dos números, cada uno con su nombre. `pluHistorico` lleva el código
+       * interno —que es lo que esa columna guardó siempre, aunque se llame
+       * así— y el PLU de Ventas va en `pluOficialHistorico`, nulo cuando el
+       * artículo todavía no estaba vinculado.
+       */
+      ...identidadParaElLibro(a.product),
     }));
     const bloqueantes = lineas.filter((l) => bloqueaConfirmacion(l.estado));
     if (bloqueantes.length > 0) {
@@ -1026,7 +1044,7 @@ async function aplicar(user: AuthUser, input: ConfirmarInput): Promise<Resultado
       cutoffAt: sesion.cutoffAt,
       lineas: lineas.map((l) => ({
         productId: l.fila.productId,
-        pluHistorico: l.plu,
+        pluHistorico: l.pluHistorico,
         estado: l.estado,
         cantidad: l.fila.countedQuantity === null ? null : l.fila.countedQuantity.toString(),
         unidad: l.fila.countedUnit,
@@ -1064,7 +1082,9 @@ async function aplicar(user: AuthUser, input: ConfirmarInput): Promise<Resultado
      * toman los mismos bloqueos en el mismo orden y no se abrazan.
      */
     const aEscribir = [...contados, ...ceros].sort((a, b) =>
-      a.plu === b.plu ? a.fila.id.localeCompare(b.fila.id) : a.plu.localeCompare(b.plu),
+      a.pluHistorico === b.pluHistorico
+        ? a.fila.id.localeCompare(b.fila.id)
+        : a.pluHistorico.localeCompare(b.pluHistorico),
     );
 
     let movimientos = 0;
@@ -1088,7 +1108,7 @@ async function aplicar(user: AuthUser, input: ConfirmarInput): Promise<Resultado
           ("id","txId","productId","pluHistorico","branchId","type","direction",
            "quantity","unit","effectiveAt","operationId","userId","idempotencyKey",
            "balanceAfterSeq","reason","createdAt")
-        VALUES (${movId}, txid_current(), ${l.fila.productId}, ${l.plu},
+        VALUES (${movId}, txid_current(), ${l.fila.productId}, ${l.pluHistorico},
                 ${sesion.branchId}, 'OPENING_BALANCE'::"StockMovementType",
                 'IN'::"StockDirection", ${cantidad.toString()}::numeric,
                 ${unidad}::"StockUnit", ${sesion.cutoffAt!}, ${operacion.id},

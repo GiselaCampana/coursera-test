@@ -67,9 +67,27 @@ function Tarjeta({ item, proveedores }: { item: EstadoDeUnidad; proveedores: { i
   }
 
   return (
-    <article className="tarjeta" data-prueba="articulo" data-plu={item.plu} style={{ marginBottom: 12 }}>
+    <article
+      className="tarjeta"
+      data-prueba="articulo"
+      data-plu={item.plu ?? ''}
+      data-codigo-interno={item.codigoInterno}
+      style={{ marginBottom: 12 }}
+    >
       <header style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-        <strong data-prueba="plu">{item.plu}</strong>
+        {/*
+          El PLU que se muestra es el de Ventas y Caja, el de la balanza. Cuando
+          no lo hay se dice, y se muestra el código interno llamándolo por su
+          nombre: un número con la etiqueta «PLU» que no sirve para buscar el
+          artículo es peor que no mostrar ninguno.
+        */}
+        {item.plu ? (
+          <strong data-prueba="plu">PLU {item.plu}</strong>
+        ) : (
+          <span data-prueba="sin-plu" className="chico">
+            Código interno {item.codigoInterno} · sin PLU oficial
+          </span>
+        )}
         <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{item.nombre}</span>
         {item.bloqueado ? (
           <Etiqueta tono="aviso">
@@ -128,11 +146,11 @@ function Tarjeta({ item, proveedores }: { item: EstadoDeUnidad; proveedores: { i
             }}
           >
             <input type="hidden" name="productId" value={item.productId} />
-            <label className="etiqueta" htmlFor={`unidad-${item.plu}`}>
+            <label className="etiqueta" htmlFor={`unidad-${item.codigoInterno}`}>
               Unidad de existencia
             </label>
             <select
-              id={`unidad-${item.plu}`}
+              id={`unidad-${item.codigoInterno}`}
               name="unidad"
               defaultValue={item.unidadDeExistencia ?? ''}
               data-prueba="elegir-unidad"
@@ -144,10 +162,10 @@ function Tarjeta({ item, proveedores }: { item: EstadoDeUnidad; proveedores: { i
 
             {item.unidadDeExistencia && (
               <>
-                <label className="etiqueta" htmlFor={`motivo-${item.plu}`}>
+                <label className="etiqueta" htmlFor={`motivo-${item.codigoInterno}`}>
                   Motivo del cambio (obligatorio)
                 </label>
-                <input id={`motivo-${item.plu}`} name="motivo" data-prueba="motivo" />
+                <input id={`motivo-${item.codigoInterno}`} name="motivo" data-prueba="motivo" />
               </>
             )}
 
@@ -226,10 +244,10 @@ function Tarjeta({ item, proveedores }: { item: EstadoDeUnidad; proveedores: { i
             }}
           >
             <input type="hidden" name="productId" value={item.productId} />
-            <label className="etiqueta" htmlFor={`prov-${item.plu}`}>
+            <label className="etiqueta" htmlFor={`prov-${item.codigoInterno}`}>
               Proveedor
             </label>
-            <select id={`prov-${item.plu}`} name="proveedorId" data-prueba="presentacion-proveedor">
+            <select id={`prov-${item.codigoInterno}`} name="proveedorId" data-prueba="presentacion-proveedor">
               <option value="">Cualquiera</option>
               {proveedores.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -237,21 +255,21 @@ function Tarjeta({ item, proveedores }: { item: EstadoDeUnidad; proveedores: { i
                 </option>
               ))}
             </select>
-            <label className="etiqueta" htmlFor={`cod-${item.plu}`}>
+            <label className="etiqueta" htmlFor={`cod-${item.codigoInterno}`}>
               Código del proveedor
             </label>
-            <input id={`cod-${item.plu}`} name="codigoDelProveedor" data-prueba="presentacion-codigo" />
-            <label className="etiqueta" htmlFor={`uc-${item.plu}`}>
+            <input id={`cod-${item.codigoInterno}`} name="codigoDelProveedor" data-prueba="presentacion-codigo" />
+            <label className="etiqueta" htmlFor={`uc-${item.codigoInterno}`}>
               Unidad de compra
             </label>
-            <select id={`uc-${item.plu}`} name="unidadDeCompra" data-prueba="presentacion-unidad">
+            <select id={`uc-${item.codigoInterno}`} name="unidadDeCompra" data-prueba="presentacion-unidad">
               <option value="UNIT">UNIT</option>
               <option value="KG">KG</option>
             </select>
-            <label className="etiqueta" htmlFor={`fac-${item.plu}`}>
+            <label className="etiqueta" htmlFor={`fac-${item.codigoInterno}`}>
               Factor de conversión
             </label>
-            <input id={`fac-${item.plu}`} name="factor" inputMode="decimal" data-prueba="presentacion-factor" />
+            <input id={`fac-${item.codigoInterno}`} name="factor" inputMode="decimal" data-prueba="presentacion-factor" />
             <button type="submit" className="boton-secundario" disabled={enviando} data-prueba="guardar-presentacion">
               Guardar presentación
             </button>
@@ -264,10 +282,10 @@ function Tarjeta({ item, proveedores }: { item: EstadoDeUnidad; proveedores: { i
               style={{ marginTop: 12 }}
             >
               <input type="hidden" name="productId" value={item.productId} />
-              <label className="etiqueta" htmlFor={`disc-${item.plu}`}>
+              <label className="etiqueta" htmlFor={`disc-${item.codigoInterno}`}>
                 Reconocer la diferencia (queda registrado quién y por qué)
               </label>
-              <input id={`disc-${item.plu}`} name="motivo" data-prueba="motivo-discrepancia" />
+              <input id={`disc-${item.codigoInterno}`} name="motivo" data-prueba="motivo-discrepancia" />
               <button type="submit" className="boton-secundario" disabled={enviando}>
                 Reconocer
               </button>
@@ -298,7 +316,8 @@ export function ListaDeUnidades({
     if (!texto.trim()) return true;
     const t = texto.trim().toLowerCase();
     return (
-      i.plu.toLowerCase().includes(t) ||
+      (i.plu ?? '').toLowerCase().includes(t) ||
+      i.codigoInterno.toLowerCase().includes(t) ||
       i.nombre.toLowerCase().includes(t) ||
       (i.familia ?? '').toLowerCase().includes(t)
     );
