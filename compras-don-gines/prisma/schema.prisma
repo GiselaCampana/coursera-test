@@ -61,64 +61,72 @@ model User {
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
-  sessions           Session[]
-  documentsCreated   Document[]            @relation("DocumentCreatedBy")
-  expenseCodes       SupplierExpenseCode[] @relation("ExpenseCodeCreatedBy")
-  documentsValidated Document[]            @relation("DocumentValidatedBy")
-  stockOutbox        StockOutbox[]
-  documentsVoided    Document[]            @relation("DocumentVoidedBy")
-  paymentEvents      PaymentEvent[]
-  auditLogs          AuditLog[]
-  salePricesApproved SalePriceHistory[]
-  articulosVinculados Product[]            @relation("ArticuloVinculadoPor")
-  archivosArchivados DocumentFile[]        @relation("ArchivosArchivados")
+  sessions            Session[]
+  documentsCreated    Document[]            @relation("DocumentCreatedBy")
+  expenseCodes        SupplierExpenseCode[] @relation("ExpenseCodeCreatedBy")
+  documentsValidated  Document[]            @relation("DocumentValidatedBy")
+  stockOutbox         StockOutbox[]
+  documentsVoided     Document[]            @relation("DocumentVoidedBy")
+  paymentEvents       PaymentEvent[]
+  auditLogs           AuditLog[]
+  salePricesApproved  SalePriceHistory[]
+  articulosVinculados Product[]             @relation("ArticuloVinculadoPor")
+  archivosArchivados  DocumentFile[]        @relation("ArchivosArchivados")
 
   // --- Stock ERP (fase 1) -------------------------------------------------
-  stockConfigsApproved  ProductStockConfig[]
+  stockConfigsApproved       ProductStockConfig[]
   stockPresentationsApproved ProductPurchasePresentation[]
-  stockActivations      ProductStockActivation[]
-  stockLedger           StockLedger[]
-  stockOperations       StockOperation[]
-  stockCountSessions    StockCountSession[]
-  stockTransfers        StockTransfer[]
+  stockActivations           ProductStockActivation[]
+  stockLedger                StockLedger[]
+  stockOperations            StockOperation[]
+  stockCountSessions         StockCountSession[]
+  stockTransfers             StockTransfer[]
+  /**
+   * Stock ERP, fase 3
+   */
+  aperturasConfirmadas       StockCountSession[]           @relation("AperturaConfirmadaPor")
+  conteosDeApertura          ProductStockActivation[]      @relation("ConteoDeApertura")
+  interruptoresDeStock       StockModuleSetting[]
+  /**
+   * Stock ERP, fase 4
+   */
+  recepcionesDecididas       StockReceipt[]                @relation("RecepcionDecididaPor")
+  vinculosRemitoFactura      StockDeliveryLink[]           @relation("VinculoCreadoPor")
+  devolucionesAProveedor     StockSupplierReturn[]         @relation("DevolucionRegistradaPor")
+  recepcionesHabilitadas     StockModuleSetting[]          @relation("RecepcionesRealesCambiadasPor")
+  repartosDeRecepcion        StockReceiptSplit[]           @relation("RepartoDeRecepcionCargadoPor")
+  /**
+   * Stock ERP, fase 6
+   */
+  trasladosPreparados        StockTransfer[]               @relation("TrasladoPreparadoPor")
+  trasladosDespachados       StockTransfer[]               @relation("TrasladoDespachadoPor")
+  trasladosRecibidos         StockTransfer[]               @relation("TrasladoRecibidoPor")
+  trasladosCancelados        StockTransfer[]               @relation("TrasladoCanceladoPor")
+  trasladosHabilitados       StockModuleSetting[]          @relation("TrasladosRealesCambiadosPor")
+  /**
+   * Stock ERP, fase 7
+   */
+  mermasRegistradas          StockWaste[]                  @relation("MermaRegistradaPor")
+  mermasReversadas           StockWaste[]                  @relation("MermaReversadaPor")
+  recuentosContados          StockCountLine[]              @relation("RecuentoContadoPor")
+  auditoriasPedidas          StockAuditRequest[]           @relation("AuditoriaPedidaPor")
+  auditoriasAsignadas        StockAuditRequest[]           @relation("AuditoriaAsignadaA")
+  toleranciasFijadas         StockTolerance[]
+  resolucionesDeAuditoria    StockAuditResolution[]        @relation("AuditoriaResueltaPor")
+  alertasDeAuditoria         StockAuditAlert[]             @relation("AlertaContadaPor")
+  programasDeAuditoria       StockAuditSchedule[]          @relation("ProgramaCreadoPor")
+  programasAsignados         StockAuditSchedule[]          @relation("ProgramaAsignadoA")
+  incidentesVistos           StockAuditIncident[]          @relation("IncidenteVistoPor")
+  recuentosConfirmados       StockCountLine[]              @relation("RecuentoConfirmadoPor")
+  ajustesReversados          StockCountLine[]              @relation("AjusteReversadoPor")
+  correccionesHabilitadas    StockModuleSetting[]          @relation("CorreccionesRealesCambiadasPor")
+
+  revisionesDePrecioPedidas   PriceReview[] @relation("RevisionDePrecioPedidaPor")
+  revisionesDePrecioDecididas PriceReview[] @relation("RevisionDePrecioDecididaPor")
 
   @@index([roleId])
   @@index([branchId])
   @@map("users")
-  /* Stock ERP, fase 3 */
-  aperturasConfirmadas StockCountSession[]      @relation("AperturaConfirmadaPor")
-  conteosDeApertura    ProductStockActivation[] @relation("ConteoDeApertura")
-  interruptoresDeStock StockModuleSetting[]
-  /* Stock ERP, fase 4 */
-  recepcionesDecididas StockReceipt[]       @relation("RecepcionDecididaPor")
-  vinculosRemitoFactura  StockDeliveryLink[]   @relation("VinculoCreadoPor")
-  devolucionesAProveedor StockSupplierReturn[] @relation("DevolucionRegistradaPor")
-  recepcionesHabilitadas StockModuleSetting[] @relation("RecepcionesRealesCambiadasPor")
-  repartosDeRecepcion    StockReceiptSplit[]  @relation("RepartoDeRecepcionCargadoPor")
-  /* Stock ERP, fase 6 */
-  trasladosPreparados  StockTransfer[]      @relation("TrasladoPreparadoPor")
-  trasladosDespachados StockTransfer[]      @relation("TrasladoDespachadoPor")
-  trasladosRecibidos   StockTransfer[]      @relation("TrasladoRecibidoPor")
-  trasladosCancelados  StockTransfer[]      @relation("TrasladoCanceladoPor")
-  trasladosHabilitados StockModuleSetting[] @relation("TrasladosRealesCambiadosPor")
-  /* Stock ERP, fase 7 */
-  mermasRegistradas    StockWaste[]         @relation("MermaRegistradaPor")
-  mermasReversadas     StockWaste[]         @relation("MermaReversadaPor")
-  recuentosContados    StockCountLine[]     @relation("RecuentoContadoPor")
-  auditoriasPedidas    StockAuditRequest[]  @relation("AuditoriaPedidaPor")
-  auditoriasAsignadas  StockAuditRequest[]  @relation("AuditoriaAsignadaA")
-  toleranciasFijadas   StockTolerance[]
-  resolucionesDeAuditoria StockAuditResolution[] @relation("AuditoriaResueltaPor")
-  alertasDeAuditoria      StockAuditAlert[]      @relation("AlertaContadaPor")
-  programasDeAuditoria    StockAuditSchedule[]   @relation("ProgramaCreadoPor")
-  programasAsignados      StockAuditSchedule[]   @relation("ProgramaAsignadoA")
-  incidentesVistos        StockAuditIncident[]   @relation("IncidenteVistoPor")
-  recuentosConfirmados StockCountLine[]     @relation("RecuentoConfirmadoPor")
-  ajustesReversados    StockCountLine[]     @relation("AjusteReversadoPor")
-  correccionesHabilitadas StockModuleSetting[] @relation("CorreccionesRealesCambiadasPor")
-
-  revisionesDePrecioPedidas   PriceReview[] @relation("RevisionDePrecioPedidaPor")
-  revisionesDePrecioDecididas PriceReview[] @relation("RevisionDePrecioDecididaPor")
 }
 
 model Session {
@@ -169,24 +177,24 @@ model Branch {
   stockOutbox       StockOutbox[]
 
   // --- Stock ERP (fase 1) -------------------------------------------------
-  stockActivations  ProductStockActivation[]
-  stockLedger       StockLedger[]
-  stockBalances     StockBalance[]
-  stockOperations   StockOperation[]
-  stockCountSessions StockCountSession[]
-  auditorias         StockAuditRequest[]
-  stockTransfersFrom StockTransfer[]      @relation("TrasladoOrigen")
-  stockTransfersTo   StockTransfer[]      @relation("TrasladoDestino")
+  stockActivations      ProductStockActivation[]
+  stockLedger           StockLedger[]
+  stockBalances         StockBalance[]
+  stockOperations       StockOperation[]
+  stockCountSessions    StockCountSession[]
+  auditorias            StockAuditRequest[]
+  stockTransfersFrom    StockTransfer[]          @relation("TrasladoOrigen")
+  stockTransfersTo      StockTransfer[]          @relation("TrasladoDestino")
   // --- Stock ERP (fase 7) -------------------------------------------------
-  stockWastes        StockWaste[]
-
-  @@map("branches")
-  stockReceipts StockReceipt[]
-  stockSupplierReturns StockSupplierReturn[]
-  alertasDeAuditoria   StockAuditAlert[]
-  programasDeAuditoria StockAuditSchedule[]
+  stockWastes           StockWaste[]
+  stockReceipts         StockReceipt[]
+  stockSupplierReturns  StockSupplierReturn[]
+  alertasDeAuditoria    StockAuditAlert[]
+  programasDeAuditoria  StockAuditSchedule[]
   incidentesDeAuditoria StockAuditIncident[]
   repartosDeRecepcion   StockReceiptSplit[]
+
+  @@map("branches")
 }
 
 // ---------------------------------------------------------------------------
@@ -419,9 +427,9 @@ model ProductFamily {
 }
 
 model Product {
-  id                           String         @id @default(cuid())
+  id           String @id @default(cuid())
   /// Código interno o PLU
-  internalCode                 String         @unique
+  internalCode String @unique
 
   // --- El vínculo con el maestro de artículos de Ventas y Caja -------------
   //
@@ -436,36 +444,36 @@ model Product {
   /// Es lo que se usa como referencia una vez confirmado el vínculo. El PLU
   /// sirve para *encontrar* al candidato; para *referirse* al artículo manda
   /// este identificador, que no cambia aunque cambie el número.
-  ventasArticuloId   String?         @unique
+  ventasArticuloId             String?         @unique
   /// El PLU del artículo de Ventas al momento de vincular.
   ///
   /// Copiado a propósito: el contrato de costos publica por PLU, así que hace
   /// falta resolverlo desde el artículo vinculado y no desde el código interno
   /// de Compras, que puede no ser el mismo número.
-  ventasPlu          Int?
+  ventasPlu                    Int?
   /// En qué estado está ese vínculo.
-  ventasVinculo      VentasLinkState @default(PENDIENTE)
+  ventasVinculo                VentasLinkState @default(PENDIENTE)
   /// Con qué criterio se encontró el candidato: PLU, código comercial, manual.
-  ventasVinculoPor   String?
+  ventasVinculoPor             String?
   /// Cuándo se confirmó, y quién.
-  ventasVinculoEn    DateTime?
-  ventasVinculoPorId String?
-  ventasVinculoUsuario User?        @relation("ArticuloVinculadoPor", fields: [ventasVinculoPorId], references: [id], onDelete: SetNull)
+  ventasVinculoEn              DateTime?
+  ventasVinculoPorId           String?
+  ventasVinculoUsuario         User?           @relation("ArticuloVinculadoPor", fields: [ventasVinculoPorId], references: [id], onDelete: SetNull)
   /// Por qué quedó en revisión, cuando quedó.
-  ventasVinculoNota  String?
+  ventasVinculoNota            String?
   normalizedName               String
   category                     String?
   /// Subtipo del catálogo de origen, cuando lo trae. Es informativo.
   subtype                      String?
   familyId                     String?
-  family                       ProductFamily? @relation(fields: [familyId], references: [id], onDelete: SetNull)
+  family                       ProductFamily?  @relation(fields: [familyId], references: [id], onDelete: SetNull)
   /// Cuándo se actualizó por última vez desde el catálogo de Control de Stock.
   catalogSyncedAt              DateTime?
   /// Foto del artículo, tal como la publica Control de Stock, que es su fuente.
   /// Se guarda la dirección y no la imagen: la foto vive allá, y copiarla sería
   /// tener dos que se separan en cuanto alguien cambia una.
   imageUrl                     String?
-  purchaseUnit                 PurchaseUnit   @default(KG)
+  purchaseUnit                 PurchaseUnit    @default(KG)
   /// La unidad **tal como la informa el catálogo de Control de Stock**, sin
   /// interpretar. Es dato externo y nada más que eso.
   ///
@@ -485,43 +493,43 @@ model Product {
   /// NO gobierna existencias. La unidad del libro es
   /// `ProductStockConfig.stockUnit`, y sólo la aprueba una persona.
   catalogUnit                  PurchaseUnit?
-  saleMode                     SaleMode       @default(FETEABLE)
+  saleMode                     SaleMode        @default(FETEABLE)
   /// Peso habitual de la pieza u horma, en kg.
-  avgPieceWeightKg             Decimal?       @db.Decimal(14, 4)
+  avgPieceWeightKg             Decimal?        @db.Decimal(14, 4)
   /// Peso neto, en kg, de una unidad de compra cuando el proveedor factura por
   /// unidad pero Don Ginés vende por kilo. Ej.: lata de dulce 5 kg, postre de
   /// maní 3 kg. Permite convertir costo por unidad -> costo por kilo.
-  purchaseUnitWeightKg         Decimal?       @db.Decimal(14, 4)
+  purchaseUnitWeightKg         Decimal?        @db.Decimal(14, 4)
   defaultSupplierId            String?
-  defaultSupplier              Supplier?      @relation(fields: [defaultSupplierId], references: [id])
+  defaultSupplier              Supplier?       @relation(fields: [defaultSupplierId], references: [id])
   /// Margen base por kilo, expresado como fracción (0.45 = 45 %).
   ///
   /// Opcional desde que existen los marcajes por familia: en null, el artículo
   /// toma el de su familia, y si la familia tampoco lo define, el 45 % general.
   /// Los artículos que ya estaban cargados conservan el suyo, así que dejarlo
   /// vacío es una decisión explícita de heredar y no un descuido.
-  targetMarginPct              Decimal?       @db.Decimal(9, 6)
+  targetMarginPct              Decimal?        @db.Decimal(9, 6)
   marginBasis                  MarginBasis?
   /// Marcajes específicos por forma de venta. Si están en null usan el marcaje base.
-  alCorteHormaDigitalMarginPct Decimal?       @db.Decimal(9, 6)
-  alCorteHormaCashMarginPct    Decimal?       @db.Decimal(9, 6)
-  alCorteCajaCashMarginPct     Decimal?       @db.Decimal(9, 6)
-  feteado100gMarginPct         Decimal?       @db.Decimal(9, 6)
-  feteadoQuarterMarginPct      Decimal?       @db.Decimal(9, 6)
-  feteadoPieceDigitalMarginPct Decimal?       @db.Decimal(9, 6)
-  feteadoPieceCashMarginPct    Decimal?       @db.Decimal(9, 6)
+  alCorteHormaDigitalMarginPct Decimal?        @db.Decimal(9, 6)
+  alCorteHormaCashMarginPct    Decimal?        @db.Decimal(9, 6)
+  alCorteCajaCashMarginPct     Decimal?        @db.Decimal(9, 6)
+  feteado100gMarginPct         Decimal?        @db.Decimal(9, 6)
+  feteadoQuarterMarginPct      Decimal?        @db.Decimal(9, 6)
+  feteadoPieceDigitalMarginPct Decimal?        @db.Decimal(9, 6)
+  feteadoPieceCashMarginPct    Decimal?        @db.Decimal(9, 6)
   /// Para artículos que se venden también por unidad completa (lata/cajón/postre).
-  wholeUnitMarginPct           Decimal?       @db.Decimal(9, 6)
+  wholeUnitMarginPct           Decimal?        @db.Decimal(9, 6)
   /// Queda por compatibilidad histórica; los precios en efectivo ya no se calculan como descuento.
-  cashDiscountPct              Decimal        @default(0) @db.Decimal(9, 6)
+  cashDiscountPct              Decimal         @default(0) @db.Decimal(9, 6)
   /// Algunos artículos no usan PLU en la balanza y se identifican por código de barras.
-  usesPlu                      Boolean        @default(true)
-  barcode                      String?        @unique
+  usesPlu                      Boolean         @default(true)
+  barcode                      String?         @unique
   /// Regla de redondeo: NONE | NEAREST_10 | NEAREST_50 | NEAREST_100 | UP_100
-  roundingRule                 String         @default("NEAREST_100")
-  active                       Boolean        @default(true)
-  createdAt                    DateTime       @default(now())
-  updatedAt                    DateTime       @updatedAt
+  roundingRule                 String          @default("NEAREST_100")
+  active                       Boolean         @default(true)
+  createdAt                    DateTime        @default(now())
+  updatedAt                    DateTime        @updatedAt
 
   aliases           ProductAlias[]
   documentItems     DocumentItem[]
@@ -535,18 +543,18 @@ model Product {
   salesMovements    SalesMovement[]
 
   // --- Stock ERP (fase 1) -------------------------------------------------
-  stockConfig       ProductStockConfig?
-  stockActivations  ProductStockActivation[]
-  stockPresentations ProductPurchasePresentation[]
-  stockLedger       StockLedger[]
-  stockBalances     StockBalance[]
-  stockTransferLines StockTransferLine[]
+  stockConfig            ProductStockConfig?
+  stockActivations       ProductStockActivation[]
+  stockPresentations     ProductPurchasePresentation[]
+  stockLedger            StockLedger[]
+  stockBalances          StockBalance[]
+  stockTransferLines     StockTransferLine[]
   // --- Stock ERP (fase 7) -------------------------------------------------
-  stockWastes        StockWaste[]
-  stockCountLines    StockCountLine[]
-  auditoriasPedidas  StockAuditRequestItem[]
-  tolerancias        StockTolerance[]
-  alertasDeAuditoria StockAuditAlert[]
+  stockWastes            StockWaste[]
+  stockCountLines        StockCountLine[]
+  auditoriasPedidas      StockAuditRequestItem[]
+  tolerancias            StockTolerance[]
+  alertasDeAuditoria     StockAuditAlert[]
   enProgramasDeAuditoria StockAuditScheduleItem[]
   incidentesDeAuditoria  StockAuditIncident[]
 
@@ -768,19 +776,27 @@ model Document {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  files             DocumentFile[]
-  ocrAttempts       OcrAttempt[]
-  items             DocumentItem[]
-  taxLines          DocumentTaxLine[]
-  paymentSchedule   PaymentSchedule?
-  purchaseMovements PurchaseMovement[]
-  stockOutbox       StockOutbox[]
-  integrationOutbox IntegrationOutbox[]
-  costHistory       CostHistory[]
-  priceReviews      PriceReview[]
-  stockLedger       StockLedger[]
-  stockOperations   StockOperation[]
-  ventasCosts       VentasCostPublication[]
+  files                     DocumentFile[]
+  ocrAttempts               OcrAttempt[]
+  items                     DocumentItem[]
+  taxLines                  DocumentTaxLine[]
+  paymentSchedule           PaymentSchedule?
+  purchaseMovements         PurchaseMovement[]
+  stockOutbox               StockOutbox[]
+  integrationOutbox         IntegrationOutbox[]
+  costHistory               CostHistory[]
+  priceReviews              PriceReview[]
+  stockLedger               StockLedger[]
+  stockOperations           StockOperation[]
+  ventasCosts               VentasCostPublication[]
+  /// La decisión de recepción de Stock ERP, si ya se tomó.
+  stockReceipt              StockReceipt?
+  /// Si es una nota de crédito con devolución: su salida física (una sola).
+  supplierReturn            StockSupplierReturn?    @relation("DevolucionDeLaNota")
+  /// Si es la factura original: las salidas por devolución de sus notas de crédito.
+  supplierReturnsAsOriginal StockSupplierReturn[]   @relation("DevolucionDeLaFactura")
+  /// El reparto entre sucursales, cuando la compra es general.
+  receiptSplits             StockReceiptSplit[]
 
   @@unique([supplierId, docType, pointOfSale, number, dedupeKey], name: "uniq_document_number")
   @@index([branchId, issueDate])
@@ -788,14 +804,6 @@ model Document {
   @@index([status])
   @@index([relatedDocumentId])
   @@map("documents")
-  /// La decisión de recepción de Stock ERP, si ya se tomó.
-  stockReceipt StockReceipt?
-  /// Si es una nota de crédito con devolución: su salida física (una sola).
-  supplierReturn            StockSupplierReturn?  @relation("DevolucionDeLaNota")
-  /// Si es la factura original: las salidas por devolución de sus notas de crédito.
-  supplierReturnsAsOriginal StockSupplierReturn[] @relation("DevolucionDeLaFactura")
-  /// El reparto entre sucursales, cuando la compra es general.
-  receiptSplits             StockReceiptSplit[]
 }
 
 model DocumentFile {
@@ -882,39 +890,39 @@ model DocumentTaxLine {
 }
 
 model DocumentItem {
-  id               String       @id @default(cuid())
-  documentId       String
-  document         Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  lineNumber       Int
-  supplierCode     String?
-  description      String
-  quantity         Decimal      @db.Decimal(14, 4)
-  unit             PurchaseUnit @default(KG)
-  pieceCount       Int?
-  totalWeightKg    Decimal?     @db.Decimal(14, 4)
+  id                       String        @id @default(cuid())
+  documentId               String
+  document                 Document      @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  lineNumber               Int
+  supplierCode             String?
+  description              String
+  quantity                 Decimal       @db.Decimal(14, 4)
+  unit                     PurchaseUnit  @default(KG)
+  pieceCount               Int?
+  totalWeightKg            Decimal?      @db.Decimal(14, 4)
   /// Peso neto medido en la recepción, separado de la cantidad del comprobante.
-  receivedWeightKg Decimal?     @db.Decimal(14, 3)
+  receivedWeightKg         Decimal?      @db.Decimal(14, 3)
   /// ¿El peso que imprime el proveedor está en neto o en bruto?
   ///
   /// Nulo quiere decir que no se sabe, y entonces ese peso no entra en ningún
   /// cálculo físico: restarle la tara a un peso que ya está en neto descuenta
   /// las cajas dos veces.
-  invoicedWeightBasis WeightBasis?
+  invoicedWeightBasis      WeightBasis?
   /// ¿La operación confirmó que el peso impreso es el que se pesó?
   ///
   /// La base declarada sola no alcanza: el papel puede decir «bruto» y traer un
   /// peso teórico. Sin esta confirmación el peso del comprobante queda como
   /// dato del comprobante y nada más.
-  invoicedWeightIsMeasured Boolean @default(false)
+  invoicedWeightIsMeasured Boolean       @default(false)
   /// Lo que marcó la balanza con envase y todo.
-  grossWeightKg Decimal? @db.Decimal(14, 3)
+  grossWeightKg            Decimal?      @db.Decimal(14, 3)
   /// Lo que pesa un bulto vacío. Cero es un dato; nulo es «no se declaró».
-  tarePerPackageKg Decimal? @db.Decimal(14, 3)
+  tarePerPackageKg         Decimal?      @db.Decimal(14, 3)
   /// De dónde salió `receivedWeightKg`. Ver src/lib/domain/pesos.ts.
-  weightOrigin WeightOrigin?
+  weightOrigin             WeightOrigin?
   /// Por qué alguien corrigió a mano el neto calculado.
-  weightCorrectionReason String?
-  avgPieceWeightKg Decimal?     @db.Decimal(14, 4)
+  weightCorrectionReason   String?
+  avgPieceWeightKg         Decimal?      @db.Decimal(14, 4)
   /// false si la cantidad NO salió del comprobante y el cero es un dato que falta.
   ///
   /// `quantity` no puede ser nulo: media aplicación calcula con él. Así que una
@@ -923,13 +931,13 @@ model DocumentItem {
   /// mismo motivo: un cero que falta y un cero impreso no son el mismo dato, y
   /// sin distinguirlos la pantalla muestra «0 kg» como si alguien lo hubiera
   /// leído del papel.
-  quantityFromPrint Boolean @default(true)
+  quantityFromPrint        Boolean       @default(true)
   /// Peso estimado con datos legibles, para que alguien lo confirme.
   ///
   /// Existe para el renglón que trae cajas y kilos por caja pero cuya columna
   /// de kilos totales no se pudo leer. Va aparte de `quantity` a propósito: es
   /// una cuenta, no un dato del comprobante, y nunca ocupa su lugar.
-  suggestedWeightKg Decimal? @db.Decimal(14, 4)
+  suggestedWeightKg        Decimal?      @db.Decimal(14, 4)
 
   unitNetPrice     Decimal @db.Decimal(18, 4)
   grossSubtotal    Decimal @db.Decimal(18, 4)
@@ -974,19 +982,19 @@ model DocumentItem {
   /// atada al código del proveedor, o de que una persona lo haya elegido: un
   /// renglón que diga "BOLSA GRANDE" y no esté configurado sigue siendo
   /// mercadería sin asociar, y frena la compra hasta que alguien decida.
-  expenseKind ExpenseKind?
-
-  @@unique([documentId, lineNumber])
-  @@index([productId])
-  @@map("document_items")
+  expenseKind             ExpenseKind?
   /// Los movimientos de Stock ERP que salieron de este renglón.
-  stockLedger StockLedger[]
+  stockLedger             StockLedger[]
   /// Como renglón de FACTURA: qué cantidades llegan con qué renglones de remito.
   deliveryLinksAsInvoice  StockDeliveryLink[] @relation("VinculoFactura")
   /// Como renglón de REMITO: a qué renglones de factura corresponde.
   deliveryLinksAsDelivery StockDeliveryLink[] @relation("VinculoRemito")
   /// A qué sucursales se reparte este renglón cuando la compra es general.
-  receiptSplits StockReceiptSplit[]
+  receiptSplits           StockReceiptSplit[]
+
+  @@unique([documentId, lineNumber])
+  @@index([productId])
+  @@map("document_items")
 }
 
 /// Las clases de gasto que un comprobante puede traer además de mercadería.
@@ -1181,6 +1189,7 @@ model CostHistory {
   @@index([productId, date])
   @@map("cost_history")
 }
+
 /// **Un costo publicado hacia Ventas y Caja, con su versión.**
 ///
 /// Es las dos cosas a la vez, a propósito: el registro de qué costo se le
@@ -1270,7 +1279,6 @@ model VentasCostPublication {
   @@index([plu])
   @@map("ventas_cost_publications")
 }
-
 
 /// **Una suba de costo esperando que un propietario decida qué hacer.**
 ///
@@ -1545,14 +1553,14 @@ model IntegrationOutbox {
   paymentEventId String?
   paymentEvent   PaymentEvent? @relation(fields: [paymentEventId], references: [id], onDelete: SetNull)
 
-  estado   EstadoDeEnvio @default(PENDIENTE)
-  intentos Int           @default(0)
+  estado           EstadoDeEnvio @default(PENDIENTE)
+  intentos         Int           @default(0)
   /// Cuándo volver a intentar. Nulo mientras no haya fallado ninguna vez.
   proximoIntentoEn DateTime?
   /// El motivo del último fallo. Nunca el pedido: no lleva secretos ni firmas.
-  ultimoError String?
+  ultimoError      String?
   /// Qué contestó el receptor: PROCESADO, SIN_ASIENTO, DUPLICADO, EN_ESPERA, EN_REVISION.
-  respuesta String?
+  respuesta        String?
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -1710,6 +1718,9 @@ enum StockMovementType {
   ADJUSTMENT_IN
   ADJUSTMENT_OUT
   INVENTORY_CORRECTION
+  /// 20/12/2026: elaboración informada por la Caja (insumos que salen y productos que entran).
+  PRODUCTION_OUT
+  PRODUCTION_IN
 }
 
 enum StockDirection {
@@ -1725,6 +1736,10 @@ enum StockOperationKind {
   REVERSION
   /// Salida física de una nota de crédito por devolución al proveedor.
   DEVOLUCION_PROVEEDOR
+  /// 20/12/2026: venta, devolución o corrección informada por Ventas y Caja.
+  MOVIMIENTO_CAJA
+  /// 20/12/2026: elaboración informada por la Caja: insumos y productos en una operación.
+  ELABORACION
 }
 
 enum StockCountSessionStatus {
@@ -1807,8 +1822,8 @@ enum StockOpeningSource {
 /// informa su unidad en `Product.catalogUnit`, que es un dato externo; la
 /// unidad con la que el ERP lleva existencias se aprueba acá y no se pisa.
 model ProductStockConfig {
-  id        String @id @default(cuid())
-  productId String @unique
+  id        String  @id @default(cuid())
+  productId String  @unique
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   /// Nula mientras el estado sea PENDIENTE; obligatoria al aprobar.
@@ -1816,7 +1831,7 @@ model ProductStockConfig {
   status    StockConfigStatus @default(PENDIENTE)
 
   approvedById String?
-  approvedBy   User?   @relation(fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedBy   User?     @relation(fields: [approvedById], references: [id], onDelete: SetNull)
   approvedAt   DateTime?
 
   notes String?
@@ -1831,7 +1846,7 @@ model ProductStockConfig {
 
 /// Cada cambio de la configuración, para poder decir quién y por qué.
 model ProductStockConfigHistory {
-  id       String @id @default(cuid())
+  id       String             @id @default(cuid())
   configId String
   config   ProductStockConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
 
@@ -1854,32 +1869,31 @@ model ProductStockConfigHistory {
 /// parciales —abajo, en la migración— porque un UNIQUE común con columnas
 /// nulas **permite duplicados** en PostgreSQL.
 model ProductPurchasePresentation {
-  id        String @id @default(cuid())
+  id        String  @id @default(cuid())
   productId String
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   supplierId   String?
   supplierCode String?
 
-  purchaseUnit StockUnit
+  purchaseUnit     StockUnit
   /// Cuántas unidades de existencia entran en una unidad de compra.
   ///
   /// Decimal exacto y estrictamente positivo. La positividad y la escala las
   /// garantiza `presentacion_factor_positivo`, un CHECK que viene de la fase 1:
   /// exige `> 0` y `= round(…, 6)`. Está en la base y no sólo en el servicio
   /// porque el servicio se puede saltear y la base no.
-  conversionFactor Decimal @db.Decimal(18, 6)
+  conversionFactor Decimal   @db.Decimal(18, 6)
   description      String?
 
   status       StockConfigStatus @default(PENDIENTE)
   approvedById String?
-  approvedBy   User?   @relation(fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedBy   User?             @relation(fields: [approvedById], references: [id], onDelete: SetNull)
   approvedAt   DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([productId])
   /// Una presentación por artículo, proveedor y código del proveedor.
   ///
   /// Sin esto, dos filas para el mismo (artículo, proveedor, código) dejarían
@@ -1888,6 +1902,7 @@ model ProductPurchasePresentation {
   /// sí, así que la presentación genérica —sin proveedor— sigue conviviendo con
   /// las específicas; eso es deliberado y está probado.
   @@unique([productId, supplierId, supplierCode], name: "presentacion_por_proveedor_y_codigo", map: "product_purchase_presentation_producto_proveedor_codigo_key")
+  @@index([productId])
   @@map("product_purchase_presentation")
 }
 
@@ -1929,7 +1944,7 @@ model StockCountSession {
   ficticia Boolean @default(false)
 
   confirmedById String?
-  confirmedBy   User?   @relation("AperturaConfirmadaPor", fields: [confirmedById], references: [id], onDelete: SetNull)
+  confirmedBy   User?     @relation("AperturaConfirmadaPor", fields: [confirmedById], references: [id], onDelete: SetNull)
   confirmedAt   DateTime?
 
   /// La operación idempotente que escribió la apertura.
@@ -1937,8 +1952,8 @@ model StockCountSession {
   operation   StockOperation? @relation(fields: [operationId], references: [id], onDelete: SetNull)
 
   createdById String?
-  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
+  createdBy   User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
   closedAt    DateTime?
 
   activations ProductStockActivation[]
@@ -1973,14 +1988,14 @@ model StockReceipt {
 
   resolution  StockReceiptResolution
   /// Única: una operación escribe una sola recepción. Lo hace cumplir la base.
-  operationId String?         @unique
-  operation   StockOperation? @relation(fields: [operationId], references: [id], onDelete: SetNull)
+  operationId String?                @unique
+  operation   StockOperation?        @relation(fields: [operationId], references: [id], onDelete: SetNull)
 
-  decidedById String?
-  decidedBy   User?    @relation("RecepcionDecididaPor", fields: [decidedById], references: [id], onDelete: SetNull)
-  decidedAt   DateTime @default(now())
-  reason      String?
-  manualOverride Boolean @default(false)
+  decidedById    String?
+  decidedBy      User?    @relation("RecepcionDecididaPor", fields: [decidedById], references: [id], onDelete: SetNull)
+  decidedAt      DateTime @default(now())
+  reason         String?
+  manualOverride Boolean  @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2052,7 +2067,7 @@ enum StockReceiptResolution {
 /// panel sin dejar rastro y sin que nadie la apruebe. Encender éste exige un
 /// permiso sensible, un motivo escrito y queda en la auditoría.
 model StockModuleSetting {
-  id String @id @default(cuid())
+  id    String  @id @default(cuid())
   /// Siempre `true`. Con su índice único, impide una segunda fila.
   unica Boolean @default(true)
 
@@ -2061,7 +2076,7 @@ model StockModuleSetting {
   realOpeningEnabled Boolean @default(false)
 
   changedById String?
-  changedBy   User?   @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  changedBy   User?     @relation(fields: [changedById], references: [id], onDelete: SetNull)
   changedAt   DateTime?
   reason      String?
 
@@ -2073,20 +2088,20 @@ model StockModuleSetting {
   ///
   /// Dos interruptores y no uno porque son dos decisiones: se puede querer
   /// inaugurar sucursales mucho antes de empezar a mover el saldo con compras.
-  realPurchaseReceiptsEnabled Boolean @default(false)
-  receiptsChangedById String?
-  receiptsChangedBy   User?   @relation("RecepcionesRealesCambiadasPor", fields: [receiptsChangedById], references: [id], onDelete: SetNull)
-  receiptsChangedAt   DateTime?
-  receiptsReason      String?
+  realPurchaseReceiptsEnabled Boolean   @default(false)
+  receiptsChangedById         String?
+  receiptsChangedBy           User?     @relation("RecepcionesRealesCambiadasPor", fields: [receiptsChangedById], references: [id], onDelete: SetNull)
+  receiptsChangedAt           DateTime?
+  receiptsReason              String?
 
   /// **Traslados entre sucursales con datos reales.**
   ///
   /// El tercero, y por lo mismo que hay dos: son decisiones distintas. Un
   /// traslado real mueve saldo de una sucursal a otra, y mientras las ventas no
   /// descuenten no hay con qué verificar ninguno de los dos contra la góndola.
-  realTransfersEnabled Boolean @default(false)
+  realTransfersEnabled Boolean   @default(false)
   transfersChangedById String?
-  transfersChangedBy   User?   @relation("TrasladosRealesCambiadosPor", fields: [transfersChangedById], references: [id], onDelete: SetNull)
+  transfersChangedBy   User?     @relation("TrasladosRealesCambiadosPor", fields: [transfersChangedById], references: [id], onDelete: SetNull)
   transfersChangedAt   DateTime?
   transfersReason      String?
 
@@ -2095,11 +2110,21 @@ model StockModuleSetting {
   /// El cuarto, y por lo mismo que hay tres: es otra decisión. Una merma o un
   /// ajuste cambian un inventario real sin ningún comprobante detrás, y mientras
   /// las ventas no descuenten no hay con qué verificarlos.
-  realCorrectionsEnabled Boolean @default(false)
+  realCorrectionsEnabled Boolean   @default(false)
   correctionsChangedById String?
-  correctionsChangedBy   User?   @relation("CorreccionesRealesCambiadasPor", fields: [correctionsChangedById], references: [id], onDelete: SetNull)
+  correctionsChangedBy   User?     @relation("CorreccionesRealesCambiadasPor", fields: [correctionsChangedById], references: [id], onDelete: SetNull)
   correctionsChangedAt   DateTime?
   correctionsReason      String?
+
+  /// **Movimientos de Ventas y Caja con datos reales** (20/12/2026).
+  ///
+  /// El quinto. Las ventas, devoluciones y elaboraciones que informa la Caja
+  /// escriben el libro sólo con este interruptor encendido. Apagado, la Caja
+  /// reintenta y nada se pierde.
+  realCajaMovementsEnabled Boolean   @default(false)
+  cajaChangedById          String?
+  cajaChangedAt            DateTime?
+  cajaReason               String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2111,11 +2136,11 @@ model StockModuleSetting {
 /// El estado de un artículo **en una sucursal**. El corazón de la activación
 /// gradual.
 model ProductStockActivation {
-  id        String @id @default(cuid())
+  id        String  @id @default(cuid())
   productId String
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
   branchId  String
-  branch    Branch @relation(fields: [branchId], references: [id])
+  branch    Branch  @relation(fields: [branchId], references: [id])
 
   state StockActivationState @default(SIN_INICIAR)
 
@@ -2142,15 +2167,15 @@ model ProductStockActivation {
   /// Nula significa «nadie lo contó todavía»; cero significa «se contó y no
   /// había». La diferencia es la razón de ser de esta columna: una fila omitida
   /// jamás puede leerse como un cero.
-  countedQuantity Decimal? @db.Decimal
+  countedQuantity Decimal?   @db.Decimal
   countedUnit     StockUnit?
   /// Quién contó, que no es necesariamente quien confirma la apertura.
-  countedById String?
-  countedBy   User?   @relation("ConteoDeApertura", fields: [countedById], references: [id], onDelete: SetNull)
-  countedAt   DateTime?
+  countedById     String?
+  countedBy       User?      @relation("ConteoDeApertura", fields: [countedById], references: [id], onDelete: SetNull)
+  countedAt       DateTime?
 
   activatedById String?
-  activatedBy   User?   @relation(fields: [activatedById], references: [id], onDelete: SetNull)
+  activatedBy   User?     @relation(fields: [activatedById], references: [id], onDelete: SetNull)
   activatedAt   DateTime?
 
   sessionId String?
@@ -2202,18 +2227,20 @@ model StockOperation {
   reversesOperation   StockOperation? @relation("ReversionDeOperacion", fields: [reversesOperationId], references: [id], onDelete: SetNull)
   reversedBy          StockOperation? @relation("ReversionDeOperacion")
 
-  ledger        StockLedger[]
-  countSessions StockCountSession[]
-  transfers StockTransfer[]
+  ledger            StockLedger[]
+  countSessions     StockCountSession[]
+  transfers         StockTransfer[]
   /// Los traslados cuya RECEPCIÓN escribió esta operación.
-  transfersReceived StockTransfer[] @relation("RecepcionDeTraslado")
-  /* Fase 7: correcciones */
-  mermaAplicada     StockWaste?      @relation("MermaAplicada")
-  mermaReversada    StockWaste?      @relation("MermaReversada")
-  ajusteDeRecuento  StockCountLine?  @relation("AjusteDeRecuento")
-  ajusteReversado   StockCountLine?  @relation("AjusteReversado")
-  receipt       StockReceipt?
-  supplierReturn StockSupplierReturn?
+  transfersReceived StockTransfer[]      @relation("RecepcionDeTraslado")
+  /**
+   * Fase 7: correcciones
+   */
+  mermaAplicada     StockWaste?          @relation("MermaAplicada")
+  mermaReversada    StockWaste?          @relation("MermaReversada")
+  ajusteDeRecuento  StockCountLine?      @relation("AjusteDeRecuento")
+  ajusteReversado   StockCountLine?      @relation("AjusteReversado")
+  receipt           StockReceipt?
+  supplierReturn    StockSupplierReturn?
 
   @@index([kind, appliedAt])
   @@index([documentId])
@@ -2222,37 +2249,37 @@ model StockOperation {
 
 /// **El libro.** Inmutable, y la única fuente de verdad de las existencias.
 model StockLedger {
-  id  String @id @default(cuid())
+  id   String @id @default(cuid())
   /// Orden de registración. Es lo que da un orden total y estable.
-  seq BigInt @unique @default(autoincrement())
+  seq  BigInt @unique @default(autoincrement())
   /// La transacción que lo escribió. El saldo lo usa para probar que se movió
   /// junto con un movimiento y no por afuera.
   txId BigInt
 
-  productId String
-  product   Product @relation(fields: [productId], references: [id])
+  productId    String
+  product      Product @relation(fields: [productId], references: [id])
   /// El PLU tal como era al momento del movimiento. La historia no se reescribe.
   pluHistorico String
-  branchId  String
-  branch    Branch @relation(fields: [branchId], references: [id])
+  branchId     String
+  branch       Branch  @relation(fields: [branchId], references: [id])
 
   type      StockMovementType
   direction StockDirection
-  quantity  Decimal   @db.Decimal
+  quantity  Decimal           @db.Decimal
   unit      StockUnit
 
   /// Cuándo ocurrió el hecho. Puede ser anterior a la registración.
   effectiveAt DateTime
   createdAt   DateTime @default(now())
 
-  userId String?
-  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
-  reason String?
-  notes  String?
-  sourceSystem String @default("compras-don-gines")
+  userId       String?
+  user         User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  reason       String?
+  notes        String?
+  sourceSystem String  @default("compras-don-gines")
 
   documentId     String?
-  document       Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  document       Document?     @relation(fields: [documentId], references: [id], onDelete: SetNull)
   /// El renglón exacto del que salió este movimiento.
   ///
   /// Con clave foránea desde la fase 4: es lo que permite contestar «este
@@ -2301,16 +2328,16 @@ model StockLedger {
 
 /// El saldo materializado. Reconstruible desde el libro; nunca la verdad.
 model StockBalance {
-  id        String @id @default(cuid())
+  id        String  @id @default(cuid())
   productId String
   product   Product @relation(fields: [productId], references: [id])
   branchId  String
-  branch    Branch @relation(fields: [branchId], references: [id])
+  branch    Branch  @relation(fields: [branchId], references: [id])
 
   quantity Decimal   @db.Decimal
   unit     StockUnit
 
-  version      Int    @default(0)
+  version         Int    @default(0)
   /// El movimiento que dejó este saldo, y la operación que lo escribió. El
   /// disparador los exige: sirven para probar que el saldo se movió junto con
   /// un movimiento, y no por afuera.
@@ -2333,9 +2360,9 @@ model StockBalance {
 /// robo o de un error de carga, y el que lo mira dentro de un mes no puede
 /// saberlo.
 model StockWaste {
-  id        String @id @default(cuid())
+  id        String  @id @default(cuid())
   branchId  String
-  branch    Branch @relation(fields: [branchId], references: [id])
+  branch    Branch  @relation(fields: [branchId], references: [id])
   productId String
   product   Product @relation(fields: [productId], references: [id])
 
@@ -2356,7 +2383,7 @@ model StockWaste {
   occurredAt DateTime @db.Timestamptz(3)
 
   createdById String?
-  createdBy   User?   @relation("MermaRegistradaPor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy   User?    @relation("MermaRegistradaPor", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
 
   /// Si se revirtió, con qué operación. Una sola vez.
@@ -2379,38 +2406,38 @@ model StockWaste {
 /// muchas veces sobre el mismo par y guarda otra cosa: qué decía el sistema, qué
 /// se contó, cuál fue la diferencia y qué operación la asentó.
 model StockCountLine {
-  id        String @id @default(cuid())
+  id        String            @id @default(cuid())
   sessionId String
   session   StockCountSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   productId String
-  product   Product @relation(fields: [productId], references: [id])
+  product   Product           @relation(fields: [productId], references: [id])
 
   /// Lo que el sistema creía, leído con la fila de saldo BLOQUEADA al confirmar.
-  expectedQuantity Decimal @db.Decimal
+  expectedQuantity Decimal   @db.Decimal
   /// Lo que la persona contó. Cero es válido y significa «no había».
-  countedQuantity  Decimal @db.Decimal
+  countedQuantity  Decimal   @db.Decimal
   /// Contada − esperada. La calcula el SERVIDOR, y una CHECK lo comprueba: el
   /// navegador no puede mandar un delta inventado.
-  difference       Decimal @db.Decimal
+  difference       Decimal   @db.Decimal
   unit             StockUnit
 
-  resolution StockCountLineResolution?
+  resolution  StockCountLineResolution?
   /// La operación del ajuste. Nula cuando no hubo diferencia.
-  operationId String?         @unique
-  operation   StockOperation? @relation("AjusteDeRecuento", fields: [operationId], references: [id], onDelete: Restrict)
+  operationId String?                   @unique
+  operation   StockOperation?           @relation("AjusteDeRecuento", fields: [operationId], references: [id], onDelete: Restrict)
 
-  countedById   String?
-  countedBy     User?     @relation("RecuentoContadoPor", fields: [countedById], references: [id], onDelete: SetNull)
-  countedAt     DateTime? @db.Timestamptz(3)
+  countedById           String?
+  countedBy             User?                 @relation("RecuentoContadoPor", fields: [countedById], references: [id], onDelete: SetNull)
+  countedAt             DateTime?             @db.Timestamptz(3)
   /// Lo que el que contó quiso dejar dicho: «estaba en la otra heladera»,
   /// «había dos cajas abiertas». Sin esto, lo que no entra en un número se
   /// pierde, y es justo lo que explica una diferencia.
-  observations  String?
+  observations          String?
   resolucionDeAuditoria StockAuditResolution?
   alertaDeAuditoria     StockAuditAlert?
-  confirmedById String?
-  confirmedBy   User?     @relation("RecuentoConfirmadoPor", fields: [confirmedById], references: [id], onDelete: SetNull)
-  confirmedAt   DateTime? @db.Timestamptz(3)
+  confirmedById         String?
+  confirmedBy           User?                 @relation("RecuentoConfirmadoPor", fields: [confirmedById], references: [id], onDelete: SetNull)
+  confirmedAt           DateTime?             @db.Timestamptz(3)
 
   reversalOperationId String?         @unique
   reversalOperation   StockOperation? @relation("AjusteReversado", fields: [reversalOperationId], references: [id], onDelete: Restrict)
@@ -2494,7 +2521,7 @@ model StockTransfer {
 }
 
 model StockTransferLine {
-  id         String @id @default(cuid())
+  id         String        @id @default(cuid())
   transferId String
   transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
 
@@ -2511,7 +2538,7 @@ model StockTransferLine {
   ///
   /// En esta fase tiene que ser igual a lo despachado, y lo exige la base. Una
   /// diferencia física no se ajusta sola: el traslado se queda en tránsito.
-  receivedQuantity Decimal? @db.Decimal
+  receivedQuantity   Decimal? @db.Decimal
 
   ledger StockLedger[]
 
@@ -2573,9 +2600,11 @@ model StockSupplierReturn {
   @@map("stock_supplier_return")
 }
 
-/* ========================================================================== *
+/**
+ * ========================================================================== *
  * Auditoría ciega de existencias
- * ========================================================================== */
+ * ==========================================================================
+ */
 
 /// Qué alcance se pidió contar.
 ///
@@ -2612,7 +2641,7 @@ model StockAuditRequest {
   branchId String
   branch   Branch @relation(fields: [branchId], references: [id])
 
-  scope StockAuditScope
+  scope    StockAuditScope
   /// Cuando el alcance es FAMILIA o RUBRO, cuál de las dos.
   familyId String?
   category String?
@@ -2629,16 +2658,16 @@ model StockAuditRequest {
   status StockAuditRequestStatus @default(PENDIENTE)
   /// Lo que los propietarios quieran decirle al que cuenta. NUNCA un número
   /// esperado: es texto libre y la pantalla lo muestra tal cual.
-  note String?
+  note   String?
 
-  requestedById String
-  requestedBy   User     @relation("AuditoriaPedidaPor", fields: [requestedById], references: [id])
-  createdAt     DateTime @default(now()) @db.Timestamptz(3)
-  sentAt        DateTime? @db.Timestamptz(3)
+  requestedById   String
+  requestedBy     User      @relation("AuditoriaPedidaPor", fields: [requestedById], references: [id])
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  sentAt          DateTime? @db.Timestamptz(3)
   /// Cuándo se resolvió la última diferencia. Lo escribe la resolución, no el
   /// que cuenta: una auditoría se cierra cuando los propietarios terminaron de
   /// decidir, no cuando el colaborador terminó de contar.
-  closedAt      DateTime? @db.Timestamptz(3)
+  closedAt        DateTime? @db.Timestamptz(3)
   /// Cuándo se dejó el aviso en la bandeja hacia Ventas, que es quien entrega
   /// el push. Nulo mientras no se haya podido: la alerta igual está en el
   /// tablero, que es lo que no puede depender de que el teléfono suene.
@@ -2652,7 +2681,7 @@ model StockAuditRequest {
   sessionId String?            @unique
   session   StockCountSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
 
-  items       StockAuditRequestItem[]
+  items        StockAuditRequestItem[]
   resoluciones StockAuditResolution[]
   alertas      StockAuditAlert[]
   incidentes   StockAuditIncident[]
@@ -2681,7 +2710,6 @@ model StockAuditRequestItem {
   @@index([requestId])
   @@map("stock_audit_request_item")
 }
-
 
 // ============================================================================
 // Tolerancias y resolución de auditorías
@@ -2751,7 +2779,7 @@ model StockTolerance {
   scopeKey String @unique
 
   productId String?
-  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product   Product?       @relation(fields: [productId], references: [id], onDelete: Cascade)
   familyId  String?
   family    ProductFamily? @relation(fields: [familyId], references: [id], onDelete: Cascade)
   category  String?
@@ -2780,26 +2808,26 @@ model StockTolerance {
 /// fila haría imposible decir quién hizo qué, y el historial completo es parte
 /// de lo que se pidió.
 model StockAuditResolution {
-  id     String @id @default(cuid())
-  lineId String @unique
+  id     String         @id @default(cuid())
+  lineId String         @unique
   line   StockCountLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
 
   requestId String
   request   StockAuditRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
 
   /// Cómo cayó la diferencia contra la tolerancia, calculado por el servidor.
-  classification StockAuditClassification
+  classification       StockAuditClassification
   /// La tolerancia que se aplicó, guardada tal como estaba al resolver: si
   /// mañana alguien la cambia, esta resolución tiene que seguir explicándose.
-  appliedTolerance   Decimal? @db.Decimal(14, 4)
-  toleranceSourceId  String?
+  appliedTolerance     Decimal?                 @db.Decimal(14, 4)
+  toleranceSourceId    String?
   toleranceSourceScope StockToleranceScope?
 
   decision StockAuditDecision
   /// Qué se cree que pasó, cuando se clasifica. Reusa las categorías de merma
   /// porque son las mismas causas; sin esto, toda diferencia sería «merma».
-  cause StockWasteCategory?
-  note  String?
+  cause    StockWasteCategory?
+  note     String?
 
   decidedById String
   decidedBy   User     @relation("AuditoriaResueltaPor", fields: [decidedById], references: [id])
@@ -2809,7 +2837,6 @@ model StockAuditResolution {
   @@index([classification])
   @@map("stock_audit_resolution")
 }
-
 
 // ============================================================================
 // Alertas de auditoría
@@ -2859,12 +2886,12 @@ model StockAuditAlert {
   plu String
 
   classification       StockAuditClassification
-  expectedQuantity     Decimal              @db.Decimal
-  countedQuantity      Decimal              @db.Decimal
-  difference           Decimal              @db.Decimal
+  expectedQuantity     Decimal                  @db.Decimal
+  countedQuantity      Decimal                  @db.Decimal
+  difference           Decimal                  @db.Decimal
   /// La diferencia como fracción del esperado. Nula si el esperado era cero.
-  differencePct        Decimal?             @db.Decimal(12, 6)
-  appliedTolerance     Decimal?             @db.Decimal(14, 4)
+  differencePct        Decimal?                 @db.Decimal(12, 6)
+  appliedTolerance     Decimal?                 @db.Decimal(14, 4)
   toleranceSourceScope StockToleranceScope?
   unit                 StockUnit
 
@@ -2889,7 +2916,6 @@ model StockAuditAlert {
   @@index([productId])
   @@map("stock_audit_alert")
 }
-
 
 // ============================================================================
 // Auditorías programadas, aleatorias y por riesgo
@@ -2960,18 +2986,18 @@ model StockAuditSchedule {
   familyId String?
   category String?
 
-  selection StockAuditSelection
+  selection        StockAuditSelection
   /// Cuántos artículos manda a contar cada vez. Nulo con alcance completo.
   articlesPerAudit Int?
 
-  frequency StockAuditFrequency
+  frequency         StockAuditFrequency
   /// Qué días puede caer, 0 = domingo. Vacío: cualquier día.
-  daysOfWeek Int[]
+  daysOfWeek        Int[]
   /// La franja horaria, en minutos desde medianoche, hora argentina.
-  windowStartMinute Int @default(540)
-  windowEndMinute   Int @default(1080)
+  windowStartMinute Int                 @default(540)
+  windowEndMinute   Int                 @default(1080)
   /// Cuántas horas tiene para contarla desde que aparece. Nulo: sin plazo.
-  dueHours Int?
+  dueHours          Int?
 
   /// A quién. Nulo: al turno de esa sucursal.
   assignedToId String?
@@ -3021,11 +3047,11 @@ model StockAuditScheduleRun {
   schedule   StockAuditSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
 
   /// El día al que corresponde, en hora argentina. "YYYY-MM-DD".
-  forDate String
+  forDate     String
   /// Cuándo tiene que aparecer, sorteado dentro de la franja.
   scheduledAt DateTime @db.Timestamptz(3)
 
-  status StockAuditRunStatus @default(PLANIFICADA)
+  status     StockAuditRunStatus @default(PLANIFICADA)
   /// Por qué no se generó, cuando no se generó.
   skipReason String?
 
@@ -3048,7 +3074,7 @@ model StockAuditScheduleRun {
 /// ninguna de esas cosas. Mezclarlos obligaría a dejar media tabla en null,
 /// que es la señal de que son dos tablas.
 model StockAuditIncident {
-  id   String                  @id @default(cuid())
+  id   String                 @id @default(cuid())
   kind StockAuditIncidentKind
 
   /// La clave que evita el duplicado. `incidente:<tipo>:<objeto>[:<periodo>]`.
@@ -3076,4 +3102,42 @@ model StockAuditIncident {
   @@index([acknowledgedAt, createdAt])
   @@index([branchId])
   @@map("stock_audit_incident")
+}
+
+/// **Lo que llega de Ventas y Caja** (20/12/2026): una fila por sobre firmado,
+/// con la clave de la Caja. Dice qué se hizo con él: asentado en el libro, ya
+/// incluido en la apertura, sin apertura del artículo, sin efecto en el stock
+/// o pendiente porque el saldo registrado no alcanza. Un pendiente nunca se
+/// resuelve solo: lo decide una persona, con motivo y auditoría.
+model StockCajaMovimiento {
+  id               String    @id @default(cuid())
+  clave            String    @unique(map: "stock_caja_movimiento_clave_key")
+  huella           String
+  tipo             String
+  ambiente         String
+  branchId         String
+  occurredAt       DateTime  @db.Timestamptz(3)
+  motivo           String
+  saleId           String?
+  saleLineId       String?
+  renglonId        String?
+  returnId         String?
+  productionId     String?
+  productionNumber String?
+  destino          String?
+  /// [{ productId, plu, unidad, cantidad, direccion, tipo, estado }]
+  lineas           Json
+  estado           String
+  detalle          String?
+  operationId      String?
+  recibidoEn       DateTime  @default(now()) @db.Timestamptz(3)
+  resueltoPorId    String?
+  resueltoEn       DateTime? @db.Timestamptz(3)
+  resolucion       String?
+  motivoResolucion String?
+
+  @@index([estado, branchId], map: "stock_caja_movimiento_estado_idx")
+  @@index([saleId], map: "stock_caja_movimiento_venta_idx")
+  @@index([returnId], map: "stock_caja_movimiento_devolucion_idx")
+  @@map("stock_caja_movimiento")
 }

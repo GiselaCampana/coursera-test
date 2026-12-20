@@ -76,6 +76,14 @@ export const AREAS_DE_STOCK: AreaDeStock[] = [
     descripcion: 'Mermas, recuentos correctivos y reversiones.',
     permisos: [PERMISSIONS.STOCKERP_VER],
   },
+  {
+    grupo: 'El día a día',
+    ruta: '/stock-erp/caja',
+    titulo: 'Movimientos de la Caja',
+    descripcion:
+      'Lo que vendió, devolvió y elaboró la Caja: lo asentado y lo pendiente por falta de saldo, con su déficit teórico.',
+    permisos: [PERMISSIONS.STOCKERP_VER],
+  },
 
   {
     grupo: 'Auditoría de existencias',

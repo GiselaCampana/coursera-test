@@ -217,6 +217,10 @@ export const AUDIT_ACTIONS = {
   STOCKERP_CORRECCION_SIN_SALDO: 'stockerp.correccion_bloqueada_por_saldo',
   /** El interruptor de correcciones reales se encendió o apagó. */
   STOCKERP_CORRECCIONES_INTERRUPTOR: 'stockerp.correcciones_interruptor_cambiado',
+  /* 20/12/2026: movimientos de Ventas y Caja en el libro. */
+  STOCKERP_CAJA_INTERRUPTOR: 'stockerp.caja_interruptor_cambiado',
+  STOCKERP_CAJA_PENDIENTE: 'stockerp.caja_movimiento_pendiente_de_saldo',
+  STOCKERP_CAJA_RESUELTO: 'stockerp.caja_movimiento_resuelto',
 } as const;
 
 export const AUDIT_ACTION_LABEL: Record<string, string> = {

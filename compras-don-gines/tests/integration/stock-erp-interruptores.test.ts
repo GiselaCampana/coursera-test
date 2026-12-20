@@ -806,6 +806,8 @@ describe('los cuatro interruptores reales, como conjunto', () => {
     'realPurchaseReceiptsEnabled',
     'realTransfersEnabled',
     'realCorrectionsEnabled',
+    /* 20/12/2026: el quinto, los movimientos de Ventas y Caja. */
+    'realCajaMovementsEnabled',
   ] as const;
 
   async function estado() {
@@ -824,8 +826,9 @@ describe('los cuatro interruptores reales, como conjunto', () => {
       SELECT column_name, column_default FROM information_schema.columns
        WHERE table_name = 'stock_module_setting'
          AND column_name IN ('realOpeningEnabled', 'realPurchaseReceiptsEnabled',
-                             'realTransfersEnabled', 'realCorrectionsEnabled')`;
-    expect(defaults).toHaveLength(4);
+                             'realTransfersEnabled', 'realCorrectionsEnabled',
+                             'realCajaMovementsEnabled')`;
+    expect(defaults).toHaveLength(5);
     for (const d of defaults) {
       expect(d.column_default, `${d.column_name} por omisión false`).toMatch(/false/);
     }
@@ -918,6 +921,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
       'lib/services/stock-erp-recepcion.ts',
       'lib/services/stock-erp-traslados.ts',
       'lib/services/stock-erp-correcciones.ts',
+      'lib/services/stock-erp-caja.ts',
     ]);
 
     const escritores = new Set<string>();
@@ -933,7 +937,7 @@ describe('los cuatro interruptores reales, como conjunto', () => {
     for (const e of escritores) {
       expect(permitidos.has(e), `${e} escribe un interruptor y no debería`).toBe(true);
     }
-    expect(escritores.size, 'los cuatro servicios siguen siendo los que escriben').toBe(4);
+    expect(escritores.size, 'los cinco servicios siguen siendo los que escriben').toBe(5);
   });
 
   it('cada uno exige permiso, y la base exige autor y motivo', async () => {
@@ -997,6 +1001,7 @@ describe('el panel de interruptores', () => {
       'RECEPCIONES',
       'TRASLADOS',
       'CORRECCIONES',
+      'MOVIMIENTOS_CAJA',
     ]);
     for (const i of panel) {
       expect(i.encendido, `${i.nombre} nació encendido`).toBe(false);

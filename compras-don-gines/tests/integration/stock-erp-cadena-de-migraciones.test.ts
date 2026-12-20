@@ -75,6 +75,13 @@ const ESPERADAS_DE_STOCK_ERP = [
    * sin ella el renglón sigue entrando entero en la sucursal del comprobante.
    */
   '20261217150000_stock_erp_reparto_de_recepcion',
+  /*
+   * 20/12/2026: los movimientos de Ventas y Caja en el libro. Tipos nuevos (sola,
+   * porque un valor de enum no se usa en la transacción que lo agrega) y la
+   * bandeja de entrada con el quinto interruptor. Nada de Compras se toca.
+   */
+  '20261220100000_stock_erp_caja_tipos',
+  '20261220100500_stock_erp_caja_movimientos',
 ];
 
 function migraciones(): string[] {

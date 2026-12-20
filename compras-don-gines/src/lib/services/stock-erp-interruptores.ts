@@ -19,6 +19,10 @@ import {
   interruptorDeCorreccionesReales,
   cambiarInterruptorDeCorrecciones,
 } from '@/lib/services/stock-erp-correcciones';
+import {
+  interruptorDeMovimientosDeCaja,
+  cambiarInterruptorDeMovimientosDeCaja,
+} from '@/lib/services/stock-erp-caja';
 
 /**
  * **Los cuatro interruptores del módulo, en un solo lugar.**
@@ -40,7 +44,12 @@ import {
  * escribía. Esa frase es la que tiene que leer antes de confirmar, y por eso
  * viaja con cada interruptor en vez de vivir en la pantalla.
  */
-export type NombreDeInterruptor = 'APERTURAS' | 'RECEPCIONES' | 'TRASLADOS' | 'CORRECCIONES';
+export type NombreDeInterruptor =
+  | 'APERTURAS'
+  | 'RECEPCIONES'
+  | 'TRASLADOS'
+  | 'CORRECCIONES'
+  | 'MOVIMIENTOS_CAJA';
 
 export interface EstadoDeInterruptor {
   nombre: NombreDeInterruptor;
@@ -97,6 +106,14 @@ const TITULOS: Record<
       'Son las operaciones que bajan existencias sin un comprobante detrás. Cada una exige motivo y queda con autor y fecha, pero ninguna se deshace sola.',
     ejemploDeMotivo: 'Arranca el control de mermas',
   },
+  MOVIMIENTOS_CAJA: {
+    titulo: 'Ventas y elaboraciones de la Caja con datos reales',
+    queHabilita:
+      'Las ventas, devoluciones y elaboraciones que informa Ventas y Caja escriben el libro: cada venta descuenta lo vendido, cada devolución vendible vuelve al saldo y cada elaboración saca los insumos y suma los productos. Lo anterior al corte de cada artículo ya está contado y no se descuenta de nuevo.',
+    advertencia:
+      'Una venta sin saldo registrado no se bloquea: queda pendiente con su déficit para que la resuelvan los propietarios. Ningún pendiente se ajusta solo.',
+    ejemploDeMotivo: 'Las aperturas están confirmadas y las ventas empiezan a descontar',
+  },
 };
 
 /**
@@ -109,11 +126,12 @@ const TITULOS: Record<
 export async function panelDeInterruptores(user: AuthUser): Promise<EstadoDeInterruptor[]> {
   exigirConfigurarElModulo(user);
 
-  const [aperturas, recepciones, traslados, correcciones] = await Promise.all([
+  const [aperturas, recepciones, traslados, correcciones, caja] = await Promise.all([
     interruptorDeAperturasReales(),
     interruptorDeRecepcionesReales(),
     interruptorDeTrasladosReales(),
     interruptorDeCorreccionesReales(),
+    interruptorDeMovimientosDeCaja(),
   ]);
 
   /** Lo que cada servicio contesta: estado, autor, fecha y motivo. El resto es texto fijo. */
@@ -126,6 +144,7 @@ export async function panelDeInterruptores(user: AuthUser): Promise<EstadoDeInte
       RECEPCIONES: recepciones,
       TRASLADOS: traslados,
       CORRECCIONES: correcciones,
+      MOVIMIENTOS_CAJA: caja,
     };
 
   return (Object.keys(TITULOS) as NombreDeInterruptor[]).map((nombre) => ({
@@ -180,6 +199,9 @@ export async function cambiarUnInterruptor(
       break;
     case 'CORRECCIONES':
       await cambiarInterruptorDeCorrecciones(user, datos);
+      break;
+    case 'MOVIMIENTOS_CAJA':
+      await cambiarInterruptorDeMovimientosDeCaja(user, datos);
       break;
   }
 
