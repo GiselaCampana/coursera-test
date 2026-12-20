@@ -17,7 +17,7 @@ export const MAXIMO_PAGINAS = 10;
 type ModuloPdf = typeof import('pdfjs-dist');
 let modulo: Promise<ModuloPdf> | null = null;
 
-async function cargarPdfJs(): Promise<ModuloPdf> {
+export async function cargarPdfJs(): Promise<ModuloPdf> {
   if (!modulo) {
     modulo = import('pdfjs-dist').then((pdfjs) => {
       pdfjs.GlobalWorkerOptions.workerSrc = RUTA_WORKER_PDF;

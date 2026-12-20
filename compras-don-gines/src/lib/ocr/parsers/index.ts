@@ -4,6 +4,7 @@ import { analizadorErrecalde } from '@/lib/ocr/parsers/errecalde';
 import { analizadorMabelherdi } from '@/lib/ocr/parsers/mabelherdi';
 import { analizadorEzra } from '@/lib/ocr/parsers/ezra';
 import { analizadorBarraza } from '@/lib/ocr/parsers/barraza';
+import { analizadorFinnegans } from '@/lib/ocr/parsers/finnegans';
 import type { AnalizadorComprobante, TextosComprobante } from '@/lib/ocr/parsers/tipos';
 
 /**
@@ -18,6 +19,7 @@ export const ANALIZADORES: AnalizadorComprobante[] = [
   analizadorMabelherdi,
   analizadorEzra,
   analizadorBarraza,
+  analizadorFinnegans,
   analizadorGenerico,
 ];
 
@@ -43,5 +45,6 @@ export {
   analizadorMabelherdi,
   analizadorEzra,
   analizadorBarraza,
+  analizadorFinnegans,
 };
 export * from '@/lib/ocr/parsers/tipos';
