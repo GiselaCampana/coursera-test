@@ -12,6 +12,7 @@ import { recortar, type Mapa } from '@/lib/cliente/ocr/imagen';
 import { mapaDesdeBlob } from '@/lib/cliente/ocr/lienzo';
 import { limpiarFuerte, prepararPagina, prepararRecorte } from '@/lib/cliente/ocr/preproceso';
 import { esPdf, paginasDePdf } from '@/lib/cliente/ocr/pdf';
+import { textoDeCapaDePdf } from '@/lib/cliente/ocr/capa-de-texto';
 import {
   bordeInferiorDeLaTabla,
   detectarRegiones,
@@ -96,6 +97,18 @@ const PROVEEDOR = 'tesseract-local';
 const MODELO = 'tesseract 5 · spa';
 
 /**
+ * Lo que se informa cuando el comprobante se leyó de la capa de texto del PDF.
+ *
+ * Se guarda junto con la lectura, igual que el modelo de reconocimiento, para
+ * que mirando un comprobante se sepa de dónde salió su texto. No es un detalle:
+ * un comprobante leído del PDF no tiene errores de transcripción, y uno leído de
+ * una foto puede tenerlos. Saber cuál es cuál cambia dónde hay que buscar cuando
+ * algo no cierra.
+ */
+const PROVEEDOR_CAPA_DE_TEXTO = 'pdf-capa-de-texto';
+const MODELO_CAPA_DE_TEXTO = 'pdfjs · texto embebido';
+
+/**
  * Sesión de lectura de un comprobante.
  *
  * `preparar()` decodifica y limpia las páginas una sola vez. `leer(intento)` se
@@ -136,6 +149,14 @@ export class SesionLectura {
    * neto: eso sería inventar un precio que nadie leyó.
    */
   private bordesReleidos = 0;
+  /**
+   * El texto que el propio PDF traía adentro, una entrada por página.
+   *
+   * Cuando está, no se rasteriza ni se reconoce nada: el texto ya es el que
+   * escribió el emisor. Queda en null para las fotos y para los PDF que son un
+   * escaneo, que siguen por el camino de siempre.
+   */
+  private capaDeTexto: string[] | null = null;
 
   constructor(private readonly alAvanzar?: (avance: AvanceLectura) => void) {}
 
@@ -156,7 +177,33 @@ export class SesionLectura {
     this.paginas = [];
     this.metadatos = [];
     this.observaciones = [];
+    this.capaDeTexto = null;
     this.fuentes = fuentes.filter((f) => !esPdf(f.archivo, f.nombre));
+
+    /*
+     * Antes que nada: ¿el PDF ya trae el texto adentro?
+     *
+     * Las facturas que manda el proveedor por correo lo traen. Pasarlas por
+     * reconocimiento de imagen sería tirar los caracteres exactos para después
+     * adivinarlos con aritmética, que es justamente lo que hacía que la factura
+     * de un proveedor con el precio a cuatro decimales no se pudiera cargar.
+     *
+     * Se pide que **todas** las fuentes sean PDF con texto. Una sola foto en el
+     * medio y se va por el camino de siempre: media lectura exacta y media
+     * adivinada en el mismo comprobante sería peor que una pareja, porque la
+     * diferencia no se vería en ninguna pantalla.
+     */
+    const capa = await this.capaDeTextoDeTodo(fuentes);
+    if (capa) {
+      this.capaDeTexto = capa;
+      this.observaciones.push(
+        `El comprobante se leyó del texto que trae el PDF adentro (${capa.length} ` +
+          `${capa.length === 1 ? 'página' : 'páginas'}), sin reconocimiento de imagen: ` +
+          'los caracteres son los que escribió quien lo emitió.',
+      );
+      this.avisar({ etapa: 'PREPARANDO_IMAGENES', avance: 1, totalPaginas: capa.length });
+      return;
+    }
 
     const crudas: Mapa[] = [];
     for (const fuente of fuentes) {
@@ -184,8 +231,32 @@ export class SesionLectura {
     }
   }
 
+  /**
+   * La capa de texto de todas las fuentes, o null si alguna no la tiene.
+   *
+   * Basta una foto, o un PDF escaneado, para que no se pueda: el comprobante se
+   * lee entero de una sola manera.
+   */
+  private async capaDeTextoDeTodo(fuentes: FuentePagina[]): Promise<string[] | null> {
+    if (fuentes.length === 0) return null;
+    if (!fuentes.every((f) => esPdf(f.archivo, f.nombre))) return null;
+
+    const paginas: string[] = [];
+    for (const fuente of fuentes) {
+      const texto = await textoDeCapaDePdf(fuente.archivo);
+      if (!texto) return null;
+      paginas.push(...texto);
+    }
+    return paginas.length > 0 ? paginas : null;
+  }
+
+  /** ¿Este comprobante se leyó del texto del PDF y no de una imagen? */
+  get leidoDeCapaDeTexto(): boolean {
+    return this.capaDeTexto !== null;
+  }
+
   get cantidadDePaginas(): number {
-    return this.paginas.length;
+    return this.capaDeTexto?.length ?? this.paginas.length;
   }
 
   /**
@@ -219,6 +290,8 @@ export class SesionLectura {
     motivo?: string,
     zona?: ZonaAReleer | null,
   ): Promise<LecturaComprobante> {
+    if (this.capaDeTexto) return this.leerDeLaCapaDeTexto(intento, motivo);
+
     if (this.paginas.length === 0) {
       throw new Error('Hay que preparar las páginas antes de leer.');
     }
@@ -458,6 +531,77 @@ export class SesionLectura {
       paginas: resultados,
       duracionMs: Date.now() - comienzo,
       confianza,
+      observaciones: this.observaciones,
+    };
+  }
+
+  /**
+   * La lectura cuando el texto salió del propio PDF.
+   *
+   * No hay zonas ni recortes: no hace falta recortar nada para leer mejor algo
+   * que ya está escrito. Se manda el texto de cada página como «texto completo»,
+   * y el servidor lo reparte con sus analizadores, igual que siempre.
+   *
+   * Tampoco hay relectura que valga. Si el servidor pide volver a leer, se
+   * devuelve el mismo texto —no hay otro— y el circuito termina sus vueltas sin
+   * costo: no se prepara el reconocedor ni se pasa una sola imagen. Un
+   * comprobante que no cierra con el texto exacto del emisor no es un problema
+   * de lectura; es un comprobante para mirar a mano, y a esa pantalla va.
+   */
+  private leerDeLaCapaDeTexto(intento: number, motivo?: string): LecturaComprobante {
+    const comienzo = Date.now();
+    const paginas = this.capaDeTexto ?? [];
+
+    const resultados: LecturaPagina[] = paginas.map((texto, i) => ({
+      numero: i + 1,
+      textoCompleto: texto,
+      /*
+       * Sin recortes por zona, y a propósito.
+       *
+       * Los tres recortes existen para darle al analizador una segunda lectura,
+       * ampliada, de la parte de la foto que importa. Acá no hay nada que
+       * ampliar: el texto es exacto y está entero. Mandarlo tres veces, partido
+       * por una regla inventada acá, sólo agregaría una forma de equivocarse.
+       */
+      textoEncabezado: null,
+      textoArticulos: null,
+      textoResumen: null,
+      // El texto es el que escribió el emisor: no hay nada que el reconocimiento
+      // pueda haber confundido, y la confianza no es una estimación.
+      confianza: 100,
+      inclinacion: 0,
+      perspectivaCorregida: false,
+      regiones: {
+        encabezado: null,
+        articulos: null,
+        resumen: null,
+        /*
+         * Cuántas filas con forma de renglón se ven en el texto.
+         *
+         * El servidor contrasta este número contra cuántos renglones llegó a
+         * interpretar, y así se da cuenta de que se le perdió uno. Vale igual
+         * acá: no sale de mirar la imagen, sale de contar las líneas que tienen
+         * forma de fila, y eso se puede hacer sobre cualquier texto.
+         */
+        filasDetectadas: contarFilasLegibles(texto),
+      },
+      tiempos: [{ zona: 'Capa de texto del PDF', ms: 0 }],
+    }));
+
+    this.ultimaLectura = resultados;
+
+    return {
+      intento,
+      estrategia:
+        intento > 1
+          ? 'El texto salió de la capa del PDF: no hay nada que releer, es el mismo' +
+            (motivo ? `. Motivo del pedido: ${motivo}` : '')
+          : 'Texto tomado de la capa del PDF, sin reconocimiento de imagen',
+      proveedor: PROVEEDOR_CAPA_DE_TEXTO,
+      modelo: MODELO_CAPA_DE_TEXTO,
+      paginas: resultados,
+      duracionMs: Date.now() - comienzo,
+      confianza: 100,
       observaciones: this.observaciones,
     };
   }
