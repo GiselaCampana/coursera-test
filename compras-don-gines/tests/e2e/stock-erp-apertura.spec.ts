@@ -187,6 +187,60 @@ test.describe('preparar y contar', () => {
   });
 });
 
+/**
+ * **Marcar en bloque lo que la sucursal no maneja.**
+ *
+ * El borrador trae el catálogo entero y la sucursal trabaja una parte: sin
+ * esto, inaugurar un local es tildar cientos de artículos de a uno antes de
+ * contar el primer kilo. La prueba de la confirmación, unas líneas más abajo,
+ * todavía lo hace así a propósito: ejercita el camino de a uno, que sigue
+ * existiendo.
+ *
+ * Marca UN solo artículo —el que encuentra por su PLU— para no cambiarle el
+ * escenario a esa prueba. Lo que importa acá no es el volumen, es el filo: que
+ * el panel no aparezca sin búsqueda, que exija motivo y que diga cuántos va a
+ * marcar antes de hacerlo.
+ */
+test.describe('marcar en bloque', () => {
+  test('aparece sólo con búsqueda, dice cuántos son y exige motivo', async ({ page }, info) => {
+    await ingresar(page, 'configurador');
+    await abrirBorrador(page, info.project.name);
+
+    /* Sin búsqueda no hay bloque: «marcar todo lo que veo» sería el catálogo entero. */
+    await expect(page.locator('[data-prueba="marcado-en-bloque"]')).toHaveCount(0);
+
+    await page.locator('[data-prueba="filtro-PENDIENTE"]').click();
+    const primera = page.locator('[data-prueba="linea"]').first();
+    const plu = await primera.locator('[data-prueba="plu"]').innerText();
+
+    /* Se busca por ese PLU: queda una sola línea a la vista. */
+    await page.locator('[data-prueba="buscar"]').fill(plu);
+    const bloque = page.locator('[data-prueba="marcado-en-bloque"]');
+    await expect(bloque).toBeVisible();
+
+    /* Sin motivo no se puede: es una decisión, no un trámite. */
+    const abrir = bloque.locator('[data-prueba="abrir-bloque"]');
+    await expect(abrir).toBeDisabled();
+
+    await bloque.locator('[data-prueba="motivo-en-bloque"]').fill('Devoto no trabaja esta familia');
+    await expect(abrir).toBeEnabled();
+    await abrir.click();
+
+    /* Y antes de escribir, dice cuántos. */
+    await expect(bloque.locator('[data-prueba="cuantos-en-bloque"]')).toHaveText('1');
+    await captura(page, 'marcado-en-bloque', info.project.name);
+    await sinScrollHorizontal(page);
+
+    await bloque.locator('[data-prueba="confirmar-bloque"]').click();
+    await expect(page.locator('[data-prueba="resultado-ok"]')).toContainText('no manejados');
+
+    /* La línea quedó marcada, y se ve con su motivo. */
+    await page.reload();
+    await page.locator('[data-prueba="buscar"]').fill(plu);
+    await expect(page.locator('[data-prueba="linea"]').first()).toContainText('No se maneja acá');
+  });
+});
+
 test.describe('la confirmación', () => {
   test('pide dos veces, muestra el resumen y deja la apertura confirmada', async ({ page }, info) => {
     await ingresar(page, 'configurador');

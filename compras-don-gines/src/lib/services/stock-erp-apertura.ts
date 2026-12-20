@@ -608,6 +608,173 @@ export async function marcarNoSeManeja(
 }
 
 /* ========================================================================== *
+ * Marcar en bloque lo que la sucursal no maneja
+ * ========================================================================== */
+
+export interface MarcadoEnBloque {
+  marcados: number;
+  /** Coincidían con la búsqueda pero YA ESTABAN CONTADOS: no se tocaron. */
+  salteadosPorContados: number;
+  /** Ya estaban marcados como no manejados. */
+  salteadosPorRepetidos: number;
+}
+
+/** Más de esto en un solo gesto deja de ser una decisión y pasa a ser un descuido. */
+export const TOPE_DEL_MARCADO_EN_BLOQUE = 500;
+
+/**
+ * **«Todo esto que estoy viendo, esta sucursal no lo maneja».**
+ *
+ * El borrador de apertura trae el catálogo ENTERO, y una sucursal trabaja una
+ * parte. Marcar lo demás de a uno, con su motivo, es correcto como decisión y
+ * ruinoso como trabajo: en un catálogo grande son horas de tildar antes de
+ * poder contar el primer kilo, y nadie llega al final con la misma atención
+ * con la que empezó. Esto hace lo mismo sobre lo que la pantalla tiene
+ * filtrado.
+ *
+ * TRES CUIDADOS, Y NINGUNO ES DECORATIVO
+ *
+ * 1. **Nunca pisa un conteo.** Las líneas ya contadas se saltean y se informan.
+ *    La versión de a uno sí limpia el conteo —es un gesto deliberado sobre una
+ *    línea que se está mirando—; en bloque, borrar trabajo ajeno de refilón es
+ *    exactamente lo que no puede pasar.
+ * 2. **Van los identificadores, no el texto de la búsqueda.** La pantalla manda
+ *    las líneas que tiene a la vista. Si el servidor volviera a filtrar por su
+ *    cuenta, bastaría una diferencia mínima entre los dos filtros para marcar
+ *    algo que ella nunca vio.
+ * 3. **Se dice cuántos van a ser y se comprueba.** Si entre que miró y
+ *    confirmó la cuenta cambió, no se escribe nada y se lo explica. Un bloque
+ *    que marca «los que había» en vez de «los que vi» es un bloque que un día
+ *    marca de más.
+ */
+export async function marcarNoSeManejaEnBloque(
+  user: AuthUser,
+  input: {
+    sessionId: string;
+    activationIds: string[];
+    motivo: string;
+    confirmado: boolean;
+    /** Cuántos espera marcar quien lo pidió. Si no coincide, no se escribe nada. */
+    esperado: number;
+  },
+): Promise<MarcadoEnBloque> {
+  await exigirPermiso(user, PERMISSIONS.STOCKERP_ACTIVACION_HABILITAR, {
+    entity: 'StockCountSession',
+    entityId: input.sessionId,
+    detalle: 'marcar NO_SE_MANEJA en bloque',
+  });
+
+  const motivo = input.motivo?.trim();
+  if (!motivo) {
+    throw new ValidationError(
+      'Decir que la sucursal no maneja estos artículos exige un motivo: es una decisión, y dentro de un año nadie va a recordar por qué.',
+    );
+  }
+  if (!input.confirmado) {
+    throw new ValidationError(
+      'Falta la segunda confirmación. Marcar en bloque cambia muchas líneas de una vez.',
+    );
+  }
+  const ids = [...new Set(input.activationIds.filter((x) => x.trim() !== ''))];
+  if (ids.length === 0) {
+    throw new ValidationError('No hay ninguna línea seleccionada para marcar.');
+  }
+  if (ids.length > TOPE_DEL_MARCADO_EN_BLOQUE) {
+    throw new ValidationError(
+      `Son ${ids.length} líneas y el tope es ${TOPE_DEL_MARCADO_EN_BLOQUE}. Afiná la búsqueda y hacelo en tandas: así cada tanda sigue siendo una decisión que alguien puede explicar.`,
+    );
+  }
+
+  const sesion = await prisma.stockCountSession.findUnique({ where: { id: input.sessionId } });
+  if (!sesion) throw new NotFoundError('No existe esa apertura.');
+  if (sesion.status === 'CONFIRMADA') {
+    throw new ConflictError('La apertura ya está confirmada: sus líneas no se modifican.');
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const filas = await tx.productStockActivation.findMany({
+      where: { id: { in: ids } },
+      include: { product: { select: { internalCode: true } } },
+    });
+
+    if (filas.length !== ids.length) {
+      throw new ConflictError(
+        'Alguna de las líneas ya no existe. No se escribió nada: volvé a abrir la apertura.',
+      );
+    }
+    const ajenas = filas.filter((f) => f.sessionId !== input.sessionId);
+    if (ajenas.length > 0) {
+      throw new ValidationError('Hay líneas que no pertenecen a esta apertura.');
+    }
+
+    const aMarcar = filas.filter((f) => {
+      const estado = estadoDeLinea(f);
+      return estado === 'PENDIENTE' || estado === 'BLOQUEADO_UNIDAD';
+    });
+    const contados = filas.filter((f) => {
+      const estado = estadoDeLinea(f);
+      return estado === 'CONTADO' || estado === 'CONTADO_CERO';
+    });
+    const repetidos = filas.length - aMarcar.length - contados.length;
+
+    if (aMarcar.length !== input.esperado) {
+      throw new ConflictError(
+        `Ibas a marcar ${input.esperado} y ahora corresponden ${aMarcar.length}: alguien contó o marcó algo mientras mirabas. No se escribió nada.`,
+      );
+    }
+
+    await tx.productStockActivation.updateMany({
+      where: { id: { in: aMarcar.map((f) => f.id) } },
+      data: {
+        state: 'NO_SE_MANEJA',
+        reason: motivo,
+        /*
+         * Se limpian igual que en la versión de a uno, pero acá no borra
+         * trabajo de nadie: las contadas quedaron afuera unas líneas más
+         * arriba, así que lo que se limpia es nulo de todas formas.
+         */
+        countedQuantity: null,
+        countedUnit: null,
+        countedById: null,
+        countedAt: null,
+      },
+    });
+
+    /*
+     * Una sola entrada de auditoría, con los PLU adentro.
+     *
+     * No una por línea: el hecho fue uno —«esta sucursal no trabaja esto»— y
+     * trescientas entradas iguales esconden el hecho en vez de registrarlo.
+     * Los PLU van completos para que se pueda reconstruir qué entró en la
+     * tanda sin tener que cruzar tablas.
+     */
+    await recordAudit(
+      {
+        userId: user.id,
+        action: AUDIT_ACTIONS.STOCKERP_NO_SE_MANEJA,
+        entity: 'StockCountSession',
+        entityId: input.sessionId,
+        after: {
+          enBloque: true,
+          motivo,
+          marcados: aMarcar.length,
+          salteadosPorContados: contados.length,
+          plus: aMarcar.map((f) => f.product.internalCode),
+        },
+        reason: motivo,
+      },
+      tx,
+    );
+
+    return {
+      marcados: aMarcar.length,
+      salteadosPorContados: contados.length,
+      salteadosPorRepetidos: repetidos,
+    };
+  });
+}
+
+/* ========================================================================== *
  * El corte
  * ========================================================================== */
 

@@ -6,6 +6,7 @@ import {
   guardarElConteo,
   contarloEnCero,
   noSeManejaAca,
+  noSeManejaEnBloque,
   fijarElCorte,
   confirmarLaApertura,
   actualizarElSnapshot,
@@ -78,7 +79,7 @@ function Linea({
       style={{ background: COLOR[linea.estado], marginBottom: 10 }}
     >
       <header style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-        <strong>{linea.plu}</strong>
+        <strong data-prueba="plu">{linea.plu}</strong>
         <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{linea.nombre}</span>
         <span className="chico" data-prueba="estado-linea">
           {linea.estado}
@@ -375,6 +376,26 @@ export function Conteo({
         {visibles.length} de {apertura.lineas.length} artículos
       </p>
 
+      {/*
+        El marcado en bloque aparece SÓLO con una búsqueda escrita.
+        Sin filtro, «marcar todo lo que estoy viendo» es el catálogo entero, y
+        ese gesto no es una decisión: es un accidente esperando a pasar.
+      */}
+      {texto.trim() !== '' && puedeHabilitar && apertura.estado === 'BORRADOR' && (
+        <EnBloque
+          sessionId={apertura.sessionId}
+          texto={texto.trim()}
+          /* Sólo las que se pueden marcar: las contadas no entran ni en la cuenta. */
+          marcables={visibles.filter(
+            (l) => l.estado === 'PENDIENTE' || l.estado === 'BLOQUEADO_UNIDAD',
+          )}
+          contadasALaVista={
+            visibles.filter((l) => l.estado === 'CONTADO' || l.estado === 'CONTADO_CERO').length
+          }
+          avisar={setR}
+        />
+      )}
+
       {visibles.map((l) => (
         <Linea
           key={l.activationId}
@@ -386,5 +407,137 @@ export function Conteo({
         />
       ))}
     </>
+  );
+}
+
+/**
+ * **«Todo esto que estoy viendo, acá no se maneja».**
+ *
+ * El borrador trae el catálogo entero y la sucursal trabaja una parte;
+ * marcar lo demás de a uno son horas antes de contar el primer kilo. Esto
+ * hace lo mismo sobre lo que el buscador tiene filtrado.
+ *
+ * Lo que manda al servidor son LOS IDENTIFICADORES que están a la vista, no el
+ * texto buscado: si el servidor volviera a filtrar por su cuenta, una
+ * diferencia mínima entre los dos filtros marcaría algo que nadie vio. Y manda
+ * cuántos espera marcar: si entre que miró y confirmó alguien contó una de
+ * esas líneas, el servidor no escribe nada y lo dice.
+ *
+ * Las ya contadas no entran, ni siquiera en la cuenta. Se nombran aparte para
+ * que quede claro que quedaron afuera a propósito.
+ */
+function EnBloque({
+  sessionId,
+  texto,
+  marcables,
+  contadasALaVista,
+  avisar,
+}: {
+  sessionId: string;
+  texto: string;
+  marcables: Apertura['lineas'];
+  contadasALaVista: number;
+  avisar: (r: Resultado | null) => void;
+}) {
+  const [motivo, setMotivo] = useState('');
+  const [confirmando, setConfirmando] = useState(false);
+  const [enviando, setEnviando] = useState(false);
+
+  if (marcables.length === 0) {
+    return (
+      <p className="chico" data-prueba="bloque-sin-marcables">
+        Ninguno de los que estás viendo se puede marcar en bloque
+        {contadasALaVista > 0 ? ': los contados no se tocan desde acá.' : '.'}
+      </p>
+    );
+  }
+
+  async function enviar(f: FormData) {
+    setEnviando(true);
+    const res = await noSeManejaEnBloque(null, f);
+    avisar(res);
+    setEnviando(false);
+    if (res.ok) {
+      setConfirmando(false);
+      setMotivo('');
+    }
+  }
+
+  return (
+    <section className="tarjeta" data-prueba="marcado-en-bloque" style={{ marginBottom: 12 }}>
+      <h2 className="chico">Marcar los {marcables.length} que estás viendo</h2>
+      <p className="chico">
+        Como <strong>no manejados en esta sucursal</strong>, con un solo motivo para toda la tanda.
+        {contadasALaVista > 0 && (
+          <>
+            {' '}
+            Los <strong>{contadasALaVista}</strong> ya contados de esta búsqueda quedan afuera.
+          </>
+        )}
+      </p>
+
+      <form action={enviar}>
+        <input type="hidden" name="sessionId" value={sessionId} />
+        <input
+          type="hidden"
+          name="activationIds"
+          value={marcables.map((l) => l.activationId).join(',')}
+        />
+        <input type="hidden" name="esperado" value={marcables.length} />
+        <input type="hidden" name="confirmado" value={confirmando ? 'si' : 'no'} />
+
+        <label className="etiqueta" htmlFor="motivo-en-bloque">
+          Motivo (obligatorio)
+        </label>
+        <input
+          id="motivo-en-bloque"
+          name="motivo"
+          value={motivo}
+          onChange={(e) => setMotivo(e.target.value)}
+          data-prueba="motivo-en-bloque"
+          placeholder={`Esta sucursal no trabaja ${texto}`}
+        />
+
+        {confirmando ? (
+          <div className="mensaje mensaje-aviso" data-prueba="doble-confirmacion-bloque">
+            <p>
+              Vas a marcar <strong data-prueba="cuantos-en-bloque">{marcables.length}</strong>{' '}
+              artículo(s) como no manejados en esta sucursal. Se puede deshacer uno por uno después,
+              volviéndolos a contar.
+            </p>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="submit"
+                className="boton"
+                disabled={enviando}
+                data-prueba="confirmar-bloque"
+              >
+                Sí, marcar los {marcables.length}
+              </button>
+              <button
+                type="button"
+                className="boton-secundario"
+                onClick={() => setConfirmando(false)}
+                data-prueba="cancelar-bloque"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="boton"
+              disabled={motivo.trim() === ''}
+              onClick={() => setConfirmando(true)}
+              data-prueba="abrir-bloque"
+            >
+              Marcar los {marcables.length}
+            </button>
+          </div>
+        )}
+      </form>
+    </section>
   );
 }

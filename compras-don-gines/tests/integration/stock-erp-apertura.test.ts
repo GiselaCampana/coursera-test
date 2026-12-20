@@ -18,6 +18,10 @@ import {
   huellaDeApertura,
   claveDeApertura,
 } from '@/lib/services/stock-erp-apertura';
+import {
+  marcarNoSeManejaEnBloque,
+  TOPE_DEL_MARCADO_EN_BLOQUE,
+} from '@/lib/services/stock-erp-apertura';
 import { aprobarUnidadDeExistencia } from '@/lib/services/stock-erp-unidades';
 import { AUDIT_ACTIONS } from '@/lib/services/audit';
 import { ADMIN_PERMISSIONS, PERMISSIONS, PERMISOS_SENSIBLES_DE_STOCK_ERP } from '@/lib/auth/permissions';
@@ -808,5 +812,240 @@ describe('los permisos siguen sin repartirse solos', () => {
     });
     const despues = await prisma.role.findFirstOrThrow({ where: { code: 'OPERADOR' } });
     expect(despues.permissions).toEqual(permisosAntes);
+  });
+});
+
+/* ========================================================================== *
+ * Marcar en bloque lo que la sucursal no maneja
+ * ========================================================================== */
+
+/**
+ * **El catálogo entero entra al borrador; la sucursal trabaja una parte.**
+ *
+ * Marcar lo demás de a uno es correcto como decisión y ruinoso como trabajo:
+ * son horas de tildar antes de contar el primer kilo, y nadie llega al final
+ * con la misma atención con la que empezó. El bloque hace lo mismo sobre lo
+ * que la pantalla tiene filtrado.
+ *
+ * Lo que estas pruebas cuidan es el filo del cuchillo: que no pise un conteo,
+ * que marque exactamente lo que le mandaron y que si algo cambió mientras
+ * tanto no escriba nada.
+ */
+describe('marcar en bloque lo que la sucursal no maneja', () => {
+  const MOTIVO = 'Devoto no trabaja esta familia.';
+
+  it('marca las pendientes y las bloqueadas por unidad, de una vez', async () => {
+    const ap = await borradorCon([
+      { plu: '9101' },
+      { plu: '9102' },
+      /* Sin unidad aprobada: nace BLOQUEADO_UNIDAD y también se puede marcar. */
+      { plu: '9103', unidad: null },
+    ]);
+    const ids = [
+      (await lineaDe(ap.sessionId, '9101')).activationId,
+      (await lineaDe(ap.sessionId, '9102')).activationId,
+      (await lineaDe(ap.sessionId, '9103')).activationId,
+    ];
+
+    const r = await marcarNoSeManejaEnBloque(preparador, {
+      sessionId: ap.sessionId,
+      activationIds: ids,
+      motivo: MOTIVO,
+      confirmado: true,
+      esperado: 3,
+    });
+
+    expect(r.marcados).toBe(3);
+    expect(r.salteadosPorContados).toBe(0);
+    for (const plu of ['9101', '9102', '9103']) {
+      const l = await lineaDe(ap.sessionId, plu);
+      expect(l.estado, plu).toBe('NO_SE_MANEJA');
+      expect(l.motivo).toBe(MOTIVO);
+    }
+  });
+
+  it('NO pisa lo que ya estaba contado: lo saltea y lo dice', async () => {
+    /*
+     * El cuidado que justifica todo lo demás. En la versión de a uno, marcar
+     * limpia el conteo —es un gesto deliberado sobre una línea que se está
+     * mirando—. En bloque, borrar el trabajo de otro de refilón es
+     * exactamente lo que no puede pasar.
+     */
+    const ap = await borradorCon([{ plu: '9111' }, { plu: '9112' }]);
+    const contada = await lineaDe(ap.sessionId, '9111');
+    await guardarConteo(preparador, { activationId: contada.activationId, cantidad: '7.5' });
+
+    const r = await marcarNoSeManejaEnBloque(preparador, {
+      sessionId: ap.sessionId,
+      activationIds: [contada.activationId, (await lineaDe(ap.sessionId, '9112')).activationId],
+      motivo: MOTIVO,
+      confirmado: true,
+      esperado: 1,
+    });
+
+    expect(r.marcados).toBe(1);
+    expect(r.salteadosPorContados).toBe(1);
+
+    const despues = await lineaDe(ap.sessionId, '9111');
+    expect(despues.estado).toBe('CONTADO');
+    expect(despues.cantidad).toBe('7.5');
+    expect((await lineaDe(ap.sessionId, '9112')).estado).toBe('NO_SE_MANEJA');
+  });
+
+  it('si la cuenta cambió entre mirar y confirmar, no escribe NADA', async () => {
+    const ap = await borradorCon([{ plu: '9121' }, { plu: '9122' }]);
+    const a = await lineaDe(ap.sessionId, '9121');
+    const b = await lineaDe(ap.sessionId, '9122');
+
+    /* Alguien contó una mientras ella miraba la pantalla. */
+    await guardarConteo(preparador, { activationId: b.activationId, cantidad: '3' });
+
+    await expect(
+      marcarNoSeManejaEnBloque(preparador, {
+        sessionId: ap.sessionId,
+        activationIds: [a.activationId, b.activationId],
+        motivo: MOTIVO,
+        confirmado: true,
+        /* Ella vio dos marcables; ahora corresponde una sola. */
+        esperado: 2,
+      }),
+    ).rejects.toThrow(/No se escribió nada/i);
+
+    /* Y la que SÍ se podía marcar quedó intacta: todo o nada. */
+    expect((await lineaDe(ap.sessionId, '9121')).estado).toBe('PENDIENTE');
+  });
+
+  it('exige motivo y segunda confirmación', async () => {
+    const ap = await borradorCon([{ plu: '9131' }]);
+    const id = (await lineaDe(ap.sessionId, '9131')).activationId;
+
+    await expect(
+      marcarNoSeManejaEnBloque(preparador, {
+        sessionId: ap.sessionId,
+        activationIds: [id],
+        motivo: '   ',
+        confirmado: true,
+        esperado: 1,
+      }),
+    ).rejects.toThrow(/motivo/i);
+
+    await expect(
+      marcarNoSeManejaEnBloque(preparador, {
+        sessionId: ap.sessionId,
+        activationIds: [id],
+        motivo: MOTIVO,
+        confirmado: false,
+        esperado: 1,
+      }),
+    ).rejects.toThrow(/segunda confirmación/i);
+
+    expect((await lineaDe(ap.sessionId, '9131')).estado).toBe('PENDIENTE');
+  });
+
+  it('no acepta líneas de otra apertura', async () => {
+    const ap = await borradorCon([{ plu: '9141' }]);
+    const otra = await prepararApertura(preparador, {
+      branchId: escenario.sucursales.pueyrredon,
+      ficticia: true,
+    });
+    const ajena = (await verApertura(preparador, otra.sessionId)).lineas[0];
+
+    await expect(
+      marcarNoSeManejaEnBloque(preparador, {
+        sessionId: ap.sessionId,
+        activationIds: [ajena.activationId],
+        motivo: MOTIVO,
+        confirmado: true,
+        esperado: 1,
+      }),
+    ).rejects.toThrow(/no pertenecen a esta apertura/i);
+  });
+
+  it('sin el permiso de activación no marca nada', async () => {
+    const ap = await borradorCon([{ plu: '9151' }]);
+    const id = (await lineaDe(ap.sessionId, '9151')).activationId;
+
+    await expect(
+      marcarNoSeManejaEnBloque(con([]), {
+        sessionId: ap.sessionId,
+        activationIds: [id],
+        motivo: MOTIVO,
+        confirmado: true,
+        esperado: 1,
+      }),
+    ).rejects.toThrow(/activacion\.habilitar|permiso/i);
+
+    expect((await lineaDe(ap.sessionId, '9151')).estado).toBe('PENDIENTE');
+  });
+
+  it('deja UNA entrada de auditoría con los PLU de la tanda', async () => {
+    /* No una por línea: el hecho fue uno. Trescientas entradas iguales
+       esconden el hecho en vez de registrarlo. */
+    const ap = await borradorCon([{ plu: '9161' }, { plu: '9162' }]);
+    const ids = [
+      (await lineaDe(ap.sessionId, '9161')).activationId,
+      (await lineaDe(ap.sessionId, '9162')).activationId,
+    ];
+    const antes = await prisma.auditLog.count({
+      where: { action: AUDIT_ACTIONS.STOCKERP_NO_SE_MANEJA },
+    });
+
+    await marcarNoSeManejaEnBloque(preparador, {
+      sessionId: ap.sessionId,
+      activationIds: ids,
+      motivo: MOTIVO,
+      confirmado: true,
+      esperado: 2,
+    });
+
+    const registros = await prisma.auditLog.findMany({
+      where: { action: AUDIT_ACTIONS.STOCKERP_NO_SE_MANEJA },
+      orderBy: { createdAt: 'desc' },
+      take: 1,
+    });
+    expect(
+      await prisma.auditLog.count({ where: { action: AUDIT_ACTIONS.STOCKERP_NO_SE_MANEJA } }),
+    ).toBe(antes + 1);
+    const texto = JSON.stringify(registros[0].after);
+    expect(texto).toMatch(/9161/);
+    expect(texto).toMatch(/9162/);
+    expect(texto).toMatch(/"marcados":2/);
+  });
+
+  it('una apertura confirmada no se toca', async () => {
+    const ap = await listaParaConfirmar();
+    await confirmarApertura(confirmador, {
+      sessionId: ap.sessionId,
+      confirmado: true,
+      esperado: esperadoDe(ap),
+    });
+
+    const linea = ap.lineas.find((l) => l.estado === 'NO_SE_MANEJA')!;
+    await expect(
+      marcarNoSeManejaEnBloque(preparador, {
+        sessionId: ap.sessionId,
+        activationIds: [linea.activationId],
+        motivo: MOTIVO,
+        confirmado: true,
+        esperado: 1,
+      }),
+    ).rejects.toThrow(/ya está confirmada/i);
+  });
+
+  it('el tope frena una tanda que dejó de ser una decisión', async () => {
+    const ap = await borradorCon([{ plu: '9171' }]);
+    const id = (await lineaDe(ap.sessionId, '9171')).activationId;
+    /* Repetidos para no crear 501 artículos: el tope mira el tamaño del pedido. */
+    const muchos = Array.from({ length: TOPE_DEL_MARCADO_EN_BLOQUE + 1 }, (_, i) => `${id}-${i}`);
+
+    await expect(
+      marcarNoSeManejaEnBloque(preparador, {
+        sessionId: ap.sessionId,
+        activationIds: muchos,
+        motivo: MOTIVO,
+        confirmado: true,
+        esperado: muchos.length,
+      }),
+    ).rejects.toThrow(/tope/i);
   });
 });

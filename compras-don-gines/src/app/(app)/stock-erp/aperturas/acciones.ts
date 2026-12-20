@@ -8,6 +8,7 @@ import {
   guardarConteo,
   contarEnCero,
   marcarNoSeManeja,
+  marcarNoSeManejaEnBloque,
   fijarCorte,
   confirmarApertura,
 } from '@/lib/services/stock-erp-apertura';
@@ -108,6 +109,42 @@ export async function noSeManejaAca(_p: Resultado | null, f: FormData): Promise<
     });
     refrescar(String(f.get('sessionId') ?? ''));
     return { ok: true, mensaje: 'Marcado como no manejado en esta sucursal.' };
+  } catch (e) {
+    return traducir(e);
+  }
+}
+
+/**
+ * Marcar en bloque lo que la sucursal no maneja.
+ *
+ * Los identificadores viajan separados por coma y los manda la PANTALLA, que
+ * es la que sabe qué tiene filtrado a la vista. El servicio no vuelve a
+ * filtrar por su cuenta: dos filtros parecidos son dos filtros, y el día que
+ * difieran se marcaría algo que nadie vio.
+ */
+export async function noSeManejaEnBloque(_p: Resultado | null, f: FormData): Promise<Resultado> {
+  try {
+    const user = await requireUser();
+    const r = await marcarNoSeManejaEnBloque(user, {
+      sessionId: String(f.get('sessionId') ?? ''),
+      activationIds: String(f.get('activationIds') ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => x !== ''),
+      motivo: String(f.get('motivo') ?? ''),
+      confirmado: f.get('confirmado') === 'si',
+      esperado: Number(f.get('esperado') ?? -1),
+    });
+    refrescar(String(f.get('sessionId') ?? ''));
+
+    const salteados =
+      r.salteadosPorContados > 0
+        ? ` Quedaron afuera ${r.salteadosPorContados} que ya estaban contados: esos no se tocan en bloque.`
+        : '';
+    return {
+      ok: true,
+      mensaje: `${r.marcados} artículo(s) marcados como no manejados en esta sucursal.${salteados}`,
+    };
   } catch (e) {
     return traducir(e);
   }
