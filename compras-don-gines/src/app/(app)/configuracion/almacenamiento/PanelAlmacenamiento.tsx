@@ -1,5 +1,7 @@
 'use client';
 
+import { leerJson } from '@/lib/cliente/red';
+
 import { useState } from 'react';
 import { toUserMessage } from '@/lib/errors';
 
@@ -105,8 +107,10 @@ export function PanelAlmacenamiento({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ anteriorA: corte, confirmoDescarga: true }),
       });
-      const datos = await respuesta.json();
-      if (!respuesta.ok) throw new Error(datos.error ?? 'No pudimos archivar las imágenes.');
+      const datos = await leerJson<{ paginas: number; bytesLiberadosLegible: string }>(
+        respuesta,
+        'No pudimos archivar las imágenes',
+      );
       setHecho(
         `Se archivaron ${datos.paginas} imágenes y se liberaron ${datos.bytesLiberadosLegible}. ` +
           'Los datos de esos comprobantes siguen estando completos.',
