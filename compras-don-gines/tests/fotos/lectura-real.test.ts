@@ -405,6 +405,18 @@ describe.runIf(ENCENDIDO)('el lector real sobre las fotos reales', () => {
       console.log('  calculado:', JSON.stringify(interpretado.calculado));
       console.log('  ¿nº 00212356?', plano.includes('00212356'));
       console.log('  ¿total 2.196.120,52?', plano.includes('2.196.120,52'));
+      volcarSiSePide('los-calvos', lectura.paginas);
+      /*
+       * Todos los números largos del papel, no sólo el del comprobante.
+       *
+       * 21/12/2026: hay una discrepancia abierta entre 0010-00212356 y
+       * 0010-00216762 sobre el mismo comprobante. La hipótesis a descartar es
+       * que la lectura esté tomando el número de otro campo —un remito, un
+       * código de cliente, el CAE—, así que hace falta ver qué otros números
+       * de ocho cifras tiene la factura a la vista.
+       */
+      const largos = [...new Set(plano.match(/\d{6,14}/g) ?? [])];
+      console.log('  números largos en el papel:', largos.join(' '));
 
       expect(plano.length).toBeGreaterThan(100);
 
