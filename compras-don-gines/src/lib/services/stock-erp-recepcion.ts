@@ -603,23 +603,22 @@ export async function vistaPreviaDeRecepcion(
       });
       continue;
     }
-    if (controles.every((c) => c.estado === 'SIN_CONTROL')) {
-      renglones.push({
-        ...base,
-        clase: 'SIN_CONTROL',
-        motivo:
-          'Sin control de stock en esta sucursal: la compra se registra igual y este renglón no mueve el libro. Desde que se lo pese, el peso ya incluye lo recibido.',
-      });
-      continue;
-    }
+    /* Si el artículo no tiene control en ningún destino, el renglón no mueve el libro. */
+    const sinControlEnNingunDestino = controles.every((c) => c.estado === 'SIN_CONTROL');
+    const motivoSinControl =
+      doc.purchaseMode === 'GENERAL' && base.reparto.length === 0
+            ? 'Compra general todavía sin repartir: repartila entre las sucursales. Donde el artículo no tenga control, se registra sin mover el libro.'
+            : 'Sin control de stock en esta sucursal: la compra se registra igual y este renglón no mueve el libro. Desde que se lo pese, el peso ya incluye lo recibido.';
 
     const cfg = it.product.stockConfig;
     if (cfg?.status !== 'APROBADA' || !cfg.stockUnit) {
       renglones.push({
         ...base,
-        clase: 'BLOQUEADO',
+        clase: sinControlEnNingunDestino ? 'SIN_CONTROL' : 'BLOQUEADO',
         motivo:
-          'El artículo no tiene unidad de existencia aprobada. Hasta que alguien la apruebe no se puede recibir: no se sabría en qué contar lo que entra.',
+          sinControlEnNingunDestino
+            ? motivoSinControl
+            : 'El artículo no tiene unidad de existencia aprobada. Hasta que alguien la apruebe no se puede recibir: no se sabría en qué contar lo que entra.',
       });
       continue;
     }
@@ -653,7 +652,11 @@ export async function vistaPreviaDeRecepcion(
       codigoDelProveedor: it.supplierCode,
     });
     if (!conv.ok) {
-      renglones.push({ ...base, clase: 'BLOQUEADO', motivo: conv.motivo });
+      renglones.push(
+        sinControlEnNingunDestino
+          ? { ...base, clase: 'SIN_CONTROL', motivo: motivoSinControl }
+          : { ...base, clase: 'BLOQUEADO', motivo: conv.motivo },
+      );
       continue;
     }
 
@@ -663,6 +666,18 @@ export async function vistaPreviaDeRecepcion(
         ...base,
         clase: 'BLOQUEADO',
         motivo: `La cantidad convertida (${cantidad.toString()}) tiene más de tres decimales. Redondearla en silencio sería inventar existencias.`,
+      });
+      continue;
+    }
+
+    if (sinControlEnNingunDestino) {
+      renglones.push({
+        ...base,
+        clase: 'SIN_CONTROL',
+        motivo: motivoSinControl,
+        cantidadDeExistencia: cantidad.toString(),
+        unidadDeExistencia: conv.unidad,
+        factorUsado: conv.factor,
       });
       continue;
     }

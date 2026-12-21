@@ -111,7 +111,8 @@ test.describe('preparar y contar', () => {
     await expect(page.locator('[data-prueba="linea"]').first()).toBeVisible();
     await expect(page.locator('[data-prueba="impedimentos"]')).toBeVisible();
     await expect(page.locator('[data-prueba="impedimento"]').first()).toContainText(
-      /sin contar|unidad|corte/i,
+      // 22/12/2026, stock progresivo: alcanza con un artículo contado o marcado.
+      /al menos uno|corte/i,
     );
 
     await captura(page, 'borrador-con-estados', info.project.name);

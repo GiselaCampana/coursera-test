@@ -82,7 +82,13 @@ test.describe('el listado dice en qué estado está cada comprobante', () => {
     );
 
     await expect(grupo(page, 'pendientes')).toContainText(numeroDe(info.project.name, 1));
-    await expect(grupo(page, 'bloqueadas')).toContainText(numeroDe(info.project.name, 2));
+    /*
+     * 22/12/2026, stock progresivo: el artículo sin unidad aprobada no puede
+     * estar bajo control, así que su compra no se frena: se recibe sin mover el
+     * libro. Ya no hay bloqueadas en este escenario.
+     */
+    await expect(grupo(page, 'pendientes')).toContainText(numeroDe(info.project.name, 2));
+    await expect(grupo(page, 'bloqueadas')).toContainText('Ninguna recepción bloqueada');
     await expect(grupo(page, 'anteriores-al-corte')).toContainText(numeroDe(info.project.name, 3));
     /*
      * El de puros gastos NO es un pendiente —no hay nada que recibir— pero
@@ -91,11 +97,6 @@ test.describe('el listado dice en qué estado está cada comprobante', () => {
      */
     await expect(grupo(page, 'sin-mercaderia')).toContainText(numeroDe(info.project.name, 4));
 
-    /* La bloqueada dice POR QUÉ, en la misma fila. */
-    const bloqueada = grupo(page, 'bloqueadas').locator('[data-prueba="fila"]').first();
-    await expect(bloqueada.locator('[data-prueba="motivo"]')).toContainText(
-      /unidad de existencia aprobada/i,
-    );
 
     await captura(page, 'recepciones-listado', info.project.name);
     await sinScrollHorizontal(page);
@@ -113,13 +114,18 @@ test.describe('el listado dice en qué estado está cada comprobante', () => {
     expect(cuerpo).toMatch(/no le envía nada/i);
   });
 
-  test('un comprobante bloqueado no ofrece confirmar', async ({ page }, info) => {
+  test('un artículo sin unidad aprobada queda sin control y no frena la recepción', async ({
+    page,
+  }, info) => {
     await ingresar(page, 'configurador');
     await abrir(page, info.project.name, 2);
 
-    await expect(page.locator('[data-prueba="impedimentos"]')).toBeVisible();
-    await expect(page.locator('[data-prueba="confirmar"]')).toHaveCount(0);
-    await expect(page.locator('[data-prueba="renglon"][data-clase="BLOQUEADO"]')).toHaveCount(1);
+    // 22/12/2026, stock progresivo: se registra, no mueve el libro y lo dice.
+    await expect(page.locator('[data-prueba="renglon"][data-clase="SIN_CONTROL"]')).toHaveCount(1);
+    await expect(page.locator('[data-prueba="renglon"][data-clase="BLOQUEADO"]')).toHaveCount(0);
+    await expect(page.locator('[data-prueba="renglon"]').first()).toContainText(
+      'Sin control de stock',
+    );
 
     await captura(page, 'recepcion-bloqueada', info.project.name);
     await sinScrollHorizontal(page);
@@ -385,7 +391,7 @@ test.describe('la compra general se reparte entre sucursales', () => {
     await ingresar(page, 'configurador');
     await abrir(page, info.project.name, 9);
 
-    const renglon = page.locator('[data-prueba="renglon"][data-clase="MERCADERIA"]').first();
+    const renglon = page.locator('[data-prueba="renglon"]').first();
     await renglon.locator('[data-prueba="abrir-reparto"]').click();
 
     const falta = renglon.locator('[data-prueba="reparto-falta"]');
@@ -421,7 +427,7 @@ test.describe('la compra general se reparte entre sucursales', () => {
 
     /* Al volver a entrar, el reparto sigue declarado. */
     await abrir(page, info.project.name, 9);
-    const otraVez = page.locator('[data-prueba="renglon"][data-clase="MERCADERIA"]').first();
+    const otraVez = page.locator('[data-prueba="renglon"]').first();
     await expect(otraVez.locator('[data-prueba="reparto-falta"]')).toContainText(
       'El reparto cierra',
     );

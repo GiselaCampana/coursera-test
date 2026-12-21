@@ -73,7 +73,15 @@ export function Recibir({
   const [fecha, setFecha] = useState(fechaPropuesta);
   const [hora, setHora] = useState(horaPropuesta);
 
-  const mercaderia = previa.renglones.filter((x) => x.clase === 'MERCADERIA');
+  /*
+   * 22/12/2026, stock progresivo: lo sin control va en la misma lista que la mercadería. Un
+   * renglón de una compra general cambia de clase al repartirlo (según el control de cada
+   * sucursal destino), y en la misma lista no se mueve de lugar mientras se trabaja.
+   */
+  const mercaderia = previa.renglones.filter(
+    (x) => x.clase === 'MERCADERIA' || x.clase === 'SIN_CONTROL',
+  );
+  const sinControl = mercaderia.filter((x) => x.clase === 'SIN_CONTROL');
   const gastos = previa.renglones.filter((x) => x.clase === 'GASTO_SIN_IMPACTO');
   const bloqueados = previa.renglones.filter((x) => x.clase === 'BLOQUEADO');
 
@@ -257,8 +265,16 @@ export function Recibir({
 
       {/* --- Los renglones --------------------------------------------------- */}
       <h2>
-        Mercadería que entraría <span data-prueba="cuenta-mercaderia">({mercaderia.length})</span>
+        Mercadería que entraría{' '}
+        <span data-prueba="cuenta-mercaderia">({mercaderia.length - sinControl.length})</span>
       </h2>
+      {sinControl.length > 0 && (
+        <p className="chico" data-prueba="aviso-sin-control">
+          {sinControl.length === 1 ? 'Un renglón' : `${sinControl.length} renglones`} sin control de
+          stock: se registra la compra y no mueve el libro. Cuando se pese el artículo en la
+          sucursal, el peso ya incluye lo recibido.
+        </p>
+      )}
       {mercaderia.length === 0 && (
         <p className="chico">Ningún renglón de este comprobante mueve existencias.</p>
       )}
@@ -537,7 +553,8 @@ function Renglon({
         </p>
       )}
 
-      {x.clase === 'MERCADERIA' && (x.reparto.length > 0 || puedeRepartir) && (
+      {(x.clase === 'MERCADERIA' || x.clase === 'SIN_CONTROL') &&
+        (x.reparto.length > 0 || puedeRepartir) && (
         <Reparto x={x} previa={previa} puedeRepartir={puedeRepartir} />
       )}
     </article>
