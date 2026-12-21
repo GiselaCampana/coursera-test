@@ -18,6 +18,10 @@ on:
       # para desplegar. Se separa a propósito: no trae migraciones ni toca Stock
       # ERP, así que puede salir sin esperar al rediseño.
       - lectura-de-facturas-jerona
+      # 21/12/2026: cuando algo falla, decir qué falló. Es el arreglo del
+      # «ocurrió un error inesperado» que apareció en producción. No trae
+      # migraciones ni toca servicios: sale solo, sobre lo desplegado.
+      - mensajes-de-error-utiles
       # La rama del cierre operativo, por la misma razón: lo que va a quedar
       # como Compras terminada se verifica con lo que gobierna producción.
       - compras-cierre-operativo

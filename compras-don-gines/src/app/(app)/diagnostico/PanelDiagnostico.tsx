@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { ACCEPT_ATTRIBUTE } from '@/lib/formatos';
 import { formatearPeso, prepararArchivo } from '@/lib/cliente/imagenes';
 import { toUserMessage } from '@/lib/errors';
-import { pedir } from '@/lib/cliente/red';
+import { leerJson, pedir } from '@/lib/cliente/red';
 import { formatDateTimeAr } from '@/lib/datetime';
 import { ListaControles } from '@/components/Estado';
 import type { CheckResult } from '@/lib/domain/validation';
@@ -125,8 +125,12 @@ export function PanelDiagnostico({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paginas: lectura.paginas }),
       });
-      const analisis = await respuesta.json();
-      if (!respuesta.ok) throw new Error(analisis.error ?? 'No pudimos interpretar la lectura.');
+      /* La forma es laxa a propósito: este panel muestra lo que venga. */
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const analisis = await leerJson<Record<string, any>>(
+        respuesta,
+        'No pudimos interpretar la lectura',
+      );
 
       setResultado({
         nombre: preparado.nombre,

@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ACCEPT_ATTRIBUTE } from '@/lib/formatos';
-import { AppError, toUserMessage } from '@/lib/errors';
+import { toUserMessage } from '@/lib/errors';
 import { MENSAJE_LECTURA_INSUFICIENTE } from '@/lib/domain/lectura-utilizable';
-import { consultar, pedir } from '@/lib/cliente/red';
+import { consultar, leerJson, pedir } from '@/lib/cliente/red';
 import { formatearPeso, prepararArchivo, type ArchivoPreparado } from '@/lib/cliente/imagenes';
 import { PasoRevision } from './PasoRevision';
 import type { ComprobanteRevision, Opcion, OpcionProducto, OpcionProveedor } from './tipos';
@@ -117,11 +117,8 @@ export function NuevaCompra({
         const detalle = await consultar(`/api/comprobantes/${comprobanteId}`, {
           alEsperar: setDespertando,
         });
-        const datos = await detalle.json();
+        const datos = await leerJson<ComprobanteRevision>(detalle, 'No pudimos abrir ese comprobante');
         if (!vigente) return;
-        if (!detalle.ok) {
-          throw new AppError(datos.error ?? 'No pudimos abrir ese comprobante.');
-        }
         setComprobante(datos as ComprobanteRevision);
         setPaso(2);
       } catch (e) {
@@ -247,8 +244,7 @@ export function NuevaCompra({
         body: JSON.stringify({ branchId: sucursalId }),
         alEsperar: setDespertando,
       });
-      const datosAlta = await alta.json();
-      if (!alta.ok) throw new AppError(datosAlta.error ?? 'No pudimos abrir el comprobante.');
+      const datosAlta = await leerJson<{ id: string }>(alta, 'No pudimos abrir el comprobante');
       const documentId: string = datosAlta.id;
 
       const form = new FormData();
@@ -258,13 +254,13 @@ export function NuevaCompra({
         body: form,
         alEsperar: setDespertando,
       });
-      const datosSubida = await subida.json();
-      if (!subida.ok) throw new AppError(datosSubida.error ?? 'No pudimos subir las imágenes.');
+      const datosSubida = await leerJson<{ rejected?: { filename: string; reason: string }[] }>(
+        subida,
+        'No pudimos subir las imágenes',
+      );
       if (Array.isArray(datosSubida.rejected) && datosSubida.rejected.length > 0) {
         setAvisos(
-          datosSubida.rejected.map(
-            (r: { filename: string; reason: string }) => `"${r.filename}": ${r.reason}`,
-          ),
+          datosSubida.rejected.map((r) => `"${r.filename}": ${r.reason}`),
         );
       }
 
@@ -327,11 +323,11 @@ export function NuevaCompra({
 
       // 3. Traer el comprobante ya calculado para revisarlo.
       const detalle = await consultar(`/api/comprobantes/${documentId}`, { alEsperar: setDespertando });
-      const datosDetalle = await detalle.json();
-      if (!detalle.ok) {
-        throw new AppError(datosDetalle.error ?? 'No pudimos abrir el comprobante leído.');
-      }
-      setComprobante(conModalidad(datosDetalle as ComprobanteRevision));
+      const datosDetalle = await leerJson<ComprobanteRevision>(
+        detalle,
+        'No pudimos abrir el comprobante leído',
+      );
+      setComprobante(conModalidad(datosDetalle));
       setPaso(2);
     } catch (e) {
       // La lectura corre en el teléfono, así que acá caen también los errores
@@ -362,17 +358,15 @@ export function NuevaCompra({
           body: JSON.stringify({ branchId: sucursalId }),
           alEsperar: setDespertando,
         });
-        const datos = await alta.json();
-        if (!alta.ok) throw new AppError(datos.error ?? 'No pudimos abrir el comprobante.');
+        const datos = await leerJson<{ id: string }>(alta, 'No pudimos abrir el comprobante');
         borradorManual.current = { id: datos.id, sucursalId };
       }
 
       const detalle = await consultar(`/api/comprobantes/${borradorManual.current.id}`, {
         alEsperar: setDespertando,
       });
-      const datos = await detalle.json();
-      if (!detalle.ok) throw new AppError(datos.error ?? 'No pudimos abrir el comprobante.');
-      setComprobante(conModalidad(datos as ComprobanteRevision));
+      const datos = await leerJson<ComprobanteRevision>(detalle, 'No pudimos abrir el comprobante');
+      setComprobante(conModalidad(datos));
       setPaso(2);
     } catch (e) {
       setError(toUserMessage(e));
@@ -406,11 +400,11 @@ export function NuevaCompra({
       const detalle = await consultar(`/api/comprobantes/${documentoARevisar}`, {
         alEsperar: setDespertando,
       });
-      const datos = await detalle.json();
-      if (!detalle.ok) {
-        throw new AppError(datos.error ?? 'No pudimos abrir el comprobante para cargarlo a mano.');
-      }
-      setComprobante(conModalidad(datos as ComprobanteRevision));
+      const datos = await leerJson<ComprobanteRevision>(
+        detalle,
+        'No pudimos abrir el comprobante para cargarlo a mano',
+      );
+      setComprobante(conModalidad(datos));
       setLecturaInsuficiente(null);
       setPaso(2);
     } catch (e) {
@@ -474,11 +468,11 @@ export function NuevaCompra({
       const detalle = await consultar(`/api/comprobantes/${comprobante.id}`, {
         alEsperar: setDespertando,
       });
-      const datosDetalle = await detalle.json();
-      if (!detalle.ok) {
-        throw new AppError(datosDetalle.error ?? 'No pudimos abrir el comprobante leído.');
-      }
-      setComprobante(conModalidad(datosDetalle as ComprobanteRevision));
+      const datosDetalle = await leerJson<ComprobanteRevision>(
+        detalle,
+        'No pudimos abrir el comprobante leído',
+      );
+      setComprobante(conModalidad(datosDetalle));
       setPaso(2);
     } catch (e) {
       setError(toUserMessage(e));

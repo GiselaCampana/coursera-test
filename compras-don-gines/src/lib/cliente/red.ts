@@ -21,6 +21,8 @@
  * llegó duplicaría el comprobante.
  */
 
+import { AppError } from '@/lib/errors';
+
 export const MENSAJE_DESPERTANDO =
   'Estamos iniciando el sistema. El primer acceso puede demorar hasta un minuto.';
 
@@ -65,7 +67,18 @@ export async function pedir(url: string, opciones: OpcionesPedido = {}): Promise
         alEsperar?.(null);
         return respuesta;
       }
-      ultimoError = new Error(`El servidor respondió ${respuesta.status}.`);
+      /*
+       * Un AppError y no un Error pelado: `toUserMessage` muestra tal cual lo
+       * que escribió la aplicación, y reemplaza por «ocurrió un error
+       * inesperado» todo lo demás. Un «El servidor respondió 502.» suelto caía
+       * en ese reemplazo y la persona se quedaba sin saber que lo único que
+       * tenía que hacer era esperar.
+       */
+      ultimoError = new AppError(
+        `El sistema todavía está arrancando (el servidor contestó ${respuesta.status}). ` +
+          'Esperá unos segundos y volvé a intentar.',
+        { status: respuesta.status },
+      );
     } catch (error) {
       // No llegó a destino: la aplicación está durmiendo, o no hay señal. Un
       // pedido que escribe se puede reintentar acá con tranquilidad, porque si
@@ -87,4 +100,68 @@ export async function pedir(url: string, opciones: OpcionesPedido = {}): Promise
 /** Atajo para consultas, que siempre se pueden repetir. */
 export function consultar(url: string, opciones: OpcionesPedido = {}): Promise<Response> {
   return pedir(url, { ...opciones, repetible: true });
+}
+
+/**
+ * **El cuerpo de una respuesta, leído sin perder el motivo por el camino.**
+ *
+ * Esto existe por un error que se vio en producción y que no se podía
+ * diagnosticar. El patrón de antes era siempre el mismo:
+ *
+ * ```ts
+ * const datos = await respuesta.json();
+ * if (!respuesta.ok) throw new AppError(datos.error ?? 'No pudimos abrirlo.');
+ * ```
+ *
+ * y tiene una falla que sólo aparece cuando algo sale mal de verdad: **se
+ * interpreta el cuerpo antes de mirar si la respuesta sirve**. Mientras el
+ * servidor contesta JSON no se nota. Pero cuando quien contesta es un
+ * intermediario —Render mientras la aplicación arranca, una pantalla de error
+ * del servidor, un portal de wifi— el cuerpo es HTML, `json()` se rompe con un
+ * `SyntaxError` en inglés, y ese error tapa al verdadero. `toUserMessage` no lo
+ * reconoce y termina mostrando «Ocurrió un error inesperado», que es justamente
+ * el mensaje que no deja averiguar nada: ni quien lo ve sabe qué hacer, ni
+ * queda registro de qué pasó.
+ *
+ * Acá el orden es el otro: se lee el cuerpo como texto, que nunca falla, y
+ * recién entonces se decide. Si es JSON, manda lo que haya escrito la
+ * aplicación. Si no lo es, el mensaje dice **que contestó un intermediario y
+ * con qué código**, que es un dato con el que sí se puede trabajar.
+ */
+export async function leerJson<T>(respuesta: Response, queSeEstabaHaciendo: string): Promise<T> {
+  const crudo = await respuesta.text();
+
+  let datos: unknown = undefined;
+  if (crudo.trim() !== '') {
+    try {
+      datos = JSON.parse(crudo);
+    } catch {
+      datos = undefined;
+    }
+  }
+
+  if (datos === undefined || datos === null || typeof datos !== 'object') {
+    /*
+     * No contestó la aplicación. Vale la pena distinguir los dos casos, porque
+     * lo que hay que hacer es distinto: con 502/503/504 se espera y se vuelve a
+     * intentar; con cualquier otro código hay algo roto que mirar.
+     */
+    throw new AppError(
+      CODIGOS_REINTENTABLES.includes(respuesta.status)
+        ? `${queSeEstabaHaciendo}: el sistema todavía está arrancando (${respuesta.status}). ` +
+            'Esperá unos segundos y volvé a intentar.'
+        : `${queSeEstabaHaciendo}: el servidor contestó ${respuesta.status} y la respuesta no ` +
+            'vino en el formato esperado. Si vuelve a pasar, avisale al administrador con la hora.',
+      { status: respuesta.status },
+    );
+  }
+
+  if (!respuesta.ok) {
+    const dicho = (datos as { error?: unknown }).error;
+    throw new AppError(typeof dicho === 'string' && dicho.trim() !== '' ? dicho : queSeEstabaHaciendo, {
+      status: respuesta.status,
+    });
+  }
+
+  return datos as T;
 }

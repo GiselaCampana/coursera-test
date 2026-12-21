@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { leerJson } from "@/lib/cliente/red";
+
 interface ArticuloDeCaja {
   id: string;
   plu: number;
@@ -168,8 +170,7 @@ export function VinculosConCaja({
         `/api/ventas/vinculos${q.size > 0 ? `?${q.toString()}` : ""}`,
         { cache: "no-store" },
       );
-      const cuerpo = (await r.json()) as Vista & { error?: string };
-      if (!r.ok) throw new Error(cuerpo.error ?? `Error ${r.status}`);
+      const cuerpo = await leerJson<Vista>(r, 'No pudimos traer la lista de vínculos');
       setVista(cuerpo);
     } catch (e) {
       setVista(null);
