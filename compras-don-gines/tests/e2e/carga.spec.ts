@@ -61,6 +61,11 @@ test.describe('nueva compra desde el teléfono', () => {
       'sin duplicar',
     );
     await manual.click();
+    // En la carga manual el destino aparece después de elegir el proveedor.
+    await page.getByRole('button', { name: 'Proveedor registrado' }).click();
+    await page.getByLabel('Proveedor', { exact: true }).selectOption({ label: 'Los Calvos' });
+    await page.getByRole('button', { name: 'Agregar Longaniza corta' }).click();
+    await page.getByRole('button', { name: 'Revisar renglones' }).click();
     await expect(page.getByLabel('Destino de la compra')).toHaveValue('GENERAL');
     await sinScrollHorizontal(page);
   });
