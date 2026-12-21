@@ -512,7 +512,11 @@ function Renglon({
       style={{ background: COLOR[x.clase], marginBottom: 10 }}
     >
       <header style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-        {x.plu && <strong data-prueba="plu">{x.plu}</strong>}
+        {x.plu && (
+          <span className="chico">
+            cód. interno <strong data-prueba="plu">{x.plu}</strong>
+          </span>
+        )}
         <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{x.descripcion}</span>
         <span className="chico" data-prueba="clase">
           {ETIQUETA[x.clase]}

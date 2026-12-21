@@ -312,7 +312,7 @@ export default async function VistaPreviaDeLaCompra({ params }: Props) {
                       nunca por el nombre, que puede repetirse casi igual entre
                       dos artículos que cuestan la mitad uno del otro.
                     */}
-                    PLU <span data-prueba="plu">{movimiento.plu ?? '—'}</span> ·{' '}
+                    Cód. interno <span data-prueba="plu">{movimiento.plu ?? '—'}</span> ·{' '}
                     <span data-prueba="cantidad">{formatQty(movimiento.cantidad, 3)}</span>{' '}
                     <span data-prueba="unidad">{movimiento.unidad}</span> ·{' '}
                     {formatARS(movimiento.costoTotal)}

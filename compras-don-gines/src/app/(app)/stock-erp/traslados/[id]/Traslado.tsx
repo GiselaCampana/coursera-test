@@ -236,7 +236,7 @@ export function Traslado({
                 <p style={{ overflowWrap: 'anywhere' }}>
                   <strong data-prueba="articulo">{l.articulo}</strong>{' '}
                   <span className="chico">
-                    PLU <span data-prueba="plu">{l.plu}</span>
+                    Cód. interno <span data-prueba="plu">{l.plu}</span>
                   </span>
                 </p>
                 <p>

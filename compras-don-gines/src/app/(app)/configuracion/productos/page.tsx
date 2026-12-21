@@ -80,7 +80,7 @@ export default async function PaginaProductos({
     <>
       <div className="fila fila-2">
         <div className="campo">
-          <label htmlFor={`${prefijo}-code`}>PLU</label>
+          <label htmlFor={`${prefijo}-code`}>Código interno</label>
           <input
             id={`${prefijo}-code`}
             name="internalCode"

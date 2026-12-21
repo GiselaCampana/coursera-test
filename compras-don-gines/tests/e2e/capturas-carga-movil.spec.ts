@@ -46,7 +46,7 @@ test.describe('capturas de la carga móvil', () => {
     await page.getByLabel('Número', { exact: true }).fill('4100');
     await page.screenshot({ path: `${destino}/03-compra-general.png`, fullPage: true });
 
-    const renglon = page.locator('.fila-dato').filter({ has: page.getByLabel('PLU Don Ginés') });
+    const renglon = page.locator('.fila-dato').filter({ has: page.getByLabel('Artículo Don Ginés') });
     await renglon.getByLabel('Peso facturado (kg)', { exact: true }).fill('10');
     await renglon.getByLabel('Precio facturado por kg').fill('9200');
     await renglon.getByLabel('Importe de línea antes de bonificación').fill('92000');

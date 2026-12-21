@@ -323,14 +323,14 @@ test.describe('la vista previa de la compra', () => {
     const mercaderia = recuadro.locator('ul.lista-simple').first();
     await expect(mercaderia.locator('li')).toHaveCount(5);
     for (const li of await mercaderia.locator('li').all()) {
-      await expect(li).toContainText(/PLU \d+/);
+      await expect(li).toContainText(/Cód\. interno \d+/);
     }
 
     // La bolsa sigue aparte, en unidades y sin impacto.
     const gastos = recuadro.locator('ul.lista-simple').last();
     await expect(gastos.locator('li')).toHaveCount(1);
     await expect(gastos).toContainText('3,000 unidades');
-    await expect(gastos).not.toContainText('PLU');
+    await expect(gastos).not.toContainText('Cód. interno');
   });
 
   test('la llamada directa al POST también se rechaza', async ({ page }) => {

@@ -257,7 +257,7 @@ export default async function Page({
                 <strong>
                   {t.cantidad} {t.unidad}
                 </strong>{' '}
-                de {t.articulo} (PLU {t.plu}), desde {t.origen}
+                de {t.articulo} (cód. interno {t.plu}), desde {t.origen}
                 {t.despachadoEl ? `, despachado el ${formatCorteAr(t.despachadoEl)}` : ''}.{' '}
                 <Link href={`/stock-erp/traslados/${t.trasladoId}`}>ver traslado</Link>
               </li>

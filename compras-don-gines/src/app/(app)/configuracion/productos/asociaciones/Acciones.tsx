@@ -155,7 +155,7 @@ export function ImportarMapeoCodigos({
       <h2>Códigos confirmados de {supplierName}</h2>
       <p className="chico medio">
         Para cargar varias relaciones de una vez. El archivo o texto necesita dos columnas:
-        <strong> Código proveedor</strong> y <strong>PLU</strong>. Primero se muestra la vista previa;
+        <strong> Código proveedor</strong> y <strong>PLU</strong> (el código interno de Compras). Primero se muestra la vista previa;
         recién después se aplica.
       </p>
 
@@ -211,7 +211,7 @@ export function ImportarMapeoCodigos({
             <ul className="lista">
               {informe.aplicables.map((f) => (
                 <li key={f.codigoProveedor} className="fila-dato">
-                  <strong>{f.codigoProveedor}</strong> → PLU <strong>{f.plu}</strong> · {f.producto}
+                  <strong>{f.codigoProveedor}</strong> → cód. interno <strong>{f.plu}</strong> · {f.producto}
                 </li>
               ))}
             </ul>
@@ -363,7 +363,7 @@ export function ResolverAmbigua({
       ) : null}
 
       <div className="campo">
-        <label htmlFor={`plu-${documentItemId}`}>PLU Don Ginés</label>
+        <label htmlFor={`plu-${documentItemId}`}>Artículo Don Ginés</label>
         <select id={`plu-${documentItemId}`} name="productId" required defaultValue="">
           <option value="">Elegí el artículo…</option>
           {sugerencias.length > 0 ? (

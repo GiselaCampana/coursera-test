@@ -1857,7 +1857,7 @@ export function PasoRevision({
                   </div>
 
                   <div className="campo">
-                    <label htmlFor={`prod-${articulo.clave}`}>PLU Don Ginés</label>
+                    <label htmlFor={`prod-${articulo.clave}`}>Artículo Don Ginés</label>
                     {/*
                       Buscar en el catálogo antes de elegir.
 

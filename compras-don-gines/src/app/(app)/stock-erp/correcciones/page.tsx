@@ -177,7 +177,7 @@ export default async function Page({
               <li key={m.id} data-prueba="fila-merma" data-revertida={m.revertida ? 'si' : 'no'}>
                 <strong data-prueba="cantidad">{m.cantidad}</strong>{' '}
                 <span data-prueba="unidad">{m.unidad}</span> de{' '}
-                <span data-prueba="articulo">{m.articulo}</span> (PLU {m.plu}) en {m.sucursal}
+                <span data-prueba="articulo">{m.articulo}</span> (cód. interno {m.plu}) en {m.sucursal}
                 <br />
                 <span className="chico">
                   <span data-prueba="categoria">{etiqueta.get(m.categoria) ?? m.categoria}</span> ·{' '}

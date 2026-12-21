@@ -76,7 +76,7 @@ export function Reversion({
               <p style={{ overflowWrap: 'anywhere' }}>
                 <strong data-prueba="articulo">{m.articulo}</strong>{' '}
                 <span className="chico">
-                  PLU <span data-prueba="plu">{m.plu}</span>
+                  Cód. interno <span data-prueba="plu">{m.plu}</span>
                 </span>
               </p>
               <p className="chico">

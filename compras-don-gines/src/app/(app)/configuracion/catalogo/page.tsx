@@ -233,7 +233,7 @@ export default async function PaginaCatalogo({
             <table>
               <thead>
                 <tr>
-                  <th>PLU</th>
+                  <th>Código interno</th>
                   <th>Nombre</th>
                   <th>Familia</th>
                   <th>Códigos por proveedor</th>

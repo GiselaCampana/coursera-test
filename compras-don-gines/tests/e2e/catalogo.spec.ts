@@ -92,7 +92,7 @@ test.describe('catálogo Don Ginés', () => {
     await expect(page.getByRole('heading', { name: 'Catálogo Don Ginés', level: 1 })).toBeVisible();
 
     const encabezados = page.locator('table thead th');
-    for (const titulo of ['PLU', 'Nombre', 'Familia', 'Códigos por proveedor', 'Activo']) {
+    for (const titulo of ['Código interno', 'Nombre', 'Familia', 'Códigos por proveedor', 'Activo']) {
       await expect(encabezados.filter({ hasText: titulo }).first()).toBeVisible();
     }
   });

@@ -73,6 +73,14 @@ export function NuevaCompra({
   const borradorManual = useRef<{ id: string; sucursalId: string } | null>(null);
   const [paso, setPaso] = useState<Paso>(1);
   const [sucursalId, setSucursalId] = useState(sucursalPorDefecto);
+  /*
+   * 22/12/2026: para qué se compra, elegido desde el comienzo. «Compra general» es una sola
+   * factura y una sola deuda; los kilos y las unidades se reparten después entre las sucursales,
+   * al recibir la mercadería. Se puede cambiar en la revisión.
+   */
+  const [modalidad, setModalidad] = useState<'GENERAL' | 'ENTREGA_DIRECTA'>('ENTREGA_DIRECTA');
+  const conModalidad = (c: ComprobanteRevision): ComprobanteRevision =>
+    c.tipo === 'NOTA_CREDITO' ? c : { ...c, modalidadCompra: modalidad };
   const [archivos, setArchivos] = useState<ArchivoPreparado[]>([]);
   const [avisos, setAvisos] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -323,7 +331,7 @@ export function NuevaCompra({
       if (!detalle.ok) {
         throw new AppError(datosDetalle.error ?? 'No pudimos abrir el comprobante leído.');
       }
-      setComprobante(datosDetalle as ComprobanteRevision);
+      setComprobante(conModalidad(datosDetalle as ComprobanteRevision));
       setPaso(2);
     } catch (e) {
       // La lectura corre en el teléfono, así que acá caen también los errores
@@ -364,7 +372,7 @@ export function NuevaCompra({
       });
       const datos = await detalle.json();
       if (!detalle.ok) throw new AppError(datos.error ?? 'No pudimos abrir el comprobante.');
-      setComprobante(datos as ComprobanteRevision);
+      setComprobante(conModalidad(datos as ComprobanteRevision));
       setPaso(2);
     } catch (e) {
       setError(toUserMessage(e));
@@ -402,7 +410,7 @@ export function NuevaCompra({
       if (!detalle.ok) {
         throw new AppError(datos.error ?? 'No pudimos abrir el comprobante para cargarlo a mano.');
       }
-      setComprobante(datos as ComprobanteRevision);
+      setComprobante(conModalidad(datos as ComprobanteRevision));
       setLecturaInsuficiente(null);
       setPaso(2);
     } catch (e) {
@@ -470,7 +478,7 @@ export function NuevaCompra({
       if (!detalle.ok) {
         throw new AppError(datosDetalle.error ?? 'No pudimos abrir el comprobante leído.');
       }
-      setComprobante(datosDetalle as ComprobanteRevision);
+      setComprobante(conModalidad(datosDetalle as ComprobanteRevision));
       setPaso(2);
     } catch (e) {
       setError(toUserMessage(e));
@@ -575,10 +583,48 @@ export function NuevaCompra({
         </div>
       ) : null}
 
+      <div className="card card-compacta" data-prueba="destino-de-la-compra">
+        <fieldset className="campo mb0">
+          <legend>¿Para qué es esta compra?</legend>
+          <label className="opcion">
+            <input
+              type="radio"
+              name="modalidad"
+              value="ENTREGA_DIRECTA"
+              checked={modalidad === 'ENTREGA_DIRECTA'}
+              onChange={() => setModalidad('ENTREGA_DIRECTA')}
+              disabled={trabajando}
+              data-prueba="modalidad-entrega-directa"
+            />{' '}
+            Entrega directa en un local
+          </label>
+          <label className="opcion">
+            <input
+              type="radio"
+              name="modalidad"
+              value="GENERAL"
+              checked={modalidad === 'GENERAL'}
+              onChange={() => setModalidad('GENERAL')}
+              disabled={trabajando}
+              data-prueba="modalidad-general"
+            />{' '}
+            Compra general (se reparte después entre las sucursales)
+          </label>
+          {modalidad === 'GENERAL' ? (
+            <p className="ayuda mb0">
+              Una sola factura y una sola deuda con el proveedor. Los kilos y las unidades se
+              reparten entre las sucursales al recibir la mercadería, sin duplicar nada.
+            </p>
+          ) : null}
+        </fieldset>
+      </div>
+
       {sucursales.length > 1 ? (
         <div className="card card-compacta">
           <div className="campo mb0">
-            <label htmlFor="sucursal">Sucursal</label>
+            <label htmlFor="sucursal">
+              {modalidad === 'GENERAL' ? 'Sucursal que recibe el papel' : 'Sucursal'}
+            </label>
             <select
               id="sucursal"
               value={sucursalId}
@@ -596,13 +642,7 @@ export function NuevaCompra({
       ) : null}
 
       <div className="card">
-        <h2>¿Cómo querés cargar el comprobante?</h2>
-        <div className="acciones">
-          <button type="button" className="boton boton-secundario" onClick={cargarManual} disabled={trabajando}>
-            Cargar manualmente
-          </button>
-        </div>
-        <h3 className="mt">Con foto o PDF</h3>
+        <h2>Foto o PDF del comprobante</h2>
         <p className="medio chico">
           Sacale una foto a la factura o al remito, o elegí una imagen que ya tengas en el teléfono.
           Podés cargar hasta {MAX_PAGINAS} páginas y también archivos PDF. La lectura se hace en el
@@ -709,6 +749,21 @@ export function NuevaCompra({
             <p className="mb0">Aceptamos fotos JPG, PNG, WEBP y HEIC, y archivos PDF.</p>
           </div>
         )}
+        <p className="ayuda mt">
+          Después de leerlo vas a revisar y corregir cada dato antes de guardar. Si no tenés el
+          papel a mano, se puede cargar sin foto.
+        </p>
+        <div className="acciones">
+          <button
+            type="button"
+            className="boton boton-secundario"
+            onClick={cargarManual}
+            disabled={trabajando}
+            data-prueba="cargar-manualmente"
+          >
+            Cargar manualmente
+          </button>
+        </div>
       </div>
 
       {trabajando && progreso ? (

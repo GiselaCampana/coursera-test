@@ -123,7 +123,7 @@ export function DespacharStock({
           <thead>
             <tr>
               <th>Sucursal</th>
-              <th>PLU</th>
+              <th>Cód. interno</th>
               <th>Cantidad</th>
               <th>Unidad</th>
               <th>Movimiento</th>

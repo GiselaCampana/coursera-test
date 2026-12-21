@@ -50,7 +50,7 @@ function Fila({
         {renglon.supplierCode ? <strong>{renglon.supplierCode}</strong> : <span>sin código</span>}
         {renglon.productCode ? (
           <span>
-            → PLU <strong>{renglon.productCode}</strong> · {renglon.productName}
+            → cód. interno <strong>{renglon.productCode}</strong> · {renglon.productName}
           </span>
         ) : null}
       </div>

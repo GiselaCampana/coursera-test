@@ -48,6 +48,23 @@ test.describe('nueva compra desde el teléfono', () => {
     expect(accept).toContain('application/pdf');
   });
 
+  test('la foto va primero y la compra general se elige desde el comienzo', async ({ page }) => {
+    // 22/12/2026: la foto o el PDF es la primera opción; la carga manual queda como alternativa.
+    const sacarFoto = page.getByRole('button', { name: 'Sacar foto' });
+    const manual = page.getByRole('button', { name: 'Cargar manualmente' });
+    const yFoto = (await sacarFoto.boundingBox())?.y ?? 0;
+    const yManual = (await manual.boundingBox())?.y ?? 0;
+    expect(yFoto).toBeLessThan(yManual);
+
+    await page.locator('[data-prueba="modalidad-general"]').check();
+    await expect(page.locator('[data-prueba="destino-de-la-compra"]')).toContainText(
+      'sin duplicar',
+    );
+    await manual.click();
+    await expect(page.getByLabel('Destino de la compra')).toHaveValue('GENERAL');
+    await sinScrollHorizontal(page);
+  });
+
   test('carga sin foto y agrega artículos según el proveedor', async ({ page }) => {
     await page.getByRole('button', { name: 'Cargar manualmente' }).click();
     await expect(page.getByRole('heading', { name: 'Proveedor de la compra' })).toBeVisible();
@@ -97,11 +114,11 @@ test.describe('nueva compra desde el teléfono', () => {
     await sinScrollHorizontal(page);
     await page.getByRole('button', { name: 'Revisar renglones' }).click();
 
-    const renglon = page.locator('.fila-dato').filter({ has: page.getByLabel('PLU Don Ginés') });
+    const renglon = page.locator('.fila-dato').filter({ has: page.getByLabel('Artículo Don Ginés') });
     await expect(renglon.getByRole('textbox', { name: 'Renglón 1' })).toHaveValue('Longaniza corta');
     await expect(renglon.getByLabel('Peso facturado (kg)', { exact: true })).toHaveValue('');
     await expect(renglon.getByLabel('Precio facturado por kg')).toHaveValue('');
-    await expect(renglon.getByLabel('PLU Don Ginés').locator('option:checked')).toContainText('Longaniza corta');
+    await expect(renglon.getByLabel('Artículo Don Ginés').locator('option:checked')).toContainText('Longaniza corta');
 
     await page.getByLabel('Letra').fill('A');
     await page.getByLabel('Punto de venta').fill('9999');
