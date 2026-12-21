@@ -7,6 +7,11 @@ import { ForbiddenError, ValidationError } from "@/lib/errors";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { hasPermission, type AuthUser } from "@/lib/auth/session";
 import { ahora } from "@/lib/datetime";
+import {
+  comoSeLeeLaPresentacion,
+  compararPresentaciones,
+  leerPresentacion,
+} from "@/lib/domain/presentacion";
 import { AUDIT_ACTIONS, recordAudit } from "@/lib/services/audit";
 import { CONTRATO_CATALOGO, firmar, type SobreDeVentas } from "./contrato";
 
@@ -74,6 +79,62 @@ export type EstadoDeFila =
   /** Ya está vinculado. */
   | "VINCULADO";
 
+/**
+ * **Por qué una fila quedó a revisar**, en una palabra y no en una frase.
+ *
+ * `reparos` explica el caso a quien lo lee; esto lo clasifica para poder
+ * contarlo y filtrarlo. Sin el tipo, «quedan 340 a revisar» es un número que no
+ * dice nada: con el tipo, son «280 por presentación, 40 por unidad, 20 porque
+ * el maestro de Ventas tiene el PLU repetido», y cada montón se ataca distinto.
+ */
+export type TipoDeConflicto =
+  /**
+   * El mismo número encuentra más de un artículo en el maestro de Ventas.
+   *
+   * Esto no es un problema de Compras: es un PLU o un código comercial
+   * repetido del otro lado. Lo arregla Ventas, no esta pantalla.
+   */
+  | "VARIOS_CANDIDATOS"
+  /**
+   * Los códigos se contradicen: el PLU apunta a un artículo y el código
+   * comercial a otro distinto.
+   *
+   * Uno de los dos números está mal cargado, y cuál es depende del artículo.
+   * Es el conflicto que más seguido esconde un error de carga viejo.
+   */
+  | "CODIGOS"
+  /** Acá está en kilos y en Ventas por unidad, o al revés. */
+  | "UNIDAD"
+  /** Caja contra botella: mismo PLU, distinta presentación. */
+  | "PRESENTACION"
+  /** El artículo existe en Ventas pero está deshabilitado. */
+  | "DESHABILITADO"
+  /** Alguien lo dejó a revisión a mano, con su motivo. */
+  | "EN_REVISION"
+  /** Está vinculado a un artículo que el maestro ya no trae. */
+  | "VINCULO_HUERFANO";
+
+export const CONFLICTOS: readonly TipoDeConflicto[] = [
+  "VARIOS_CANDIDATOS",
+  "CODIGOS",
+  "UNIDAD",
+  "PRESENTACION",
+  "DESHABILITADO",
+  "EN_REVISION",
+  "VINCULO_HUERFANO",
+] as const;
+
+/** Cómo se titula cada montón en la pantalla y en el informe. */
+export const COMO_SE_LLAMA_EL_CONFLICTO: Record<TipoDeConflicto, string> = {
+  VARIOS_CANDIDATOS: "El maestro de Ventas repite el número",
+  CODIGOS: "Los códigos se contradicen",
+  UNIDAD: "La unidad no coincide",
+  PRESENTACION: "La presentación no coincide",
+  DESHABILITADO: "Deshabilitado en Ventas",
+  EN_REVISION: "Dejado a revisión a mano",
+  VINCULO_HUERFANO: "Vinculado a un artículo que ya no está",
+};
+
 export interface ArticuloLocal {
   id: string;
   internalCode: string;
@@ -118,6 +179,16 @@ export interface FilaDeVinculo {
   estado: EstadoDeFila;
   /** Qué hay que mirar antes de confirmar. Vacío cuando no hay nada. */
   reparos: string[];
+  /**
+   * Lo mismo que `reparos`, clasificado. Vacío cuando no hay nada.
+   *
+   * Siempre va en el mismo orden que `CONFLICTOS`, para que dos filas con los
+   * mismos conflictos se agrupen juntas sin tener que ordenarlas después.
+   */
+  conflictos: TipoDeConflicto[];
+  /** La presentación que declara cada lado, para poder comparar a ojo. */
+  presentacionLocal: string | null;
+  presentacionDeVentas: string | null;
 }
 
 function pluNumerico(codigo: string): number | null {
@@ -148,6 +219,7 @@ export function emparejar(
   const porId = new Map(deVentas.map((a) => [a.id, a]));
 
   return locales.map((l) => {
+    const presentacionLocal = leerPresentacion(l.normalizedName);
     const base = {
       productId: l.id,
       plu:
@@ -158,12 +230,16 @@ export function emparejar(
       codigosDeProveedor: l.codigosDeProveedor ?? [],
       articulo: l.normalizedName,
       unidadLocal: l.purchaseUnit,
+      presentacionLocal: comoSeLeeLaPresentacion(presentacionLocal),
     };
 
     if (l.ventasArticuloId) {
       const ya = porId.get(l.ventasArticuloId) ?? null;
       return {
         ...base,
+        presentacionDeVentas: ya
+          ? comoSeLeeLaPresentacion(leerPresentacion(ya.descripcion))
+          : null,
         candidato: ya,
         candidatos: ya ? [ya] : [],
         criterio: "MANUAL" as const,
@@ -181,6 +257,12 @@ export function emparejar(
                   "Está vinculado a un artículo que el maestro no trae. Puede ser una " +
                     "exportación vieja, o el artículo dejó de existir en Ventas.",
                 ],
+        conflictos:
+          l.ventasVinculo === "EN_REVISION"
+            ? (["EN_REVISION"] as TipoDeConflicto[])
+            : ya
+              ? []
+              : (["VINCULO_HUERFANO"] as TipoDeConflicto[]),
       };
     }
 
@@ -206,10 +288,12 @@ export function emparejar(
     if (todos.length === 0) {
       return {
         ...base,
+        presentacionDeVentas: null,
         candidato: null,
         candidatos: [],
         criterio: null,
         estado: "SIN_CANDIDATO" as const,
+        conflictos: [] as TipoDeConflicto[],
         reparos:
           plu === null
             ? [
@@ -224,10 +308,39 @@ export function emparejar(
     }
 
     const reparos: string[] = [];
+    const conflictos = new Set<TipoDeConflicto>();
     if (todos.length > 1) {
+      /*
+       * Dos causas distintas para el mismo síntoma, y conviene no confundirlas
+       * porque las arregla gente distinta:
+       *
+       *  - un mismo número encuentra dos artículos  →  el maestro de Ventas
+       *    tiene el PLU o el código repetido, y eso lo corrige Ventas;
+       *  - cada criterio encuentra uno, y son dos  →  en Compras hay un número
+       *    mal cargado, y eso se corrige acá.
+       */
+      const repiteUnCriterio =
+        porNumero.length > 1 || porEan.length > 1 || porProveedor.length > 1;
+      const criteriosQueEncontraron = [porNumero, porEan, porProveedor].filter(
+        (xs) => xs.length > 0,
+      );
+      const seContradicen =
+        criteriosQueEncontraron.length > 1 &&
+        criteriosQueEncontraron.some((xs) =>
+          xs.some((a) => !criteriosQueEncontraron[0]!.some((b) => b.id === a.id)),
+        );
+
+      if (repiteUnCriterio) conflictos.add("VARIOS_CANDIDATOS");
+      if (seContradicen) conflictos.add("CODIGOS");
+      /* Y si ninguna de las dos explicaciones cerró, igual hay más de uno. */
+      if (!repiteUnCriterio && !seContradicen) conflictos.add("CODIGOS");
+
       reparos.push(
-        "El PLU y los códigos comerciales apuntan a artículos distintos de Ventas. " +
-          "Lo resuelve una persona: automáticamente no se vincula ninguno.",
+        repiteUnCriterio && !seContradicen
+          ? "El maestro de Ventas trae más de un artículo con este mismo número. " +
+              "Eso se corrige del lado de Ventas: acá no se vincula ninguno."
+          : "El PLU y los códigos comerciales apuntan a artículos distintos de Ventas. " +
+              "Lo resuelve una persona: automáticamente no se vincula ninguno.",
       );
     }
 
@@ -245,24 +358,59 @@ export function emparejar(
               : "CODIGO_PROVEEDOR";
 
     if (unico && unico.unidad !== l.purchaseUnit) {
+      conflictos.add("UNIDAD");
       reparos.push(
         `La unidad no coincide: acá está en ${l.purchaseUnit} y en Ventas en ${unico.unidad}. ` +
           "Un costo por kilo publicado como si fuera por unidad es un costo equivocado, " +
           "así que esto se decide a mano.",
       );
     }
+
+    /*
+     * Y la presentación, que es el conflicto que no se ve.
+     *
+     * Los dos renglones dicen «ACEITE GIRASOL», el PLU es el mismo y la unidad
+     * también; lo único distinto es que uno es la caja de doce y el otro la
+     * botella. Nadie lo nota mirando la pantalla, y el costo sale doce veces
+     * más grande. Sólo frena cuando las DOS descripciones declaran su
+     * presentación y no coinciden: que una no lo diga no es un conflicto.
+     */
+    const presentacionDelCandidato = unico
+      ? leerPresentacion(unico.descripcion)
+      : null;
+    if (
+      presentacionDelCandidato &&
+      compararPresentaciones(presentacionLocal, presentacionDelCandidato) ===
+        "DISTINTA"
+    ) {
+      conflictos.add("PRESENTACION");
+      const aca = comoSeLeeLaPresentacion(presentacionLocal) ?? "sin declarar";
+      const alla =
+        comoSeLeeLaPresentacion(presentacionDelCandidato) ?? "sin declarar";
+      reparos.push(
+        `La presentación no coincide: acá ${aca} y en Ventas ${alla}. ` +
+          "Vincular la caja con la botella publica el costo de la caja como costo " +
+          "de la botella, y eso no se ve en la pantalla: se ve en el margen.",
+      );
+    }
+
     if (unico && !unico.habilitado) {
+      conflictos.add("DESHABILITADO");
       reparos.push("El artículo está deshabilitado en Ventas.");
     }
 
     return {
       ...base,
+      presentacionDeVentas: presentacionDelCandidato
+        ? comoSeLeeLaPresentacion(presentacionDelCandidato)
+        : null,
       candidato: unico,
       candidatos: todos,
       criterio,
       estado:
         reparos.length > 0 ? ("A_REVISAR" as const) : ("CANDIDATO" as const),
       reparos,
+      conflictos: CONFLICTOS.filter((c) => conflictos.has(c)),
     };
   });
 }
