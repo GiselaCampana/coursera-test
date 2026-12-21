@@ -264,6 +264,20 @@ export async function contextoDe(
   if (activacion?.state === 'PENDIENTE_CONFIGURACION') {
     impedimentos.push(`En ${sucursal.name} el artículo está pendiente de configuración.`);
   }
+  /*
+   * 22/12/2026, stock progresivo: sin control del artículo no hay existencia esperada contra la
+   * cual comparar. Su primer peso es el inicio del control, no una auditoría ni una corrección.
+   */
+  if (
+    apertura?.cutoffAt &&
+    activacion?.state !== 'ACTIVO' &&
+    activacion?.state !== 'NO_SE_MANEJA' &&
+    activacion?.state !== 'PENDIENTE_CONFIGURACION'
+  ) {
+    impedimentos.push(
+      `En ${sucursal.name} el artículo todavía no tiene control de stock: su primer peso se carga en Stock ERP › Control por artículo, y desde ahí se puede auditar.`,
+    );
+  }
   if (saldo && saldo.unit !== unidad) {
     impedimentos.push(
       `El saldo de ${sucursal.name} está en ${saldo.unit} y la unidad aprobada es ${unidad}: no se suman unidades incompatibles.`,
@@ -285,7 +299,8 @@ export async function contextoDe(
   return {
     unidad,
     saldo: saldo ? new Decimal(saldo.quantity.toString()) : null,
-    corte: apertura?.cutoffAt ?? new Date(0),
+    // El corte que cuenta es el del artículo (su pesaje); el de la sucursal, si no lo tiene.
+    corte: activacion?.cutoffAt ?? apertura?.cutoffAt ?? new Date(0),
     ficticia,
     interruptorEncendido: interruptor.encendido,
     impedimentos,
