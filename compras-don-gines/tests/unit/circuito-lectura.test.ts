@@ -31,12 +31,27 @@ vi.mock('@/lib/cliente/ocr/lector', () => ({
 /** Las respuestas que va a dar la ruta de control, una por vuelta. */
 let respuestas: unknown[] = [];
 
-vi.mock('@/lib/cliente/red', () => ({
-  pedir: vi.fn(async () => ({
-    ok: true,
-    json: async () => respuestas.shift() ?? {},
-  })),
-}));
+/*
+ * Se reemplaza el pedido, no la lectura de la respuesta.
+ *
+ * `leerJson` queda el de verdad, y lo que devuelve el falso `pedir` es una
+ * `Response` de verdad: así este circuito se prueba con el mismo código que
+ * corre en el teléfono. Un falso que devolviera `{ ok, json }` a mano dejaría
+ * sin probar justamente la parte que falló en producción.
+ */
+vi.mock('@/lib/cliente/red', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/cliente/red')>();
+  return {
+    ...original,
+    pedir: vi.fn(
+      async () =>
+        new Response(JSON.stringify(respuestas.shift() ?? {}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    ),
+  };
+});
 
 const CONTROL_INSUFICIENTE = {
   code: 'LECTURA_UTILIZABLE',

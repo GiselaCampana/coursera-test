@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { resolverDecisionDePago, FRENO_DE_COMO_SE_PAGA } from '@/lib/domain/decision-de-pago';
 import { dateOnlyFromISO, formatDateAr } from '@/lib/datetime';
+import { leerJson } from '@/lib/cliente/red';
+import { toUserMessage } from '@/lib/errors';
 
 /**
  * El botón que escribe, y lo único de esta pantalla que escribe.
@@ -169,15 +171,18 @@ export function AplicarCompra({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cuerpo),
       });
-      const datos = await respuesta.json();
-      if (!respuesta.ok) {
-        setError(datos?.error ?? 'No se pudo aplicar la compra.');
-        return;
-      }
+      await leerJson(respuesta, 'No se pudo aplicar la compra');
       router.push(`/comprobantes/${documentId}`);
       router.refresh();
-    } catch {
-      setError('No se pudo aplicar la compra.');
+    } catch (e) {
+      /*
+       * Acá el mensaje importa más que en otras pantallas, porque este botón
+       * escribe. Un «no se pudo aplicar la compra» cuando en realidad se
+       * aplicó —el servidor la aplicó y la respuesta se perdió en el
+       * camino— invita a apretar de nuevo y a duplicar la compra. Así que se
+       * dice lo que pasó de verdad, y lo que hay que hacer antes de reintentar.
+       */
+      setError(toUserMessage(e));
     } finally {
       setAplicando(false);
     }

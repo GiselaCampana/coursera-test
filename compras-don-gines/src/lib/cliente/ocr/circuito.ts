@@ -1,5 +1,5 @@
 import { AppError } from '@/lib/errors';
-import { pedir } from '@/lib/cliente/red';
+import { leerJson, pedir } from '@/lib/cliente/red';
 import { CODIGO_LECTURA_UTILIZABLE } from '@/lib/domain/lectura-utilizable';
 import type { ZonaAReleer } from '@/lib/ocr/types';
 
@@ -105,10 +105,10 @@ export async function leerYControlar(entrada: EntradaDeCircuito): Promise<Salida
       body: JSON.stringify(lectura),
       alEsperar,
     });
-    const control = await respuesta.json();
-    if (!respuesta.ok) {
-      throw new AppError(control.error ?? 'No pudimos controlar el comprobante.');
-    }
+    const control = await leerJson<Record<string, any>>(
+      respuesta,
+      'No pudimos controlar el comprobante',
+    );
 
     if (Array.isArray(control.observaciones)) {
       for (const o of control.observaciones) if (!observaciones.includes(o)) observaciones.push(o);
