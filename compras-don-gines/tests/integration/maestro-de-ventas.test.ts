@@ -5,6 +5,7 @@ import { confirmDocument, createDocument } from "@/lib/services/documents";
 import {
   confirmarVinculo,
   confirmarVinculosEnBloque,
+  diagnosticar,
   emparejar,
   pendientesDeVinculacion,
   revisarVinculosContraElMaestro,
@@ -937,5 +938,66 @@ describe("vincular para todos los proveedores", () => {
         maestro: MAESTRO,
       }),
     ).rejects.toThrow(/permiso/i);
+  });
+});
+
+describe("diagnóstico del maestro único (22/12/2026)", () => {
+  const caja = (id: string, plu: number, unidad: "KG" | "UNIT", habilitado = true) => ({
+    id,
+    plu,
+    descripcion: `ARTICULO ${plu}`,
+    unidad,
+    codigos: [],
+    familiaComercial: null,
+    habilitado,
+  });
+  const local = (
+    codigo: string,
+    vinculo: { id: string; plu: number } | null,
+    unidadDeExistencia: "KG" | "UNIT" | null = null,
+  ) => ({
+    id: `p-${codigo}`,
+    internalCode: codigo,
+    normalizedName: `FICHA ${codigo}`,
+    barcode: null,
+    purchaseUnit: "KG" as const,
+    active: true,
+    ventasArticuloId: vinculo?.id ?? null,
+    ventasVinculo: vinculo ? "VINCULADO" : "PENDIENTE",
+    ventasPlu: vinculo?.plu ?? null,
+    unidadDeExistencia,
+  });
+
+  it("cuenta vinculados y pendientes, y señala duplicados e incompatibles", () => {
+    const maestro = [
+      caja("a", 100, "KG"),
+      caja("b", 200, "UNIT"),
+      caja("c", 300, "KG", false),
+      caja("d", 450, "KG"),
+    ];
+    const d = diagnosticar(
+      [
+        local("1", { id: "a", plu: 100 }, "KG"),
+        local("2", { id: "a", plu: 100 }, "KG"), // duplicado: mismo artículo de Caja
+        local("3", { id: "b", plu: 200 }, "KG"), // unidad distinta
+        local("4", { id: "c", plu: 300 }), // deshabilitado en Caja
+        local("5", { id: "d", plu: 400 }), // PLU cambiado en Caja
+        local("6", { id: "z", plu: 999 }), // ya no está en el maestro
+        local("7", null), // pendiente
+      ],
+      maestro,
+      "EXPORTACION",
+      new Date("2026-12-22T12:00:00Z"),
+    );
+    expect(d).toMatchObject({ activos: 7, vinculados: 6, pendientes: 1, maestro: 4 });
+    expect(d.duplicados).toHaveLength(1);
+    expect(d.duplicados[0]!.locales.map((l) => l.codigoInterno)).toEqual(["1", "2"]);
+    const motivos = d.incompatibles.map((x) => `${x.codigoInterno}: ${x.motivo}`);
+    expect(motivos).toEqual([
+      expect.stringMatching(/^3: .*unidad/),
+      expect.stringMatching(/^4: .*deshabilitado/),
+      expect.stringMatching(/^5: El PLU cambió en Caja: 400 → 450/),
+      expect.stringMatching(/^6: .*ya no está en el maestro/),
+    ]);
   });
 });

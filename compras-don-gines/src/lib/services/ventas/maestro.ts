@@ -669,6 +669,114 @@ export interface VistaPreviaDeVinculos {
     ArticuloDeVentas,
     "id" | "plu" | "descripcion" | "unidad" | "habilitado"
   >[];
+  diagnostico: DiagnosticoDeVinculos;
+}
+
+/**
+ * 22/12/2026: el estado del maestro único, para saber si se puede confiar.
+ *
+ * Vinculados, pendientes, duplicados (dos fichas de Compras atadas al mismo
+ * artículo de Caja, o al mismo PLU) e incompatibles (el artículo ya no está en
+ * el maestro, cambió su PLU, está deshabilitado o su unidad no es la de
+ * existencia). Y de dónde salió el maestro: el pedido firmado a Caja o una
+ * exportación.
+ */
+export interface DiagnosticoDeVinculos {
+  origen: "FIRMADO" | "CON_SESION" | "EXPORTACION";
+  consultadoEn: string;
+  maestro: number;
+  activos: number;
+  vinculados: number;
+  pendientes: number;
+  duplicados: {
+    clave: string;
+    motivo: string;
+    locales: { codigoInterno: string; articulo: string }[];
+  }[];
+  incompatibles: {
+    codigoInterno: string;
+    articulo: string;
+    plu: number | null;
+    motivo: string;
+  }[];
+}
+
+export function origenDelMaestro(): DiagnosticoDeVinculos["origen"] {
+  if (rutaDelMaestroFirmado() && process.env.VENTAS_SECRETO_COMPRAS?.trim()) return "FIRMADO";
+  if (process.env.VENTAS_MAESTRO_URL?.trim()) return "CON_SESION";
+  return "EXPORTACION";
+}
+
+/** **Puro**: cruza las fichas locales con el maestro y dice qué no cierra. */
+export function diagnosticar(
+  locales: (ArticuloLocal & { unidadDeExistencia?: "KG" | "UNIT" | null })[],
+  maestro: ArticuloDeVentas[],
+  origen: DiagnosticoDeVinculos["origen"],
+  ahora: Date,
+): DiagnosticoDeVinculos {
+  const porId = new Map(maestro.map((a) => [a.id, a]));
+  const activos = locales.filter((l) => l.active);
+  const vinculados = activos.filter((l) => l.ventasVinculo === "VINCULADO" && l.ventasArticuloId);
+  const agrupar = (clave: (l: ArticuloLocal) => string | null) => {
+    const m = new Map<string, ArticuloLocal[]>();
+    for (const l of vinculados) {
+      const k = clave(l);
+      if (!k) continue;
+      m.set(k, [...(m.get(k) ?? []), l]);
+    }
+    return [...m.entries()].filter(([, ls]) => ls.length > 1);
+  };
+  const comoLocal = (l: ArticuloLocal) => ({
+    codigoInterno: l.internalCode,
+    articulo: l.normalizedName,
+  });
+  const duplicados = [
+    ...agrupar((l) => l.ventasArticuloId).map(([id, ls]) => ({
+      clave: `articulo:${id}`,
+      motivo: `${ls.length} fichas de Compras atadas al mismo artículo de Caja (PLU ${
+        porId.get(id)?.plu ?? ls[0]?.ventasPlu ?? "?"
+      }).`,
+      locales: ls.map(comoLocal),
+    })),
+    ...agrupar((l) => (l.ventasPlu ? String(l.ventasPlu) : null))
+      .filter(([, ls]) => new Set(ls.map((l) => l.ventasArticuloId)).size > 1)
+      .map(([plu, ls]) => ({
+        clave: `plu:${plu}`,
+        motivo: `El PLU ${plu} quedó copiado en fichas atadas a artículos distintos de Caja.`,
+        locales: ls.map(comoLocal),
+      })),
+  ];
+  const incompatibles: DiagnosticoDeVinculos["incompatibles"] = [];
+  for (const l of vinculados) {
+    const a = porId.get(l.ventasArticuloId!);
+    const fila = (motivo: string) =>
+      incompatibles.push({ ...comoLocal(l), plu: l.ventasPlu ?? null, motivo });
+    if (!a) {
+      fila("El artículo de Caja ya no está en el maestro.");
+      continue;
+    }
+    if (l.ventasPlu != null && a.plu !== l.ventasPlu) {
+      fila(`El PLU cambió en Caja: ${l.ventasPlu} → ${a.plu}.`);
+    }
+    if (!a.habilitado) fila("Está deshabilitado en Caja.");
+    if (l.unidadDeExistencia && l.unidadDeExistencia !== a.unidad) {
+      fila(
+        `Caja lo vende por ${a.unidad === "KG" ? "kilo" : "unidad"} y la existencia de Compras va por ${
+          l.unidadDeExistencia === "KG" ? "kilo" : "unidad"
+        }.`,
+      );
+    }
+  }
+  return {
+    origen,
+    consultadoEn: ahora.toISOString(),
+    maestro: maestro.length,
+    activos: activos.length,
+    vinculados: vinculados.length,
+    pendientes: activos.length - vinculados.length,
+    duplicados,
+    incompatibles,
+  };
 }
 
 export interface FiltroDeVinculos {
@@ -754,6 +862,7 @@ export async function vistaPreviaDeVinculos(
     ventasArticuloId: true,
     ventasVinculo: true,
     ventasPlu: true,
+    stockConfig: { select: { stockUnit: true, status: true } },
     aliases: {
       where: { supplierCode: { not: null } },
       select: {
@@ -844,6 +953,16 @@ export async function vistaPreviaDeVinculos(
       }))
       .filter((p) => p.articulos > 0),
     filas,
+    diagnostico: diagnosticar(
+      todosLosLocales.map((p) => ({
+        ...comoLocal(p),
+        unidadDeExistencia:
+          p.stockConfig?.status === "APROBADA" ? (p.stockConfig.stockUnit ?? null) : null,
+      })),
+      deVentas,
+      opciones.maestro || opciones.ruta ? "EXPORTACION" : origenDelMaestro(),
+      new Date(),
+    ),
     /* Para elegir a mano cuando no hay candidato: sólo lo necesario, sin precios. */
     articulosDeVentas: deVentas.map((a) => ({
       id: a.id,

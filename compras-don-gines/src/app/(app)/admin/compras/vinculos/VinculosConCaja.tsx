@@ -35,6 +35,85 @@ interface Vista {
   proveedores: { id: string; nombre: string; articulos: number }[];
   filas: Fila[];
   articulosDeVentas: ArticuloDeCaja[];
+  diagnostico?: {
+    origen: "FIRMADO" | "CON_SESION" | "EXPORTACION";
+    consultadoEn: string;
+    maestro: number;
+    activos: number;
+    vinculados: number;
+    pendientes: number;
+    duplicados: {
+      clave: string;
+      motivo: string;
+      locales: { codigoInterno: string; articulo: string }[];
+    }[];
+    incompatibles: {
+      codigoInterno: string;
+      articulo: string;
+      plu: number | null;
+      motivo: string;
+    }[];
+  };
+}
+
+const ORIGEN: Record<string, string> = {
+  FIRMADO: "pedido firmado a Caja (en vivo)",
+  CON_SESION: "consulta a Caja con sesión",
+  EXPORTACION: "exportación guardada (no es en vivo)",
+};
+
+/** 22/12/2026: el estado del maestro único, con lo que no cierra a la vista. */
+function Diagnostico({ d }: { d: NonNullable<Vista["diagnostico"]> }) {
+  return (
+    <section className="card card-compacta" data-prueba="vinculos-diagnostico">
+      <h2>Diagnóstico del maestro único</h2>
+      <p className="chico" data-prueba="vinculos-origen">
+        Maestro de Caja leído por {ORIGEN[d.origen]} ·{" "}
+        {new Date(d.consultadoEn).toLocaleString("es-AR", {
+          timeZone: "America/Argentina/Buenos_Aires",
+        })}
+      </p>
+      <ul className="lista-simple chico">
+        <li data-prueba="diag-vinculados">
+          Vinculados: <strong>{d.vinculados}</strong> de {d.activos} artículos activos
+        </li>
+        <li data-prueba="diag-pendientes">
+          Pendientes de vincular: <strong>{d.pendientes}</strong>
+        </li>
+        <li data-prueba="diag-duplicados">
+          Duplicados: <strong>{d.duplicados.length}</strong>
+        </li>
+        <li data-prueba="diag-incompatibles">
+          Incompatibles: <strong>{d.incompatibles.length}</strong>
+        </li>
+      </ul>
+      {d.duplicados.length > 0 ? (
+        <details>
+          <summary>Ver duplicados</summary>
+          <ul className="lista-simple chico">
+            {d.duplicados.map((x) => (
+              <li key={x.clave}>
+                {x.motivo}{" "}
+                {x.locales.map((l) => `${l.articulo} (cód. interno ${l.codigoInterno})`).join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {d.incompatibles.length > 0 ? (
+        <details>
+          <summary>Ver incompatibles</summary>
+          <ul className="lista-simple chico">
+            {d.incompatibles.map((x, i) => (
+              <li key={`${x.codigoInterno}-${i}`}>
+                {x.articulo} (PLU {x.plu ?? "—"}, cód. interno {x.codigoInterno}): {x.motivo}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </section>
+  );
 }
 
 const ESTADO: Record<Fila["estado"], string> = {
@@ -314,6 +393,7 @@ export function VinculosConCaja({
 
       {vista ? (
         <>
+          {vista.diagnostico ? <Diagnostico d={vista.diagnostico} /> : null}
           <p className="chico" data-prueba="vinculos-resumen">
             Maestro de Caja: {vista.maestro} artículos · acá: {vista.locales} ·
             vinculados {vista.resumen.VINCULADO} · listos{" "}
