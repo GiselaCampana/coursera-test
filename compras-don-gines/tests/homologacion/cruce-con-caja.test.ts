@@ -74,6 +74,7 @@ async function arrancarCompras() {
 
 interface EventoStock {
   clave: string;
+  razon: string | null;
   plu: string | null;
   unidad: string | null;
   cantidad: string | null;
@@ -455,5 +456,58 @@ describe.runIf(ACTIVA)('Compras y Caja de verdad, por HTTP', () => {
       where: { productId: local.queso, type: 'SALE_OUT' },
     });
     expect(asientos).toBe(2);
+  });
+  it('11. una merma de Caja descuenta el libro y su anulación lo devuelve, una sola vez', async () => {
+    const merma = await caja<{ id: string; clave: string }>('salida', {
+      plu: 9101,
+      cantidad: '0.200',
+      motivo: 'DESPERDICIO',
+    });
+    await caja('procesar-stock');
+    const ev = (await eventos()).find((x) => x.clave === merma.clave)!;
+    expect(ev, JSON.stringify(ev)).toMatchObject({ estado: 'ENVIADO', razon: 'WASTE' });
+    expect(await saldo(local.queso)).toBe('3.3');
+    const salida = await prisma.stockLedger.findFirstOrThrow({
+      where: { productId: local.queso, type: 'WASTE_OUT', direction: 'OUT' },
+    });
+
+    await caja('anular-salida', { id: merma.id });
+    await caja('procesar-stock');
+    const anulacion = (await eventos()).find((x) => x.razon === 'WASTE_CANCEL')!;
+    expect(anulacion, JSON.stringify(anulacion)).toMatchObject({ estado: 'ENVIADO' });
+    expect(await saldo(local.queso)).toBe('3.5');
+    const vuelta = await prisma.stockLedger.findMany({
+      where: { productId: local.queso, type: 'WASTE_OUT', direction: 'IN' },
+    });
+    expect(vuelta).toHaveLength(1);
+    expect(vuelta[0]!.reversesId).toBe(salida.id);
+
+    /* Reenviar la anulación no devuelve dos veces. */
+    const otra = await caja<{ cuerpo: { resultado: string } }>('reenviar', {
+      clave: anulacion.clave,
+    });
+    expect(otra.cuerpo.resultado).toBe('YA_APLICADO');
+    expect(await saldo(local.queso)).toBe('3.5');
+  });
+
+  it('12. el consumo interno por unidad descuenta como consumo, no como venta', async () => {
+    const consumo = await caja<{ id: string; clave: string }>('salida', {
+      plu: 9102,
+      cantidad: '2',
+      motivo: 'CONSUMO_OPERATIVO',
+    });
+    await caja('procesar-stock');
+    const ev = (await eventos()).find((x) => x.clave === consumo.clave)!;
+    expect(ev, JSON.stringify(ev)).toMatchObject({
+      estado: 'ENVIADO',
+      razon: 'INTERNAL_USE',
+      unidad: 'UNIT',
+    });
+    expect(await saldo(local.gaseosa)).toBe('19');
+    expect(
+      await prisma.stockLedger.count({
+        where: { productId: local.gaseosa, type: 'INTERNAL_USE_OUT' },
+      }),
+    ).toBe(1);
   });
 });
