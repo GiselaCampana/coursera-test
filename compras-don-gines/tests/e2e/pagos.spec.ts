@@ -123,9 +123,15 @@ test.describe('comprobantes', () => {
     expect(devoto, 'hace falta el id de Devoto para acotar la cuenta').not.toBe('');
     await page.goto(`/comprobantes?estado=VALIDADO&sucursal=${devoto}`);
 
-    // Los dos comprobantes confirmados que siembran las pruebas, en Devoto.
+    /*
+     * Los dos comprobantes confirmados que siembran las pruebas, en Devoto, y
+     * nada más que los de esta sucursal y este estado. La prueba de carga
+     * manual guarda su propia factura en Devoto (punto de venta 9999), una por
+     * proyecto: se cuentan aparte para que el orden de las pruebas no importe.
+     */
     const confirmados = page.locator('a.fila-dato');
-    await expect(confirmados).toHaveCount(2);
+    const deLaCargaManual = await confirmados.filter({ hasText: '9999-' }).count();
+    await expect(confirmados).toHaveCount(2 + deLaCargaManual);
     await expect(page.getByText('0010-00212356')).toBeVisible();
     await expect(page.getByText('0010-00212400')).toBeVisible();
 
@@ -168,11 +174,19 @@ test.describe('precios y compras', () => {
 
   test('el historial de compras totaliza los kilos', async ({ page }) => {
     await ingresar(page, 'admin');
+    /*
+     * Las dos facturas sembradas (16,10 kg + 8,50 kg) más las de la prueba de
+     * carga manual, si ya corrió (2 kg cada una, punto de venta 9999).
+     */
+    await page.goto('/comprobantes?estado=VALIDADO');
+    const manuales = await page.locator('a.fila-dato').filter({ hasText: '9999-' }).count();
+    const esperado = (24.6 + 2 * manuales).toFixed(2).replace('.', ',');
     await page.goto('/compras');
 
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Compras');
-    // Las dos facturas sembradas: 16,10 kg + 8,50 kg.
-    await expect(page.locator('.dato', { hasText: 'Kilos' }).locator('dd')).toHaveText('24,60 kg');
+    await expect(page.locator('.dato', { hasText: 'Kilos' }).locator('dd')).toHaveText(
+      `${esperado} kg`,
+    );
     await expect(page.getByRole('link', { name: 'Exportar CSV' })).toBeVisible();
 
     await sinScrollHorizontal(page);
