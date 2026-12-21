@@ -64,7 +64,22 @@ export interface MovimientoDeVenta {
   occurred_at: string;
   sale_id: string;
   sale_line_id?: string;
-  reason: 'SALE' | 'RETURN' | 'REPLACEMENT' | 'IMPLEMENTATION_ADJUSTMENT';
+  /**
+   * 22/12/2026, libro único: `WASTE` (merma habitual) e `INTERNAL_USE` (consumo
+   * interno) vienen de Salidas de mercadería de la Caja; sus anulaciones
+   * (`*_CANCEL`) son entradas que nombran al original en `reverses_key`.
+   */
+  reason:
+    | 'SALE'
+    | 'RETURN'
+    | 'REPLACEMENT'
+    | 'IMPLEMENTATION_ADJUSTMENT'
+    | 'WASTE'
+    | 'INTERNAL_USE'
+    | 'WASTE_CANCEL'
+    | 'INTERNAL_USE_CANCEL';
+  /** La clave de idempotencia del movimiento que esta anulación deshace. */
+  reverses_key?: string;
   idempotency_key: string;
   renglon_id?: string;
   return_id?: string;
@@ -122,7 +137,19 @@ export function firmaValida(sobre: SobreRecibido, firma: unknown, secreto: strin
 const DECIMAL_DE_TRES = /^\d+\.\d{3}$/;
 const PLU = /^\d{1,5}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RAZONES = ['SALE', 'RETURN', 'REPLACEMENT', 'IMPLEMENTATION_ADJUSTMENT'];
+const RAZONES = [
+  'SALE',
+  'RETURN',
+  'REPLACEMENT',
+  'IMPLEMENTATION_ADJUSTMENT',
+  'WASTE',
+  'INTERNAL_USE',
+  'WASTE_CANCEL',
+  'INTERNAL_USE_CANCEL',
+];
+/** Las salidas de mercadería de la Caja: salen siempre; sus anulaciones entran. */
+const SALIDAS_DE_CAJA = ['WASTE', 'INTERNAL_USE'];
+const ANULACIONES_DE_SALIDAS = ['WASTE_CANCEL', 'INTERNAL_USE_CANCEL'];
 const DESTINOS = ['VENDIBLE', 'MERMA', 'REVISION'];
 
 /**
@@ -250,6 +277,18 @@ function problemaDelContenido(contenido: unknown, tipo: TipoDeMovimiento): strin
   }
   if (typeof c.idempotency_key !== 'string' || c.idempotency_key.trim() === '') {
     return 'Falta la clave de idempotencia, que es la identidad del hecho.';
+  }
+  if (SALIDAS_DE_CAJA.includes(c.reason) && c.direction !== 'OUT') {
+    return 'Una merma o un consumo interno es siempre una salida.';
+  }
+  if (ANULACIONES_DE_SALIDAS.includes(c.reason)) {
+    if (c.direction !== 'IN') return 'La anulación de una salida es siempre una entrada.';
+    if (typeof c.reverses_key !== 'string' || c.reverses_key.trim() === '') {
+      return 'La anulación tiene que decir qué movimiento deshace (reverses_key).';
+    }
+    if (c.reverses_key === c.idempotency_key) {
+      return 'Una anulación no puede deshacerse a sí misma.';
+    }
   }
   if (c.destination !== undefined && !DESTINOS.includes(String(c.destination))) {
     return 'El destino no es uno de los del contrato.';

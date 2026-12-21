@@ -890,46 +890,28 @@ describe('el despacho saca del origen y el destino no sube hasta recibir', () =>
  * ========================================================================== */
 
 describe('la activación del destino y las unidades', () => {
-  it('18. un artículo nuevo en el destino se activa como posterior al corte', async () => {
+  it('18. un artículo sin control en el destino no se traslada: se pesa allá primero', async () => {
+    /*
+     * 22/12/2026, stock progresivo. Antes el saldo del destino nacía
+     * POSTERIOR_AL_CORTE en cero; con el control por artículo eso sumaría lo que
+     * llega a una existencia que nadie pesó. El traslado lo dice antes de
+     * despachar y no escribe nada.
+     */
     const art = await articulo('T-100');
     await aperturaDe(origenId, [{ productId: art.id, cantidad: '10' }]);
-    /* En el destino el artículo queda SIN contar: nadie lo tenía. */
     await aperturaDe(destinoId, []);
     await prisma.productStockActivation.deleteMany({
       where: { productId: art.id, branchId: destinoId },
     });
 
     const id = await borradorCon([{ productId: art.id, cantidad: '3' }]);
-    await despachar(despachador, { trasladoId: id, confirmado: true });
-    await recibir(receptor, { trasladoId: id, confirmado: true });
-
-    const balance = await prisma.stockBalance.findUniqueOrThrow({
-      where: { productId_branchId: { productId: art.id, branchId: destinoId } },
-    });
-    expect(balance.openingSource, 'nadie lo contó en el destino').toBe('POSTERIOR_AL_CORTE');
-    expect(balance.quantity.toString()).toBe('3');
-
-    /*
-     * HALLAZGO, y lo encontró la base. La primera versión del servicio marcaba
-     * la activación del destino como ACTIVO, y la CHECK
-     * `activacion_activo_exige_apertura` de la fase 1 lo rechazó: ACTIVO
-     * significa «contado y confirmado, con su corte y su apertura», y este
-     * artículo no se contó en el destino. Ponerlo ACTIVO habría sido inventarle
-     * una apertura.
-     *
-     * Lo que queda es lo mismo que hace la recepción de compras: el saldo nace
-     * POSTERIOR_AL_CORTE y a la activación no se la toca.
-     */
-    const activacion = await prisma.productStockActivation.findUnique({
-      where: { productId_branchId: { productId: art.id, branchId: destinoId } },
-    });
-    expect(
-      activacion === null || activacion.state !== 'ACTIVO',
-      'no se le inventa una apertura al destino',
-    ).toBe(true);
-    if (activacion) {
-      expect(activacion.openingLedgerId, 'sin apertura, porque nadie lo contó').toBeNull();
-    }
+    const previa = await detalleDeTraslado(preparador, id);
+    expect(previa.renglones[0]!.clase).toBe('BLOQUEADO');
+    expect(previa.renglones[0]!.motivo).toMatch(/todavía no tiene control de stock/);
+    await expect(despachar(despachador, { trasladoId: id, confirmado: true })).rejects.toThrow(
+      /no se puede despachar/,
+    );
+    expect(await prisma.stockLedger.count({ where: { type: 'TRANSFER_OUT' } })).toBe(0);
   });
 
   it('19. no se reinterpreta la unidad de un renglón ya preparado', async () => {

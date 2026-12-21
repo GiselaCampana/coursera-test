@@ -211,7 +211,12 @@ test.describe('marcar en bloque', () => {
 
     await page.locator('[data-prueba="filtro-PENDIENTE"]').click();
     const primera = page.locator('[data-prueba="linea"]').first();
-    const plu = await primera.locator('[data-prueba="plu"]').innerText();
+    /*
+     * Se busca por el código interno: en el escenario de prueba los artículos no
+     * tienen vínculo con la Caja, así que no muestran PLU oficial (e6b252e).
+     */
+    const plu = (await primera.getAttribute('data-codigo-interno')) ?? '';
+    expect(plu).not.toBe('');
 
     /* Se busca por ese PLU: queda una sola línea a la vista. */
     await page.locator('[data-prueba="buscar"]').fill(plu);

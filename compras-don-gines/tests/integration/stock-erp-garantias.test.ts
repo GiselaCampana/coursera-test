@@ -101,6 +101,57 @@ async function crearOperacion(kind = 'ACTIVACION'): Promise<string> {
   return id;
 }
 
+/**
+ * 22/12/2026, stock progresivo: el control empieza por artículo y sucursal, y la
+ * base se niega a mover el libro de un artículo sin control. Las pruebas de este
+ * archivo no prueban eso (lo prueba stock-erp-control-progresivo): le dan al
+ * artículo el estado que necesita, con su apertura en cero y el corte viejo, sólo
+ * si todavía no tiene una activación propia de la prueba.
+ */
+async function asegurarControl(productId: string, branchId: string) {
+  const ya = await prisma.$queryRawUnsafe<{ n: bigint }[]>(
+    `SELECT count(*) AS n FROM "product_stock_activation" WHERE "productId" = $1 AND "branchId" = $2`,
+    productId,
+    branchId,
+  );
+  if (Number(ya[0]!.n) > 0) return;
+  let apertura = (
+    await prisma.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT "id" FROM "stock_ledger"
+        WHERE "productId" = $1 AND "branchId" = $2 AND "type" = 'OPENING_BALANCE'`,
+      productId,
+      branchId,
+    )
+  )[0]?.id;
+  if (!apertura) {
+    const op = await crearOperacion();
+    apertura = proximo();
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "stock_ledger"
+         ("id","txId","productId","pluHistorico","branchId","type","direction",
+          "quantity","unit","effectiveAt","operationId","idempotencyKey","balanceAfterSeq")
+       VALUES ($1, txid_current(), $2, 'PLU-1', $3, 'OPENING_BALANCE', 'IN', 0, 'KG',
+               '2026-01-01T03:00:00Z', $4, $5, 0)`,
+      apertura,
+      productId,
+      branchId,
+      op,
+      `idem-${apertura}`,
+    );
+  }
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO "product_stock_activation"
+       ("id","productId","branchId","state","cutoffAt","openingLedgerId","activatedById",
+        "activatedAt","updatedAt")
+     VALUES ($1,$2,$3,'ACTIVO','2026-01-01T03:00:00Z',$4,$5,now(),now())`,
+    proximo(),
+    productId,
+    branchId,
+    apertura,
+    escenario.admin.id,
+  );
+}
+
 /** Inserta un movimiento con SQL directo. Devuelve su id. */
 async function movimiento(datos: {
   operationId: string;
@@ -115,6 +166,9 @@ async function movimiento(datos: {
   motivo?: string | null;
   transferLineId?: string | null;
 }): Promise<string> {
+  if ((datos.tipo ?? 'OPENING_BALANCE') !== 'OPENING_BALANCE') {
+    await asegurarControl(datos.productoId ?? productoId, datos.sucursalId ?? sucursalId);
+  }
   const id = proximo();
   await prisma.$executeRawUnsafe(
     `INSERT INTO "stock_ledger"
@@ -405,6 +459,7 @@ describe('la activación es de a un artículo y una sucursal', () => {
       saldo: '0',
       productoId: otroProductoId,
     });
+    await asegurarControl(otroProductoId, sucursalId);
     await prisma.$transaction(async (tx) => {
       const id = proximo();
       await tx.$executeRawUnsafe(
@@ -626,6 +681,9 @@ describe('los traslados llegan enteros o no llegan, y ahora eso se juzga por EST
 
   /** Un borrador con dos renglones, como lo deja la pantalla de preparación. */
   async function borrador() {
+    for (const prod of [productoId, otroProductoId]) {
+      for (const suc of [sucursalId, otraSucursalId]) await asegurarControl(prod, suc);
+    }
     const id = proximo();
     await prisma.$executeRawUnsafe(
       `INSERT INTO "stock_transfer" ("id","fromBranchId","toBranchId","status","preparedById")

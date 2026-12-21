@@ -1,5 +1,6 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
+import { controlDelArticulo } from './stock-erp-control';
 import { Prisma } from '@prisma/client';
 import { Decimal } from '@/lib/money';
 import type { AuthUser } from '@/lib/auth/session';
@@ -144,6 +145,8 @@ export type MotivoDeEspera =
   | 'SUCURSAL_DESCONOCIDA'
   | 'ARTICULO_SIN_VINCULAR'
   | 'ARTICULO_SIN_ACTIVAR'
+  | 'CONTEO_EN_CURSO'
+  | 'MOVIMIENTO_ORIGINAL_NO_RECIBIDO'
   | 'UNIDAD_DISTINTA'
   | 'VENTAS_NO_HABILITADAS'
   | 'SALDO_INSUFICIENTE';
@@ -158,6 +161,12 @@ const MENSAJES: Record<MotivoDeEspera, string> = {
   ARTICULO_SIN_ACTIVAR:
     'El artículo no está activo en esa sucursal: no se contó en la apertura. Un artículo sin ' +
     'contar no está en cero, está sin contar, y descontarle una venta inventaría el saldo.',
+  MOVIMIENTO_ORIGINAL_NO_RECIBIDO:
+    'Es la anulación de una salida de mercadería que todavía no llegó. Cuando llegue la ' +
+    'salida, el reintento resuelve las dos juntas.',
+  CONTEO_EN_CURSO:
+    'El artículo se pesó en esa sucursal y el alta de control todavía no se confirmó. Lo que ' +
+    'pasó después del pesaje espera y se aplica al confirmar; lo anterior ya está en el peso.',
   UNIDAD_DISTINTA:
     'La caja informó una unidad distinta de la unidad de existencia del artículo. No se ' +
     'convierte: la equivalencia la aprueba una persona, artículo por artículo.',
@@ -322,16 +331,71 @@ export async function asentarMovimientoDeVenta(
 
     const conSucursal = { ...base, branchId: sucursal.id, productId: articulo.id };
 
-    /* 3. Que el artículo esté activo en esa sucursal: contado y confirmado. */
-    const activacion = await tx.productStockActivation.findFirst({
-      where: { productId: articulo.id, branchId: sucursal.id },
-    });
-    if (!activacion || activacion.state !== 'ACTIVO') {
-      return esperar(
-        'ARTICULO_SIN_ACTIVAR',
+    /*
+     * 3. El control del artículo en esa sucursal (22/12/2026: stock progresivo).
+     *
+     * Sin control, la venta queda registrada y no mueve el libro: cuando se lo
+     * pese, el peso ya la incluye. Con el peso cargado y el alta sin confirmar,
+     * espera: se aplica al confirmar si ocurrió después del pesaje.
+     */
+    const control = await controlDelArticulo(tx, articulo.id, sucursal.id);
+    if (control.estado === 'SIN_CONTROL') {
+      return sinEfecto(
+        'SIN_CONTROL',
+        'El artículo todavía no tiene control de stock en esa sucursal. La venta queda ' +
+          'registrada y no mueve el libro; cuando se lo pese, el peso ya la incluye.',
         conSucursal,
-        `Estado en esa sucursal: ${activacion?.state ?? 'sin ficha de activación'}.`,
       );
+    }
+    if (control.estado === 'EN_CONTEO') {
+      return esperar('CONTEO_EN_CURSO', conSucursal);
+    }
+
+    /*
+     * 3b. La anulación de una salida de la Caja (22/12/2026, libro único).
+     *
+     * Deshace exactamente lo que hizo el original: si movió el libro, vuelve
+     * a entrar; si no lo movió (sin control, anterior al pesaje), tampoco la
+     * anulación; si todavía espera, las dos quedan sin efecto. Así se puede
+     * anular antes o después del envío sin contar nada dos veces.
+     */
+    const esAnulacion = m.reason === 'WASTE_CANCEL' || m.reason === 'INTERNAL_USE_CANCEL';
+    let reversa: { ledgerId: string; tipo: 'WASTE_OUT' | 'INTERNAL_USE_OUT' } | null = null;
+    if (esAnulacion) {
+      const original = await tx.stockSaleEvent.findUnique({
+        where: { idempotencyKey: m.reverses_key ?? '' },
+      });
+      if (!original) return esperar('MOVIMIENTO_ORIGINAL_NO_RECIBIDO', conSucursal);
+      if (original.estado === 'EN_ESPERA') {
+        await tx.stockSaleEvent.update({
+          where: { id: original.id },
+          data: {
+            estado: 'SIN_EFECTO',
+            motivo: 'ANULADA_ANTES_DE_ASENTAR: se anuló en la Caja antes de mover el libro.',
+          },
+        });
+        return sinEfecto(
+          'ANULADA_ANTES_DE_ASENTAR',
+          'La salida que se anula nunca movió el libro: no hay nada que devolver.',
+          conSucursal,
+        );
+      }
+      if (original.estado !== 'APLICADO' || !original.ledgerId) {
+        return sinEfecto(
+          'ORIGINAL_SIN_EFECTO',
+          'La salida que se anula no movió el libro: tampoco su anulación.',
+          conSucursal,
+        );
+      }
+      const asiento = await tx.stockLedger.findUniqueOrThrow({ where: { id: original.ledgerId } });
+      if (asiento.type !== 'WASTE_OUT' && asiento.type !== 'INTERNAL_USE_OUT') {
+        return sinEfecto(
+          'ORIGINAL_NO_ES_SALIDA',
+          'El movimiento que se quiere anular no es una merma ni un consumo interno.',
+          conSucursal,
+        );
+      }
+      reversa = { ledgerId: asiento.id, tipo: asiento.type };
     }
 
     /* 4. La unidad tiene que ser la de existencia. No se convierte. */
@@ -362,22 +426,8 @@ export async function asentarMovimientoDeVenta(
       );
     }
 
-    /* 6. La apertura de la sucursal: su corte y si es real o de ensayo. */
-    const apertura = await tx.stockCountSession.findFirst({
-      where: { branchId: sucursal.id, status: 'CONFIRMADA' },
-    });
-    if (!apertura?.cutoffAt) {
-      /*
-       * No debería poder pasar: un artículo ACTIVO implica una apertura
-       * confirmada. Se contempla igual, y como espera, porque la alternativa
-       * sería asentar sin corte y el corte es lo que impide contar dos veces.
-       */
-      return esperar(
-        'ARTICULO_SIN_ACTIVAR',
-        conSucursal,
-        'La sucursal no tiene una apertura confirmada con su corte.',
-      );
-    }
+    /* 6. El corte del artículo y si el control de la sucursal es real o de ensayo. */
+    const apertura = { cutoffAt: control.cutoffAt, ficticia: control.ficticia };
 
     /*
      * 7. Lo vendido antes del corte ya está descontado.
@@ -390,12 +440,13 @@ export async function asentarMovimientoDeVenta(
      * de su propio `EXCLUIDO_POR_CORTE`.
      */
     const ocurrioEn = new Date(m.occurred_at);
-    if (ocurrioEn <= apertura.cutoffAt) {
+    // Una anulación sigue al original, que ya se aplicó después del corte.
+    if (!esAnulacion && ocurrioEn <= apertura.cutoffAt) {
       return sinEfecto(
         'ANTERIOR_AL_CORTE',
-        `La venta ocurrió el ${ocurrioEn.toISOString()}, anterior o igual al corte de la apertura ` +
-          `(${apertura.cutoffAt.toISOString()}). Lo que se vendió antes del corte ya está ` +
-          'descontado del conteo inicial.',
+        `La venta ocurrió el ${ocurrioEn.toISOString()}, anterior o igual al pesaje del artículo ` +
+          `(${apertura.cutoffAt.toISOString()}). Lo que se vendió antes ya está descontado de lo ` +
+          'que se pesó.',
         conSucursal,
       );
     }
@@ -461,25 +512,47 @@ export async function asentarMovimientoDeVenta(
      * —el que mandó la caja— lo pone el disparador en `pluOficialHistorico`.
      */
     const movId = `${operacion.id}-${articulo.id}`;
-    const tipoDeMovimiento = m.direction === 'OUT' ? 'SALE_OUT' : 'CUSTOMER_RETURN_IN';
+    /*
+     * Libro único (22/12/2026): las mermas y el consumo interno de Salidas de la
+     * Caja se asientan con su propio tipo, nunca como venta; su anulación es la
+     * reversión del asiento original (mismo tipo, dirección opuesta), que la
+     * base deja hacer una sola vez y por la misma cantidad.
+     */
+    const tipoDeMovimiento =
+      m.reason === 'WASTE'
+        ? 'WASTE_OUT'
+        : m.reason === 'INTERNAL_USE'
+          ? 'INTERNAL_USE_OUT'
+          : reversa
+            ? reversa.tipo
+            : m.direction === 'OUT'
+              ? 'SALE_OUT'
+              : 'CUSTOMER_RETURN_IN';
     const detalle =
-      m.direction === 'OUT'
-        ? m.reason === 'REPLACEMENT'
-          ? 'Entrega de un reemplazo'
-          : 'Venta'
-        : 'Devolución de un cliente';
+      m.reason === 'WASTE'
+        ? 'Merma informada en Salidas'
+        : m.reason === 'INTERNAL_USE'
+          ? 'Consumo interno informado en Salidas'
+          : esAnulacion
+            ? 'Anulación de una salida de mercadería'
+            : m.direction === 'OUT'
+              ? m.reason === 'REPLACEMENT'
+                ? 'Entrega de un reemplazo'
+                : 'Venta'
+              : 'Devolución de un cliente';
 
     await tx.$executeRaw`
       INSERT INTO "stock_ledger"
         ("id","txId","productId","pluHistorico","branchId","type","direction",
          "quantity","unit","effectiveAt","operationId","userId","idempotencyKey",
-         "balanceAfterSeq","reason","sourceSystem","createdAt")
+         "balanceAfterSeq","reason","sourceSystem","reversesId","createdAt")
       VALUES (${movId}, txid_current(), ${articulo.id}, ${articulo.internalCode},
               ${sucursal.id}, ${tipoDeMovimiento}::"StockMovementType",
               ${m.direction}::"StockDirection", ${cantidad.toString()}::numeric,
               ${m.unit}::"StockUnit", ${ocurrioEn}, ${operacion.id}, NULL,
               ${`venta:${m.idempotency_key}`}, ${posterior.toString()}::numeric,
-              ${`${detalle} (Ventas y Caja)`}, 'ventas-y-caja', now())`;
+              ${`${detalle} (Ventas y Caja)`}, 'ventas-y-caja', ${reversa?.ledgerId ?? null},
+              now())`;
 
     /* 12. El saldo, respaldado por ese asiento. */
     if (saldo) {

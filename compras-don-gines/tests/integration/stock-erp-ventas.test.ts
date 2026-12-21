@@ -505,7 +505,9 @@ describe('lo que no se puede aplicar espera con su motivo', () => {
     await aperturaDe(escenario.sucursales.devoto, [{ productId: dudoso.id, cantidad: '10.000' }]);
 
     expect(
-      await asentarMovimientoDeVenta(movimiento({ plu: '7022', sucursal: 'devoto', cantidad: '1.000' })),
+      await asentarMovimientoDeVenta(
+        movimiento({ plu: '7022', sucursal: 'devoto', cantidad: '1.000' }),
+      ),
     ).toMatchObject({ resultado: 'RECHAZO_TEMPORAL', codigo: 'ARTICULO_SIN_VINCULAR' });
   });
 
@@ -543,16 +545,23 @@ describe('lo que no se puede aplicar espera con su motivo', () => {
     expect(await saldoDe(lata.id, escenario.sucursales.devoto)).toBe('10');
   });
 
-  it('un artículo que esa sucursal no maneja espera: no está en cero, está sin contar', async () => {
+  it('un artículo sin control en esa sucursal no espera ni bloquea: la venta queda registrada sin efecto', async () => {
     const queso = await articuloVinculado({ codigoInterno: '7025', plu: 7025, unidad: 'KG' });
     const otro = await articuloVinculado({ codigoInterno: '7026', plu: 7026, unidad: 'KG' });
     /* Sólo se cuenta uno: el otro queda NO_SE_MANEJA en esa sucursal. */
     await aperturaDe(escenario.sucursales.devoto, [{ productId: queso.id, cantidad: '10.000' }]);
 
     expect(
-      await asentarMovimientoDeVenta(movimiento({ plu: '7026', sucursal: 'devoto', cantidad: '1.000' })),
-    ).toMatchObject({ resultado: 'RECHAZO_TEMPORAL', codigo: 'ARTICULO_SIN_ACTIVAR' });
+      await asentarMovimientoDeVenta(
+        movimiento({ plu: '7026', sucursal: 'devoto', cantidad: '1.000' }),
+      ),
+    ).toMatchObject({ resultado: 'APLICADO' });
+    // 22/12/2026, stock progresivo: no está en cero, está sin control; el libro no se mueve.
     expect(await saldoDe(otro.id, escenario.sucursales.devoto)).toBeNull();
+    const evento = await prisma.stockSaleEvent.findFirstOrThrow({
+      where: { productId: otro.id },
+    });
+    expect(evento.estado).toBe('SIN_EFECTO');
   });
 
   it('lo vendido antes del corte no se descuenta dos veces', async () => {
@@ -693,7 +702,7 @@ describe('el interruptor de ventas reales', () => {
     expect(await saldoDe(queso.id, escenario.sucursales.devoto)).toBe('9');
   });
 
-  it('la base no deja asentar una venta en una sucursal sin apertura', async () => {
+  it('la base no deja asentar una venta de un artículo sin control', async () => {
     /*
      * La puerta vive en la base y no sólo en el servicio porque esta ruta la
      * llama otra aplicación: una puerta que viviera sólo en el código la
@@ -722,6 +731,6 @@ describe('el interruptor de ventas reales', () => {
         escenario.sucursales.pueyrredon,
         operacion.id,
       ),
-    ).rejects.toThrow(/apertura confirmada/);
+    ).rejects.toThrow(/no tiene control de stock/);
   });
 });

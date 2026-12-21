@@ -71,9 +71,17 @@ export const AREAS_DE_STOCK: AreaDeStock[] = [
   },
   {
     grupo: 'El día a día',
+    ruta: '/stock-erp/control',
+    titulo: 'Control por artículo',
+    descripcion:
+      'Pesar artículos de a poco y sumarlos al control. Lo no pesado queda sin control y no bloquea.',
+    permisos: [PERMISSIONS.STOCKERP_APERTURA_PREPARAR],
+  },
+  {
+    grupo: 'El día a día',
     ruta: '/stock-erp/aperturas',
     titulo: 'Aperturas',
-    descripcion: 'El inventario físico con el que arranca cada sucursal.',
+    descripcion: 'El inicio del control de cada sucursal (puede empezar con un solo artículo).',
     permisos: [PERMISSIONS.STOCKERP_VER],
   },
   {

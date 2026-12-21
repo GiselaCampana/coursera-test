@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { prisma } from '@/lib/db';
+import { controlDelArticulo } from './stock-erp-control';
 import { Prisma } from '@prisma/client';
 import { Decimal } from '@/lib/money';
 import type { AuthUser } from '@/lib/auth/session';
@@ -150,7 +151,9 @@ export async function cambiarInterruptorDeRecepciones(
     detalle: input.encender ? 'encender recepciones reales' : 'apagar recepciones reales',
   });
   if (!input.motivo?.trim()) {
-    throw new ValidationError('Cambiar el interruptor exige escribir por qué. Queda en la auditoría.');
+    throw new ValidationError(
+      'Cambiar el interruptor exige escribir por qué. Queda en la auditoría.',
+    );
   }
   const antes = await prisma.stockModuleSetting.findFirst();
   const fila = await prisma.stockModuleSetting.upsert({
@@ -188,7 +191,18 @@ export async function cambiarInterruptorDeRecepciones(
  * entran (o ya entraron) por el otro papel de la misma compra, vinculado en
  * `stock_delivery_link`. Es lo que impide que remito y factura sumen dos veces.
  */
-export type ClaseDeRenglon = 'MERCADERIA' | 'GASTO_SIN_IMPACTO' | 'BLOQUEADO' | 'EXCLUIDO' | 'CUBIERTO';
+/**
+ * `SIN_CONTROL` (22/12/2026, stock progresivo): el artículo todavía no tiene control de stock en
+ * la sucursal (o en ninguna de las del reparto). La compra se registra igual —comprobante, costo y
+ * deuda— y ese renglón no mueve el libro: desde que se lo pese, el peso ya incluye lo recibido.
+ */
+export type ClaseDeRenglon =
+  | 'MERCADERIA'
+  | 'GASTO_SIN_IMPACTO'
+  | 'BLOQUEADO'
+  | 'EXCLUIDO'
+  | 'CUBIERTO'
+  | 'SIN_CONTROL';
 
 export interface RenglonDeRecepcion {
   documentItemId: string;
@@ -491,7 +505,11 @@ export async function vistaPreviaDeRecepcion(
   }
 
   const renglones: RenglonDeRecepcion[] = [];
-  const cobertura = await coberturaDeVinculos(prisma, doc.items.map((i) => i.id), doc.docType);
+  const cobertura = await coberturaDeVinculos(
+    prisma,
+    doc.items.map((i) => i.id),
+    doc.docType,
+  );
   /* El saldo previsto se acumula por producto: dos renglones del mismo
      artículo tienen que verse encadenados, no cada uno desde el mismo saldo. */
   const saldoAcumulado = new Map<string, Decimal>();
@@ -538,7 +556,11 @@ export async function vistaPreviaDeRecepcion(
       continue;
     }
     if (!it.product.active) {
-      renglones.push({ ...base, clase: 'BLOQUEADO', motivo: 'El artículo está inactivo en el catálogo.' });
+      renglones.push({
+        ...base,
+        clase: 'BLOQUEADO',
+        motivo: 'El artículo está inactivo en el catálogo.',
+      });
       continue;
     }
     /*
@@ -562,6 +584,35 @@ export async function vistaPreviaDeRecepcion(
       base.cantidadFacturada = recibible.toString();
     }
 
+    /*
+     * Stock progresivo: el renglón mueve el libro sólo en las sucursales donde el artículo tiene
+     * control. Si no lo tiene en ninguna, se registra y no bloquea la recepción. Si está pesado y
+     * con el alta sin confirmar, se pide confirmarla antes: recibir en el medio partiría el corte.
+     */
+    const destinosDelRenglon =
+      base.reparto.length > 0 ? base.reparto.map((p) => p.branchId) : [doc.branchId];
+    const controles = await Promise.all(
+      destinosDelRenglon.map((b) => controlDelArticulo(prisma, it.productId!, b)),
+    );
+    if (controles.some((c) => c.estado === 'EN_CONTEO')) {
+      renglones.push({
+        ...base,
+        clase: 'BLOQUEADO',
+        motivo:
+          'El artículo está pesado y su alta de control todavía no se confirmó. Confirmala en Stock ERP › Control por artículo antes de recibir.',
+      });
+      continue;
+    }
+    if (controles.every((c) => c.estado === 'SIN_CONTROL')) {
+      renglones.push({
+        ...base,
+        clase: 'SIN_CONTROL',
+        motivo:
+          'Sin control de stock en esta sucursal: la compra se registra igual y este renglón no mueve el libro. Desde que se lo pese, el peso ya incluye lo recibido.',
+      });
+      continue;
+    }
+
     const cfg = it.product.stockConfig;
     if (cfg?.status !== 'APROBADA' || !cfg.stockUnit) {
       renglones.push({
@@ -577,7 +628,8 @@ export async function vistaPreviaDeRecepcion(
       renglones.push({
         ...base,
         clase: 'BLOQUEADO',
-        motivo: 'El peso medido abarca el renglón y una parte ya ingresó. Registrá el peso de cada entrega en su propio comprobante.',
+        motivo:
+          'El peso medido abarca el renglón y una parte ya ingresó. Registrá el peso de cada entrega en su propio comprobante.',
       });
       continue;
     }
@@ -593,7 +645,10 @@ export async function vistaPreviaDeRecepcion(
        * que traducir.
        */
       unidadFacturada: it.unit,
-      cantidad: cfg.stockUnit === 'KG' && base.pesoRealKg !== null ? base.pesoRealKg : base.cantidadFacturada,
+      cantidad:
+        cfg.stockUnit === 'KG' && base.pesoRealKg !== null
+          ? base.pesoRealKg
+          : base.cantidadFacturada,
       proveedorId: doc.supplierId,
       codigoDelProveedor: it.supplierCode,
     });
@@ -649,8 +704,13 @@ export async function vistaPreviaDeRecepcion(
    * vincular, recibir esto sin vincularlos lo sumaría dos veces. Se frena hasta
    * que alguien los vincule o declare, con motivo, que es otra entrega.
    */
-  if (!input.otraEntrega && (doc.docType === 'FACTURA' || doc.docType === 'REMITO') && doc.supplierId) {
-    for (const aviso of await posiblesDoblesIngresos(prisma, doc, renglones)) impedimentos.push(aviso);
+  if (
+    !input.otraEntrega &&
+    (doc.docType === 'FACTURA' || doc.docType === 'REMITO') &&
+    doc.supplierId
+  ) {
+    for (const aviso of await posiblesDoblesIngresos(prisma, doc, renglones))
+      impedimentos.push(aviso);
   }
 
   const bloqueados = renglones.filter((r) => r.clase === 'BLOQUEADO');
@@ -667,7 +727,6 @@ export async function vistaPreviaDeRecepcion(
    * que ayer cerraba hoy puede sumar de menos, y aplicarlo así dejaría kilos
    * comprados sin sucursal. Si no cierra, no se aplica: se vuelve a repartir.
    */
-  const llegada = input.receivedAt ?? null;
   const sucursalesDelReparto = new Set<string>();
   for (const r of renglones) for (const p of r.reparto) sucursalesDelReparto.add(p.branchId);
 
@@ -687,6 +746,7 @@ export async function vistaPreviaDeRecepcion(
 
   for (const r of renglones) {
     if (r.reparto.length === 0) continue;
+    if (r.clase === 'SIN_CONTROL') continue;
 
     if (r.clase !== 'MERCADERIA' || r.cantidadDeExistencia === null) {
       impedimentos.push(
@@ -722,20 +782,14 @@ export async function vistaPreviaDeRecepcion(
     const porSucursal = new Map(aperturas.map((a) => [a.branchId, a]));
     const ficticias = new Set<boolean>();
 
+    /*
+     * Stock progresivo (22/12/2026): una sucursal sin control, o un artículo pesado después de
+     * que llegó la mercadería, no es un impedimento. Esa parte se registra en la compra y no mueve
+     * el libro: el peso ya la incluye. Lo que sigue impidiendo es mezclar datos reales y de ensayo.
+     */
     for (const b of sucursalesDestino) {
       const ap = porSucursal.get(b.id);
-      if (!ap) {
-        impedimentos.push(
-          `${b.name} recibe parte de esta compra y no tiene apertura de Stock ERP confirmada. Sin apertura no hay saldo sobre el cual recibir.`,
-        );
-        continue;
-      }
-      ficticias.add(ap.ficticia);
-      if (llegada && ap.cutoffAt && llegada.getTime() <= ap.cutoffAt.getTime()) {
-        impedimentos.push(
-          `La mercadería llegó el ${formatCorteAr(llegada)} y el corte de ${b.name} es ${formatCorteAr(ap.cutoffAt)}: esa parte ya estaría contada en su apertura. Corregí la fecha o el reparto.`,
-        );
-      }
+      if (ap) ficticias.add(ap.ficticia);
     }
     if (ficticias.size > 1) {
       impedimentos.push(
@@ -753,6 +807,9 @@ export async function vistaPreviaDeRecepcion(
   } else if (receivedAt && apertura?.cutoffAt) {
     resolucionPrevista =
       receivedAt.getTime() <= apertura.cutoffAt.getTime() ? 'INCLUIDA_EN_APERTURA' : 'APLICADA';
+  } else if (receivedAt && conMercaderia) {
+    /* La sucursal del comprobante no inició el control, pero alguna del reparto sí. */
+    resolucionPrevista = 'APLICADA';
   }
 
   if (conMercaderia && !receivedAt) {
@@ -857,7 +914,9 @@ async function posiblesDoblesIngresos(
   renglones: RenglonDeRecepcion[],
 ): Promise<string[]> {
   const otroTipo = doc.docType === 'FACTURA' ? 'REMITO' : 'FACTURA';
-  const productos = [...new Set(renglones.filter((r) => r.clase === 'MERCADERIA').map((r) => r.productId!))];
+  const productos = [
+    ...new Set(renglones.filter((r) => r.clase === 'MERCADERIA').map((r) => r.productId!)),
+  ];
   if (productos.length === 0 || !doc.supplierId) return [];
   const candidatos = await cliente.documentItem.findMany({
     where: {
@@ -1322,7 +1381,9 @@ export function huellaDeRecepcion(datos: {
           ? [
               [...r.reparto]
                 .sort((a, b) => a.branchId.localeCompare(b.branchId))
-                .map((p) => `${p.branchId}=${new Decimal(p.cantidad).toDecimalPlaces(3).toString()}`)
+                .map(
+                  (p) => `${p.branchId}=${new Decimal(p.cantidad).toDecimalPlaces(3).toString()}`,
+                )
                 .join(','),
             ]
           : []),
@@ -1423,8 +1484,15 @@ async function revalidarDentroDeLaTransaccion(
   }
 
   /* Lo cubierto por vínculos, releído: alguien pudo vincular en el medio. */
-  const docTipo = await tx.document.findUnique({ where: { id: previa.documentId }, select: { docType: true } });
-  const cobertura = await coberturaDeVinculos(tx, previa.renglones.map((r) => r.documentItemId), docTipo?.docType ?? '');
+  const docTipo = await tx.document.findUnique({
+    where: { id: previa.documentId },
+    select: { docType: true },
+  });
+  const cobertura = await coberturaDeVinculos(
+    tx,
+    previa.renglones.map((r) => r.documentItemId),
+    docTipo?.docType ?? '',
+  );
   for (const r of previa.renglones) {
     const ahora = cobertura.get(r.documentItemId)?.cantidad ?? new Decimal(0);
     if (!ahora.equals(new Decimal(r.cantidadCubierta))) {
@@ -1438,7 +1506,11 @@ async function revalidarDentroDeLaTransaccion(
   for (const r of previa.renglones.filter((x) => x.clase === 'MERCADERIA')) {
     const producto = await tx.product.findUnique({
       where: { id: r.productId! },
-      select: { active: true, internalCode: true, stockConfig: { select: { status: true, stockUnit: true } } },
+      select: {
+        active: true,
+        internalCode: true,
+        stockConfig: { select: { status: true, stockUnit: true } },
+      },
     });
     if (!producto?.active) {
       throw new ConflictError(
@@ -1504,20 +1576,16 @@ async function revalidarDentroDeLaTransaccion(
   }
 
   /*
-   * Y la apertura de cada sucursal de destino, con el mismo criterio que la
-   * del comprobante: tiene que existir, y todas tienen que ser del mismo tipo.
+   * Y el inicio del control de cada sucursal de destino: todas las que lo
+   * tienen, del mismo tipo. 22/12/2026, stock progresivo: una sucursal del
+   * reparto sin control no frena; su parte se registra sin mover el libro.
    */
   const destinos = [...new Set(previa.renglones.flatMap((r) => r.reparto.map((p) => p.branchId)))];
   if (destinos.length > 0) {
     const aperturas = await tx.stockCountSession.findMany({
-      where: { status: 'CONFIRMADA', branchId: { in: destinos } },
+      where: { status: 'CONFIRMADA', kind: 'APERTURA', branchId: { in: destinos } },
       select: { branchId: true, ficticia: true },
     });
-    if (aperturas.length !== destinos.length) {
-      throw new ConflictError(
-        'Una de las sucursales del reparto dejó de tener apertura confirmada mientras se confirmaba la recepción. No se escribió nada.',
-      );
-    }
     if (new Set(aperturas.map((a) => a.ficticia)).size > 1) {
       throw new ConflictError(
         'Las sucursales del reparto dejaron de tener aperturas del mismo tipo mientras se confirmaba. No se escribió nada.',
@@ -1910,9 +1978,27 @@ async function aplicar(
      * que no existe, y después nadie sabría de dónde sacar lo que le toca a
      * cada local.
      */
-    const aplicaciones = aEscribir.flatMap((r) =>
+    /*
+     * Stock progresivo: cada destino mueve el libro sólo si el artículo tiene control en esa
+     * sucursal y la mercadería llegó después de su pesaje. Lo demás queda registrado en la compra.
+     */
+    const todas = aEscribir.flatMap((r) =>
       destinosDeRenglon(r, doc.branchId).map((d) => ({ renglon: r, destino: d })),
     );
+    const aplicaciones: typeof todas = [];
+    const sinMovimiento: { documentItemId: string; branchId: string; motivo: string }[] = [];
+    for (const a of todas) {
+      const c = await controlDelArticulo(tx, a.renglon.productId!, a.destino.branchId);
+      if (c.estado === 'CONTROLADO' && receivedAt.getTime() > c.cutoffAt.getTime()) {
+        aplicaciones.push(a);
+      } else {
+        sinMovimiento.push({
+          documentItemId: a.renglon.documentItemId,
+          branchId: a.destino.branchId,
+          motivo: c.estado === 'CONTROLADO' ? 'ANTERIOR_AL_PESAJE' : 'SIN_CONTROL',
+        });
+      }
+    }
 
     /* Bloqueo de saldos en orden determinístico, para no abrazarse. */
     const saldosATomar = [
@@ -2008,6 +2094,7 @@ async function aplicar(
       movimientos,
       receivedAt: receivedAt.toISOString(),
       documentId: doc.id,
+      ...(sinMovimiento.length > 0 ? { sinMovimiento } : {}),
       renglones: aEscribir.map((r) => ({
         documentItemId: r.documentItemId,
         plu: r.plu,

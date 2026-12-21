@@ -8,6 +8,7 @@ import {
   type MovimientoDeVenta,
   type SobreRecibido,
 } from '@/lib/services/ventas/contrato-stock';
+import { controlDelArticulo } from './stock-erp-control';
 import { asentarMovimientoDeVenta, type RespuestaDeStock } from '@/lib/services/stock-erp-ventas';
 
 /**
@@ -250,6 +251,7 @@ export async function asentarCambioDeDestino(
  * ========================================================================== */
 
 type Espera =
+  | 'CONTEO_EN_CURSO'
   | 'SUCURSAL_DESCONOCIDA'
   | 'ARTICULO_SIN_VINCULAR'
   | 'ARTICULO_SIN_ACTIVAR'
@@ -267,8 +269,8 @@ export async function asentarTransformacion(
 ): Promise<RespuestaDeStock> {
   const cancela = t.reason === 'PRODUCTION_CANCEL';
   // En una anulación lo que había entrado sale y lo que había salido vuelve.
-  const salen = cancela ? t.outputs : t.inputs;
-  const entran = cancela ? t.inputs : t.outputs;
+  let salen = cancela ? t.outputs : t.inputs;
+  let entran = cancela ? t.inputs : t.outputs;
   const plus = [...new Set([...salen, ...entran].map((l) => l.product_plu))].sort();
 
   return prisma.$transaction(async (tx) => {
@@ -337,6 +339,7 @@ export async function asentarTransformacion(
      * llegó, la anulación espera; si llegó pero quedó esperando (nunca movió el libro), las dos
      * quedan sin efecto: no hay nada que deshacer y la original ya no debe asentarse.
      */
+    let movidosPorLaOriginal: Set<string> | null = null;
     if (cancela) {
       const original = await tx.stockProductionEvent.findFirst({
         where: { productionId: t.production_id, reason: 'PRODUCTION' },
@@ -350,6 +353,21 @@ export async function asentarTransformacion(
         };
       }
       if (original.estado !== 'APLICADO') {
+        /*
+         * 22/12/2026: una anulación PARCIAL (unidades no vendidas de una
+         * elaboración anticipada) no deja sin efecto la elaboración entera: espera
+         * a que la original se asiente y después devuelve sólo su parte.
+         */
+        const total =
+          mismasLineas(original.inputs, t.inputs) && mismasLineas(original.outputs, t.outputs);
+        if (original.estado === 'EN_ESPERA' && !total) {
+          return {
+            resultado: 'RECHAZO_TEMPORAL' as const,
+            codigo: 'ELABORACION_NO_RECIBIDA',
+            mensaje:
+              'La elaboración que se anula en parte todavía no se asentó. Cuando se asiente, el reintento la resuelve.',
+          };
+        }
         if (original.estado === 'EN_ESPERA') {
           await tx.stockProductionEvent.update({
             where: { id: original.id },
@@ -372,6 +390,14 @@ export async function asentarTransformacion(
           },
         };
       }
+      /* Sólo vuelve lo que la original movió de verdad (stock progresivo). */
+      const asientos = original.operationId
+        ? await tx.stockLedger.findMany({
+            where: { operationId: original.operationId },
+            select: { productId: true },
+          })
+        : [];
+      movidosPorLaOriginal = new Set(asientos.map((a) => a.productId));
     }
 
     const sucursal = await tx.branch.findFirst({
@@ -389,16 +415,6 @@ export async function asentarTransformacion(
       });
       if (!a)
         return esperar('ARTICULO_SIN_VINCULAR', `PLU ${plu} sin vínculo confirmado.`, sucursal.id);
-      const act = await tx.productStockActivation.findFirst({
-        where: { productId: a.id, branchId: sucursal.id },
-      });
-      if (!act || act.state !== 'ACTIVO') {
-        return esperar(
-          'ARTICULO_SIN_ACTIVAR',
-          `PLU ${plu} no está activo en la sucursal (${act?.state ?? 'sin ficha'}).`,
-          sucursal.id,
-        );
-      }
       const unidad = a.stockConfig?.stockUnit ?? null;
       const lineas = [...salen, ...entran].filter((l) => l.product_plu === plu);
       if (!unidad || lineas.some((l) => l.unit !== unidad)) {
@@ -411,21 +427,56 @@ export async function asentarTransformacion(
       articulos.set(plu, { id: a.id, internalCode: a.internalCode, unidad });
     }
 
-    const apertura = await tx.stockCountSession.findFirst({
-      where: { branchId: sucursal.id, status: 'CONFIRMADA' },
-    });
-    if (!apertura?.cutoffAt) {
-      return esperar(
-        'ARTICULO_SIN_ACTIVAR',
-        'La sucursal no tiene una apertura confirmada.',
-        sucursal.id,
-      );
-    }
+    /*
+     * El control de cada artículo en la sucursal (22/12/2026: stock progresivo).
+     * Sólo mueve el libro lo de los artículos controlados y posterior a su pesaje.
+     * Lo de un artículo sin control, o anterior a su pesaje, queda registrado en
+     * la fila del evento y no se cuenta dos veces. Si alguno está pesado y sin
+     * confirmar, la elaboración entera espera.
+     */
     const ocurrio = new Date(t.occurred_at);
-    if (ocurrio <= apertura.cutoffAt) {
+    const noMueven: string[] = [];
+    let algunaReal = false;
+    for (const [plu, a] of [...articulos]) {
+      if (movidosPorLaOriginal) {
+        /*
+         * Una anulación sigue a la original artículo por artículo: lo que la
+         * original no movió (sin control, anterior al pesaje) tampoco vuelve,
+         * aunque hoy el artículo ya esté controlado.
+         */
+        if (!movidosPorLaOriginal.has(a.id)) {
+          noMueven.push(`PLU ${plu} no lo movió la elaboración original`);
+          articulos.delete(plu);
+          continue;
+        }
+        const c = await controlDelArticulo(tx, a.id, sucursal.id);
+        if (c.estado === 'CONTROLADO' && !c.ficticia) algunaReal = true;
+        continue;
+      }
+      const c = await controlDelArticulo(tx, a.id, sucursal.id);
+      if (c.estado === 'EN_CONTEO') {
+        return esperar(
+          'CONTEO_EN_CURSO',
+          `PLU ${plu} está pesado y su alta sin confirmar.`,
+          sucursal.id,
+        );
+      }
+      if (c.estado === 'SIN_CONTROL') {
+        noMueven.push(`PLU ${plu} sin control`);
+        articulos.delete(plu);
+      } else if (ocurrio <= c.cutoffAt) {
+        noMueven.push(`PLU ${plu} anterior a su pesaje`);
+        articulos.delete(plu);
+      } else if (!c.ficticia) {
+        algunaReal = true;
+      }
+    }
+    salen = salen.filter((l) => articulos.has(l.product_plu));
+    entran = entran.filter((l) => articulos.has(l.product_plu));
+    if (salen.length + entran.length === 0) {
       const fila = await guardar({
         estado: 'SIN_EFECTO',
-        motivo: `ANTERIOR_AL_CORTE: la elaboración es anterior o igual al corte de la apertura.`,
+        motivo: `SIN_CONTROL: ninguna línea mueve el libro (${noMueven.join('; ')}).`,
         branchId: sucursal.id,
       });
       return {
@@ -436,7 +487,7 @@ export async function asentarTransformacion(
         },
       };
     }
-    if (!apertura.ficticia) {
+    if (algunaReal) {
       const s = await tx.stockModuleSetting.findFirst();
       if (s?.realSalesEnabled !== true) {
         return esperar(
@@ -591,6 +642,15 @@ export async function asentarTransformacion(
       acuse: { referencia: fila.id, aplicadoEn: fila.updatedAt.toISOString() },
     };
   });
+}
+
+/** Si dos listas de líneas dicen lo mismo (artículo, unidad y cantidad), sin importar el orden. */
+function mismasLineas(a: unknown, b: LineaDeTransformacion[]): boolean {
+  const clave = (l: { product_plu: string; unit: string; quantity: string }) =>
+    `${l.product_plu}|${l.unit}|${new Decimal(l.quantity).toString()}`;
+  const izquierda = (Array.isArray(a) ? (a as LineaDeTransformacion[]) : []).map(clave).sort();
+  const derecha = b.map(clave).sort();
+  return izquierda.length === derecha.length && izquierda.every((x, i) => x === derecha[i]);
 }
 
 /** Elaboraciones esperando, para la bandeja de Stock ERP. */

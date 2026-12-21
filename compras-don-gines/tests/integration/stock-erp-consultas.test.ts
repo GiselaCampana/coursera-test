@@ -291,7 +291,7 @@ describe('el tablero no convierte ausencias en ceros', () => {
     expect(fila?.cantidad).toBeNull();
   });
 
-  it('y cuando lo reciben, pasa a CON_SALDO con origen posterior al corte', async () => {
+  it('y cuando lo reciben sin haberlo pesado, sigue SIN_DATO: no se le inventa un cero', async () => {
     const viejo = await articulo('9001');
     await aperturaDeDevoto([{ productId: viejo.id, cantidad: '10' }]);
     const nuevo = await articulo('9500');
@@ -300,9 +300,9 @@ describe('el tablero no convierte ausencias en ceros', () => {
 
     const tablero = await tableroDeExistencias(mirón, { branchId: escenario.sucursales.devoto });
     const fila = tablero.filas.find((f) => f.productId === nuevo.id);
-    expect(fila?.estado).toBe('CON_SALDO');
-    expect(fila?.cantidad).toBe('3');
-    expect(fila?.origenDelSaldo).toBe('POSTERIOR_AL_CORTE');
+    // 22/12/2026, stock progresivo: la compra queda registrada y el libro empieza al pesarlo.
+    expect(fila?.estado).toBe('SIN_DATO');
+    expect(fila?.cantidad).toBeNull();
   });
 
   it('20. el tablero no suma unidades incompatibles', async () => {

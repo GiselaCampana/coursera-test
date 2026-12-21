@@ -33,6 +33,7 @@ const ETIQUETA: Record<ClaseDeRenglon, string> = {
   BLOQUEADO: 'Bloqueado',
   EXCLUIDO: 'Excluido',
   CUBIERTO: 'Entra por el otro papel (vinculado)',
+  SIN_CONTROL: 'Sin control de stock (se registra, no mueve el libro)',
 };
 
 const COLOR: Record<ClaseDeRenglon, string> = {
@@ -41,6 +42,7 @@ const COLOR: Record<ClaseDeRenglon, string> = {
   BLOQUEADO: 'var(--rojo-suave, #fdecea)',
   EXCLUIDO: 'var(--gris-suave, #eef1f4)',
   CUBIERTO: 'var(--gris-suave, #eef1f4)',
+  SIN_CONTROL: 'var(--gris-suave, #eef1f4)',
 };
 
 export function Recibir({

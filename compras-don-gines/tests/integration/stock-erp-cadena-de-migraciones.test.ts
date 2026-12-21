@@ -93,6 +93,8 @@ const ESPERADAS_DE_STOCK_ERP = [
    */
   '20261221100000_stock_erp_elaboracion_tipos',
   '20261221100500_stock_erp_elaboracion',
+  /* Stock progresivo: el corte de cada regla del libro pasa a ser el del artículo. */
+  '20261222100000_stock_erp_control_progresivo',
 ];
 
 function migraciones(): string[] {

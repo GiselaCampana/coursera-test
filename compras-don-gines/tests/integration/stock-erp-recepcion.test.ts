@@ -527,10 +527,14 @@ describe('la bandeja de pendientes no existe: se calcula', () => {
     });
 
     const l = await listadoDeRecepciones(receptor);
-    expect(l.pendientes.map((x) => x.documentId)).toEqual([lista.id]);
-    expect(l.bloqueadas.map((x) => x.documentId)).toEqual([bloqueada.id]);
+    /*
+     * 22/12/2026, stock progresivo: un artículo sin unidad aprobada no puede
+     * estar bajo control, así que su compra no se bloquea: se recibe sin mover
+     * el libro.
+     */
+    expect(l.pendientes.map((x) => x.documentId).sort()).toEqual([lista.id, bloqueada.id].sort());
+    expect(l.bloqueadas).toEqual([]);
     expect(l.anterioresAlCorte.map((x) => x.documentId)).toEqual([vieja.id]);
-    expect(l.bloqueadas[0].motivos.join(' ')).toMatch(/unidad de existencia aprobada/i);
   });
 
   it('2f. un comprobante de puros gastos no es pendiente, pero se puede alcanzar', async () => {
@@ -955,14 +959,18 @@ describe('la clasificación de cada renglón', () => {
     await expect(recibir(doc.id)).rejects.toThrow(/inactivo/i);
   });
 
-  it('15. un artículo con la unidad de existencia pendiente bloquea', async () => {
+  it('15. un artículo con la unidad de existencia pendiente no tiene control: se recibe sin mover el libro', async () => {
     const p = await articulo('9002', null);
     await aperturaDe(escenario.sucursales.devoto);
     const doc = await comprobante({
       branchId: escenario.sucursales.devoto,
       renglones: [{ productId: p.id, cantidad: '5' }],
     });
-    await expect(recibir(doc.id)).rejects.toThrow(/unidad de existencia aprobada/i);
+    const previa = await vistaPreviaDeRecepcion(receptor, { documentId: doc.id });
+    expect(previa.renglones[0]!.clase).toBe('SIN_CONTROL');
+    const r = await recibir(doc.id);
+    expect(r.movimientos).toBe(0);
+    expect(await prisma.stockLedger.count({ where: { documentId: doc.id } })).toBe(0);
   });
 
   it('16. la factura dice UNIT, la existencia es KG y no hay conversión: bloquea', async () => {
@@ -1839,7 +1847,7 @@ describe('escenarios completos', () => {
     expect(await prisma.stockLedger.count({ where: { type: 'PURCHASE_IN' } })).toBe(0);
   });
 
-  it('un artículo que apareció después del corte nace con saldo POSTERIOR_AL_CORTE', async () => {
+  it('un artículo que apareció después del inicio del control queda sin control hasta que se lo pese', async () => {
     const viejo = await articulo('9001');
     await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: viejo.id, cantidad: '10' }]);
     /* Éste entra al catálogo DESPUÉS: nunca tuvo apertura. */
@@ -1849,10 +1857,14 @@ describe('escenarios completos', () => {
       renglones: [{ productId: nuevo.id, cantidad: '3' }],
     });
 
-    await recibir(doc.id);
-    const saldo = await prisma.stockBalance.findFirstOrThrow({ where: { productId: nuevo.id } });
-    expect(saldo.openingSource).toBe('POSTERIOR_AL_CORTE');
-    expect(new Decimal(saldo.quantity.toString()).equals(new Decimal('3'))).toBe(true);
+    /*
+     * 22/12/2026, stock progresivo: antes nacía con saldo POSTERIOR_AL_CORTE.
+     * Ahora no se le inventa un cero: la compra se registra y el libro empieza
+     * cuando se lo pesa.
+     */
+    const r = await recibir(doc.id);
+    expect(r.movimientos).toBe(0);
+    expect(await prisma.stockBalance.count({ where: { productId: nuevo.id } })).toBe(0);
   });
 });
 
@@ -2362,7 +2374,7 @@ describe('la compra general se reparte entre sucursales', () => {
     expect(await saldoDe(producto.id, escenario.sucursales.pueyrredon)).toBe('19');
   });
 
-  it('34g. una sucursal sin apertura frena la recepción y se la nombra', async () => {
+  it('34g. la parte de una sucursal sin control se registra y no mueve el libro; la otra sí', async () => {
     const p = await articulo('9102');
     await aperturaDe(escenario.sucursales.devoto, CORTE, [{ productId: p.id, cantidad: '0' }]);
     /* Pueyrredón queda sin apertura a propósito. */
@@ -2383,10 +2395,18 @@ describe('la compra general se reparte entre sucursales', () => {
       ],
     });
 
+    /*
+     * 22/12/2026, stock progresivo: Pueyrredón todavía no pesó el artículo. Su
+     * parte no frena la recepción: queda registrada sin mover el libro, y
+     * Devoto suma lo suyo.
+     */
     const previa = await vistaPreviaDeRecepcion(receptor, { documentId: doc.id });
-    expect(previa.impedimentos.join(' ')).toMatch(/Pueyrredón.*apertura/i);
-    await expect(recibir(doc.id)).rejects.toThrow(/apertura/i);
-    expect(await prisma.stockLedger.count({ where: { documentId: doc.id } })).toBe(0);
+    expect(previa.impedimentos.join(' ')).not.toMatch(/apertura/i);
+    await recibir(doc.id);
+    const libro = await prisma.stockLedger.findMany({ where: { documentId: doc.id } });
+    expect(libro.map((m) => [m.branchId, m.quantity.toString()])).toEqual([
+      [escenario.sucursales.devoto, '6'],
+    ]);
   });
 
   it('34h. si el renglón cambia y el reparto deja de cerrar, no se recibe', async () => {

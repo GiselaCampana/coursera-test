@@ -811,6 +811,19 @@ export async function detalleDeTraslado(
     if (actDestino?.state === 'PENDIENTE_CONFIGURACION') {
       motivos.push(`en ${traslado.toBranch.name} está pendiente de configuración`);
     }
+    /*
+     * 22/12/2026, stock progresivo: el destino tiene que tener el artículo bajo control. Si no, lo
+     * que llega se sumaría a un saldo que nadie pesó. Se pesa allá primero (Control por artículo).
+     */
+    if (
+      actDestino?.state !== 'ACTIVO' &&
+      actDestino?.state !== 'NO_SE_MANEJA' &&
+      actDestino?.state !== 'PENDIENTE_CONFIGURACION'
+    ) {
+      motivos.push(
+        `en ${traslado.toBranch.name} todavía no tiene control de stock: pesalo allá en Stock ERP › Control por artículo antes de trasladarlo`,
+      );
+    }
 
     const saldoO = origen.get(l.productId);
     const saldoD = destino.get(l.productId);

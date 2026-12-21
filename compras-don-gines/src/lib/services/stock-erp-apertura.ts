@@ -400,26 +400,20 @@ export async function verApertura(user: AuthUser, sessionId: string): Promise<Ap
     };
   });
 
+  /*
+   * 22/12/2026, stock progresivo: lo que no se contó no impide confirmar. Queda sin control,
+   * identificado, y se suma después con un alta de control por pesaje.
+   */
   const impedimentos: string[] = [];
-  if (resumen.PENDIENTE > 0) {
+  if (resumen.CONTADO + resumen.CONTADO_CERO + resumen.NO_SE_MANEJA === 0) {
     impedimentos.push(
-      `${resumen.PENDIENTE} artículo(s) sin contar. Una fila sin contar no vale cero: hay que contarla, ponerla en cero o marcar que la sucursal no la maneja.`,
-    );
-  }
-  if (resumen.BLOQUEADO_UNIDAD > 0) {
-    impedimentos.push(
-      `${resumen.BLOQUEADO_UNIDAD} artículo(s) sin unidad de existencia aprobada. Se resuelve aprobando la unidad o marcando que la sucursal no los maneja.`,
+      'Todavía no hay ningún artículo contado ni marcado como «no se maneja»: el control empieza con al menos uno.',
     );
   }
   if (!sesion.cutoffAt) {
     impedimentos.push('Falta la fecha y hora de corte del conteo.');
   }
-  const faltantes = await faltantesDesdeElSnapshot(sessionId);
-  if (faltantes > 0) {
-    impedimentos.push(
-      `Entraron ${faltantes} artículo(s) activo(s) al catálogo después de preparar este borrador. Hay que actualizarlo antes de confirmar; los conteos ya cargados se conservan.`,
-    );
-  }
+  /* Lo que entró al catálogo después del borrador queda sin control: no impide confirmar. */
 
   return {
     sessionId: sesion.id,
@@ -994,12 +988,10 @@ async function aplicar(user: AuthUser, input: ConfirmarInput): Promise<Resultado
       throw new ValidationError('Falta la fecha y hora de corte del conteo.');
     }
 
-    const activos = await tx.product.count({ where: { active: true } });
-    if (activos > sesion.activations.length) {
-      throw new ConflictError(
-        `Entraron ${activos - sesion.activations.length} artículo(s) activo(s) al catálogo después de preparar este borrador. Actualizá el borrador antes de confirmar: los conteos cargados se conservan.`,
-      );
-    }
+    /*
+     * 22/12/2026, stock progresivo: el catálogo ya no tiene que estar completo. Un artículo que
+     * entró después de preparar el borrador, o que no se contó, queda sin control y no bloquea.
+     */
 
     const lineas = sesion.activations.map((a) => ({
       fila: a,
@@ -1012,16 +1004,17 @@ async function aplicar(user: AuthUser, input: ConfirmarInput): Promise<Resultado
        */
       ...identidadParaElLibro(a.product),
     }));
-    const bloqueantes = lineas.filter((l) => bloqueaConfirmacion(l.estado));
-    if (bloqueantes.length > 0) {
-      const porEstado = bloqueantes.reduce<Record<string, number>>((acc, l) => {
-        acc[l.estado] = (acc[l.estado] ?? 0) + 1;
-        return acc;
-      }, {});
+    /*
+     * Stock progresivo: lo que no se contó queda SIN CONTROL —identificado, sin bloquear ventas ni
+     * compras— y se suma después con un alta de control. Alcanza con un artículo contado.
+     */
+    if (
+      !lineas.some(
+        (l) => l.estado === 'CONTADO' || l.estado === 'CONTADO_CERO' || l.estado === 'NO_SE_MANEJA',
+      )
+    ) {
       throw new ValidationError(
-        `No se puede confirmar: ${Object.entries(porEstado)
-          .map(([e, n]) => `${n} en ${e}`)
-          .join(', ')}. Una fila sin contar no vale cero.`,
+        'No hay ningún artículo contado ni marcado como «no se maneja». El control empieza con al menos uno: pesalo y volvé a confirmar.',
       );
     }
 

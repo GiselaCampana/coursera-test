@@ -214,26 +214,22 @@ describe('el borrador', () => {
     expect(await prisma.stockOutbox.count()).toBe(0);
   });
 
-  it('un artículo activo nuevo después del snapshot obliga a actualizar antes de confirmar', async () => {
+  it('un artículo que entra al catálogo después del borrador no impide confirmar: queda sin control', async () => {
+    /*
+     * 22/12/2026, stock progresivo: el inicio del control ya no exige el
+     * catálogo completo. Lo que entra después se pesa con un alta propia.
+     */
     const ap = await listaParaConfirmar();
-    /* Entra uno nuevo al catálogo. */
-    await articulo('9009');
-
-    const conNuevo = await verApertura(preparador, ap.sessionId);
-    expect(conNuevo.impedimentos.join(' ')).toMatch(/entraron 1 artículo/i);
-
-    await expect(
-      confirmarApertura(confirmador, {
-        sessionId: ap.sessionId,
-        confirmado: true,
-        esperado: esperadoDe(ap),
-      }),
-    ).rejects.toThrow(/actualizá el borrador/i);
-
-    /* Al actualizar, los conteos ya cargados NO se pierden. */
-    const actualizada = await actualizarSnapshot(preparador, ap.sessionId);
-    expect(actualizada.lineas.find((l) => l.codigoInterno === '9001')!.cantidad).toBe('12.5');
-    expect(actualizada.lineas.find((l) => l.codigoInterno === '9009')!.estado).toBe('PENDIENTE');
+    const nuevo = await articulo('9009');
+    const vista = await verApertura(preparador, ap.sessionId);
+    expect(vista.impedimentos).toEqual([]);
+    await confirmarApertura(confirmador, {
+      sessionId: ap.sessionId,
+      confirmado: true,
+      esperado: esperadoDe(ap),
+    });
+    const act = await prisma.productStockActivation.findFirst({ where: { productId: nuevo.id } });
+    expect(act?.state ?? 'SIN_INICIAR').not.toBe('ACTIVO');
   });
 
   it('no deja preparar dos aperturas confirmadas, ni borradores en paralelo confusos', async () => {
@@ -247,7 +243,7 @@ describe('el borrador', () => {
 });
 
 describe('los cinco estados y lo que bloquea', () => {
-  it('un conteo pendiente bloquea la confirmación', async () => {
+  it('un conteo pendiente no bloquea: lo no contado queda sin control', async () => {
     const ap = await borradorCon([{ plu: '9001' }, { plu: '9002' }]);
     await guardarConteo(preparador, {
       activationId: (await lineaDe(ap.sessionId, '9001')).activationId,
@@ -255,17 +251,20 @@ describe('los cinco estados y lo que bloquea', () => {
     });
     await fijarCorte(preparador, { sessionId: ap.sessionId, fecha: '2026-09-23', hora: '20:30' });
 
-    await expect(
-      confirmarApertura(confirmador, {
-        sessionId: ap.sessionId,
-        confirmado: true,
-        esperado: { contados: 1, ceros: 0, noSeManeja: 0 },
-      }),
-    ).rejects.toThrow(/PENDIENTE|sin contar/i);
-    expect(await prisma.stockLedger.count()).toBe(0);
+    await confirmarApertura(confirmador, {
+      sessionId: ap.sessionId,
+      confirmado: true,
+      esperado: { contados: 1, ceros: 0, noSeManeja: 0 },
+    });
+    expect(await prisma.stockLedger.count()).toBe(1);
+    const pendiente = await prisma.productStockActivation.findUniqueOrThrow({
+      where: { id: (await lineaDe(ap.sessionId, '9002')).activationId },
+    });
+    expect(pendiente.state).not.toBe('ACTIVO');
+    expect(pendiente.cutoffAt).toBeNull();
   });
 
-  it('una unidad bloqueada impide confirmar', async () => {
+  it('una unidad bloqueada no impide confirmar: ese artículo queda sin control', async () => {
     const ap = await borradorCon([{ plu: '9001' }, { plu: '9002', unidad: null }]);
     await guardarConteo(preparador, {
       activationId: (await lineaDe(ap.sessionId, '9001')).activationId,
@@ -273,13 +272,25 @@ describe('los cinco estados y lo que bloquea', () => {
     });
     await fijarCorte(preparador, { sessionId: ap.sessionId, fecha: '2026-09-23', hora: '20:30' });
 
+    await confirmarApertura(confirmador, {
+      sessionId: ap.sessionId,
+      confirmado: true,
+      esperado: { contados: 1, ceros: 0, noSeManeja: 0 },
+    });
+    expect(await prisma.stockLedger.count()).toBe(1);
+  });
+
+  it('sin ningún artículo contado ni marcado no se confirma', async () => {
+    const ap = await borradorCon([{ plu: '9001' }]);
+    await fijarCorte(preparador, { sessionId: ap.sessionId, fecha: '2026-09-23', hora: '20:30' });
     await expect(
       confirmarApertura(confirmador, {
         sessionId: ap.sessionId,
         confirmado: true,
-        esperado: { contados: 1, ceros: 0, noSeManeja: 0 },
+        esperado: { contados: 0, ceros: 0, noSeManeja: 0 },
       }),
-    ).rejects.toThrow(/BLOQUEADO_UNIDAD/i);
+    ).rejects.toThrow(/al menos uno/i);
+    expect(await prisma.stockLedger.count()).toBe(0);
   });
 
   it('NO_SE_MANEJA exige motivo', async () => {

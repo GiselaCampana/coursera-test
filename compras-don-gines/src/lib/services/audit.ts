@@ -89,6 +89,8 @@ export const AUDIT_ACTIONS = {
   STOCKERP_CERO_CONFIRMADO: 'stockerp.cero_confirmado',
   STOCKERP_NO_SE_MANEJA: 'stockerp.no_se_maneja',
   STOCKERP_APERTURA_CONFIRMADA: 'stockerp.apertura_confirmada',
+  STOCKERP_CONTROL_PESADO: 'stockerp.control_pesado',
+  STOCKERP_CONTROL_ALTA: 'stockerp.control_alta',
   STOCKERP_APERTURA_SIMULTANEA: 'stockerp.apertura_simultanea',
   STOCKERP_CONFLICTO_DE_HUELLA: 'stockerp.conflicto_de_huella',
   STOCKERP_BLOQUEADO_INTERRUPTOR: 'stockerp.bloqueado_por_interruptor',
