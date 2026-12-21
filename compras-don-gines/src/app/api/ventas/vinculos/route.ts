@@ -4,10 +4,12 @@ import { ForbiddenError, ValidationError } from "@/lib/errors";
 import { handle } from "@/lib/api";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import {
+  CONFLICTOS,
   confirmarVinculo,
   confirmarVinculosEnBloque,
   vistaPreviaDeVinculos,
   type EstadoDeFila,
+  type TipoDeConflicto,
 } from "@/lib/services/ventas/maestro";
 
 /**
@@ -38,6 +40,16 @@ export async function GET(request: Request) {
     const estados = ["CANDIDATO", "A_REVISAR", "SIN_CANDIDATO", "VINCULADO"];
     const estado =
       crudo && estados.includes(crudo) ? (crudo as EstadoDeFila) : undefined;
+    /*
+     * El tipo de conflicto. Un valor que no esté en la lista se ignora en vez
+     * de rechazarse: un filtro mal escrito en la URL tiene que mostrar de más,
+     * nunca de menos. Mostrar de menos haría parecer resuelto lo que no lo está.
+     */
+    const pedido = q.get("conflicto")?.trim();
+    const conflicto =
+      pedido && (CONFLICTOS as readonly string[]).includes(pedido)
+        ? (pedido as TipoDeConflicto)
+        : undefined;
 
     return NextResponse.json(
       await vistaPreviaDeVinculos({
@@ -45,6 +57,7 @@ export async function GET(request: Request) {
         ...(proveedor ? { supplierId: proveedor } : {}),
         ...(texto ? { texto } : {}),
         ...(estado ? { estado } : {}),
+        ...(conflicto ? { conflicto } : {}),
       }),
     );
   });

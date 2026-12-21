@@ -810,6 +810,17 @@ export interface VistaPreviaDeVinculos {
    * parecer que quedan tres artículos pendientes cuando quedan trescientos.
    */
   resumenDelCatalogo: Record<EstadoDeFila, number>;
+  /**
+   * De todo el catálogo, cuántas filas tiene cada conflicto.
+   *
+   * No suma `A_REVISAR`: una fila puede tener dos conflictos a la vez —la
+   * unidad no coincide Y el artículo está deshabilitado— y cuenta en los dos
+   * montones. Eso es lo que se quiere: cada número dice cuántas filas destraba
+   * resolver ese problema, no qué porción del total representa.
+   */
+  conflictosDelCatalogo: Record<TipoDeConflicto, number>;
+  /** Lo mismo, pero de lo que pasó el filtro. */
+  conflictos: Record<TipoDeConflicto, number>;
   /** Los proveedores que tienen artículos, para el filtro. */
   proveedores: { id: string; nombre: string; articulos: number }[];
   filas: FilaDeVinculo[];
@@ -835,6 +846,14 @@ export interface FiltroDeVinculos {
    */
   supplierId?: string;
   estado?: EstadoDeFila;
+  /**
+   * Sólo las filas que tienen ESE conflicto.
+   *
+   * Es el filtro que convierte la lista en trabajo: «mostrame las 40 de
+   * unidad» es una tarde de trabajo con un criterio único, y «mostrame las 20
+   * en las que el maestro repite el número» es un pedido para Ventas.
+   */
+  conflicto?: TipoDeConflicto;
   /** Busca en el nombre, el código interno y los códigos de proveedor. */
   texto?: string;
   /** Tope de filas devueltas. El resumen sigue contando todo. */
@@ -964,26 +983,39 @@ export async function vistaPreviaDeVinculos(
     SIN_CANDIDATO: 0,
     VINCULADO: 0,
   });
+  const sinConflictos = (): Record<TipoDeConflicto, number> =>
+    Object.fromEntries(CONFLICTOS.map((c) => [c, 0])) as Record<TipoDeConflicto, number>;
 
   const resumenDelCatalogo = vacio();
+  const conflictosDelCatalogo = sinConflictos();
   for (const f of emparejar(todosLosLocales.map(comoLocal), deVentas)) {
     resumenDelCatalogo[f.estado] += 1;
+    for (const c of f.conflictos) conflictosDelCatalogo[c] += 1;
   }
 
   const todasLasFilas = emparejar(locales, deVentas);
   const resumen = vacio();
-  for (const f of todasLasFilas) resumen[f.estado] += 1;
+  const conflictos = sinConflictos();
+  for (const f of todasLasFilas) {
+    resumen[f.estado] += 1;
+    for (const c of f.conflictos) conflictos[c] += 1;
+  }
 
   const porEstado = opciones.estado
     ? todasLasFilas.filter((f) => f.estado === opciones.estado)
     : todasLasFilas;
-  const filas = porEstado.slice(0, Math.min(opciones.limite ?? 300, 1000));
+  const porConflicto = opciones.conflicto
+    ? porEstado.filter((f) => f.conflictos.includes(opciones.conflicto!))
+    : porEstado;
+  const filas = porConflicto.slice(0, Math.min(opciones.limite ?? 300, 1000));
 
   return {
     maestro: deVentas.length,
     locales: locales.length,
     resumen,
     resumenDelCatalogo,
+    conflictos,
+    conflictosDelCatalogo,
     proveedores: proveedores
       .map((p) => ({
         id: p.id,

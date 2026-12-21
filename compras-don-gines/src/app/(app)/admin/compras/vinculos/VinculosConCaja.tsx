@@ -27,13 +27,82 @@ interface Fila {
   criterio: "PLU" | "CODIGO" | "PLU_Y_CODIGO" | "MANUAL" | null;
   estado: "CANDIDATO" | "A_REVISAR" | "SIN_CANDIDATO" | "VINCULADO";
   reparos: string[];
+  conflictos: TipoDeConflicto[];
+  /** Lo que declara cada lado, para comparar a ojo sin abrir nada. */
+  presentacionLocal: string | null;
+  presentacionDeVentas: string | null;
 }
+
+type TipoDeConflicto =
+  | "VARIOS_CANDIDATOS"
+  | "CODIGOS"
+  | "UNIDAD"
+  | "PRESENTACION"
+  | "DESHABILITADO"
+  | "EN_REVISION"
+  | "VINCULO_HUERFANO";
+
+/*
+ * El orden importa: es el que se muestra, y está puesto por quién lo resuelve.
+ * Arriba lo que se arregla acá; abajo lo que hay que pedirle a Caja.
+ */
+const CONFLICTOS: { tipo: TipoDeConflicto; titulo: string; queHacer: string }[] = [
+  {
+    tipo: "PRESENTACION",
+    titulo: "La presentación no coincide",
+    queHacer:
+      "Acá viene en caja y allá suelto, o al revés. Vincularlos publica el costo de la caja " +
+      "como costo de la unidad. Se revisa de a uno y se corrige la descripción del lado que esté mal.",
+  },
+  {
+    tipo: "UNIDAD",
+    titulo: "La unidad no coincide",
+    queHacer:
+      "Acá está en kilos y en Caja por unidad, o al revés. Hay que decidir cuál es la correcta " +
+      "antes de vincular: un costo por kilo publicado como si fuera por unidad es un costo equivocado.",
+  },
+  {
+    tipo: "CODIGOS",
+    titulo: "Los códigos se contradicen",
+    queHacer:
+      "El PLU apunta a un artículo y el código de barras a otro. Hay un número mal cargado de " +
+      "este lado: mirá cuál de los dos corresponde y corregí el otro.",
+  },
+  {
+    tipo: "DESHABILITADO",
+    titulo: "Deshabilitado en Caja",
+    queHacer:
+      "El artículo existe en el maestro pero está dado de baja. Si ya no se vende, acá también " +
+      "habría que desactivarlo; si se vende, hay que reactivarlo en Caja.",
+  },
+  {
+    tipo: "EN_REVISION",
+    titulo: "Dejado a revisión a mano",
+    queHacer: "Alguien lo marcó para mirarlo. No publica costos hasta que se confirme.",
+  },
+  {
+    tipo: "VARIOS_CANDIDATOS",
+    titulo: "El maestro de Caja repite el número",
+    queHacer:
+      "Dos artículos de Caja tienen el mismo PLU o el mismo código de barras. Esto NO se arregla " +
+      "desde acá: hay que corregirlo en Ventas y Caja y volver a mirar.",
+  },
+  {
+    tipo: "VINCULO_HUERFANO",
+    titulo: "Vinculado a un artículo que ya no está",
+    queHacer:
+      "Quedó atado a un artículo que el maestro no trae. Puede ser que lo hayan borrado en Caja, " +
+      "o que esta exportación del maestro sea vieja.",
+  },
+];
 
 interface Vista {
   maestro: number;
   locales: number;
   resumen: Record<Fila["estado"], number>;
   resumenDelCatalogo: Record<Fila["estado"], number>;
+  conflictos: Record<TipoDeConflicto, number>;
+  conflictosDelCatalogo: Record<TipoDeConflicto, number>;
   proveedores: { id: string; nombre: string; articulos: number }[];
   filas: Fila[];
   articulosDeVentas: ArticuloDeCaja[];
@@ -70,6 +139,7 @@ export function VinculosConCaja({
   );
   const [proveedor, setProveedor] = useState("");
   const [estado, setEstado] = useState("");
+  const [conflicto, setConflicto] = useState("");
   const [texto, setTexto] = useState("");
   const [buscado, setBuscado] = useState("");
   const [vista, setVista] = useState<Vista | null>(null);
@@ -86,6 +156,7 @@ export function VinculosConCaja({
       if (documento) q.set("documento", documento);
       if (proveedor) q.set("proveedor", proveedor);
       if (estado) q.set("estado", estado);
+      if (conflicto) q.set("conflicto", conflicto);
       if (buscado) q.set("q", buscado);
       const r = await fetch(
         `/api/ventas/vinculos${q.size > 0 ? `?${q.toString()}` : ""}`,
@@ -99,7 +170,7 @@ export function VinculosConCaja({
         e instanceof Error ? e.message : "No se pudo leer el maestro de Caja.",
       );
     }
-  }, [documento, proveedor, estado, buscado]);
+  }, [documento, proveedor, estado, conflicto, buscado]);
 
   useEffect(() => {
     void cargar();
@@ -285,6 +356,25 @@ export function VinculosConCaja({
           </select>
         </label>
         <label className="chico">
+          Conflicto{" "}
+          <select
+            data-prueba="vinculos-conflicto"
+            value={conflicto}
+            onChange={(ev) => {
+              setConflicto(ev.target.value);
+              setTanda(new Set());
+            }}
+          >
+            <option value="">Todos</option>
+            {CONFLICTOS.map((c) => (
+              <option key={c.tipo} value={c.tipo}>
+                {c.titulo}
+                {vista ? ` (${vista.conflictosDelCatalogo[c.tipo] ?? 0})` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="chico">
           Buscar{" "}
           <input
             type="search"
@@ -335,6 +425,46 @@ export function VinculosConCaja({
               vista.resumenDelCatalogo.SIN_CANDIDATO}
             .
           </p>
+
+          {/*
+            Y por qué quedan a revisar, que es la cuenta que convierte un
+            número en trabajo. «340 a revisar» no dice nada; «280 por
+            presentación, 40 por unidad, 20 porque el maestro repite el
+            número» son tres montones, se atacan distinto, y dos de ellos ni
+            siquiera se arreglan de este lado.
+
+            Los montones se superponen a propósito: una fila con la unidad
+            distinta Y el artículo deshabilitado cuenta en los dos. Cada
+            número dice cuántas filas destraba resolver ESE problema.
+          */}
+          {CONFLICTOS.some((c) => (vista.conflictosDelCatalogo[c.tipo] ?? 0) > 0) ? (
+            <details className="chico" data-prueba="vinculos-conflictos">
+              <summary>
+                Por qué quedan a revisar ({vista.resumenDelCatalogo.A_REVISAR} en todo el
+                catálogo)
+              </summary>
+              <ul className="lista-simple">
+                {CONFLICTOS.filter(
+                  (c) => (vista.conflictosDelCatalogo[c.tipo] ?? 0) > 0,
+                ).map((c) => (
+                  <li key={c.tipo} data-prueba={`vinculos-conflicto-${c.tipo}`}>
+                    <button
+                      type="button"
+                      className="boton boton-chico boton-secundario"
+                      onClick={() => {
+                        setConflicto(c.tipo);
+                        setEstado("");
+                        setTanda(new Set());
+                      }}
+                    >
+                      {vista.conflictosDelCatalogo[c.tipo]} · {c.titulo}
+                    </button>{" "}
+                    {c.queHacer}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
 
           {inequivocas.length > 0 ? (
             <div className="acciones" data-prueba="vinculos-tanda">
@@ -427,6 +557,18 @@ export function VinculosConCaja({
                   </div>
                   {f.estado !== "VINCULADO" ? (
                     <div className="fila-dato-meta">
+                      {/*
+                        Cuando el conflicto es de presentación, la frase sola
+                        no alcanza: hay que poder ver los dos lados y decidir
+                        cuál está mal escrito. Es el único conflicto que se
+                        resuelve mirando, no consultando.
+                      */}
+                      {f.conflictos.includes("PRESENTACION") ? (
+                        <span data-prueba="vinculo-presentacion">
+                          Acá: {f.presentacionLocal ?? "sin declarar"} · En Caja:{" "}
+                          {f.presentacionDeVentas ?? "sin declarar"}
+                        </span>
+                      ) : null}
                       {f.reparos.length > 0 ? (
                         <span>{f.reparos.join(" · ")}</span>
                       ) : null}

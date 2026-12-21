@@ -227,6 +227,201 @@ describe("vista previa de vinculaciones", () => {
 });
 
 /* ========================================================================== *
+ * Los cuatro montones, y por qué quedan a revisar
+ *
+ * «340 a revisar» es un número que no dice nada. Lo que se mide acá es que
+ * cada fila diga POR QUÉ quedó, con una palabra que se pueda contar y
+ * filtrar, porque cada montón se ataca distinto y dos de ellos ni siquiera se
+ * arreglan del lado de Compras.
+ * ========================================================================== */
+
+/** El mismo maestro, con un artículo que declara su presentación. */
+const MAESTRO_CON_PRESENTACION: ArticuloDeVentas[] = [
+  ...MAESTRO,
+  {
+    id: "1d4e9b03-7a52-4c18-95ef-6b3a0c7d2e84",
+    plu: 5001,
+    descripcion: "Aceite girasol 900 ML",
+    unidad: "UNIT",
+    codigos: ["7790001005001"],
+    familiaComercial: "Almacén",
+    habilitado: true,
+  },
+  {
+    id: "2e5f0c14-8b63-4d29-a6f0-7c4b1d8e3f95",
+    plu: 5002,
+    descripcion: "Queso Sardo",
+    unidad: "UNIT",
+    codigos: ["7790001005002"],
+    familiaComercial: "Quesos",
+    /* Existe en el maestro pero está dado de baja. */
+    habilitado: false,
+  },
+];
+
+describe("por qué una fila queda a revisar", () => {
+  /*
+   * El caso que justifica todo esto: mismo PLU, misma unidad, un solo
+   * candidato. Sin mirar la presentación la fila es «inequívoca» y entraría en
+   * una tanda de doscientas sin que nadie la vea. Y publicaría el costo de la
+   * caja de doce como costo de la botella.
+   */
+  it("la caja contra la botella frena, aunque el PLU y la unidad coincidan", async () => {
+    const p = await articuloLocal({
+      plu: "5001",
+      nombre: "ACEITE GIRASOL 900 ML CAJA X 12",
+      unidad: "UNIT",
+    });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO_CON_PRESENTACION });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+
+    expect(fila.estado).toBe("A_REVISAR");
+    expect(fila.conflictos).toContain("PRESENTACION");
+    expect(fila.presentacionLocal).toBe("bulto de 12 · 900 ml");
+    expect(fila.presentacionDeVentas).toBe("900 ml");
+    expect(fila.reparos.join(" ")).toMatch(/presentación no coincide/i);
+  });
+
+  /*
+   * Y el contrapeso, que importa tanto como lo anterior: en alimentación casi
+   * nada declara gramaje porque se vende por kilo. Si la falta del dato
+   * frenara, no se podría vincular nada y la herramienta no serviría.
+   */
+  it("que una descripción no declare presentación no frena nada", async () => {
+    const p = await articuloLocal({ plu: "4101", nombre: "LONGANIZA CORTA" });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO_CON_PRESENTACION });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+
+    expect(fila.estado).toBe("CANDIDATO");
+    expect(fila.conflictos).toEqual([]);
+  });
+
+  it("la unidad distinta se clasifica como UNIDAD", async () => {
+    const p = await articuloLocal({ plu: "4102", unidad: "KG" });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+    expect(fila.conflictos).toEqual(["UNIDAD"]);
+  });
+
+  it("los códigos que se contradicen se clasifican como CODIGOS", async () => {
+    const p = await articuloLocal({ plu: "4101", barcode: "7790001000035" });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+    expect(fila.conflictos).toEqual(["CODIGOS"]);
+  });
+
+  /*
+   * Esto NO es un problema de Compras: el maestro de Ventas trae el mismo PLU
+   * dos veces. Se separa del anterior porque lo arregla otra gente.
+   */
+  it("un PLU repetido en el maestro se clasifica como VARIOS_CANDIDATOS", async () => {
+    const repetido: ArticuloDeVentas[] = [
+      ...MAESTRO,
+      {
+        id: "7b3c2a90-4d16-4e85-b2f7-9a0c5e1d3b46",
+        plu: 4101,
+        descripcion: "Longaniza corta (otra ficha)",
+        unidad: "KG",
+        codigos: [],
+        familiaComercial: "Fiambres",
+        habilitado: true,
+      },
+    ];
+    const p = await articuloLocal({ plu: "4101" });
+    const vista = await vistaPreviaDeVinculos({ maestro: repetido });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+
+    expect(fila.conflictos).toContain("VARIOS_CANDIDATOS");
+    expect(fila.conflictos).not.toContain("CODIGOS");
+    expect(fila.reparos.join(" ")).toMatch(/se corrige del lado de Ventas/i);
+  });
+
+  it("un artículo deshabilitado en Caja se clasifica como DESHABILITADO", async () => {
+    const p = await articuloLocal({ plu: "5002", unidad: "UNIT" });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO_CON_PRESENTACION });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+    expect(fila.conflictos).toContain("DESHABILITADO");
+  });
+
+  it("un vínculo a un artículo que el maestro ya no trae se clasifica como huérfano", async () => {
+    const p = await articuloLocal({
+      plu: "4101",
+      vinculo: { id: "00000000-0000-4000-8000-000000000000", plu: 4101 },
+    });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+    expect(fila.conflictos).toEqual(["VINCULO_HUERFANO"]);
+  });
+
+  /*
+   * Una fila puede tener dos conflictos a la vez y tiene que contar en los
+   * dos montones. Si contara en uno solo, resolver «unidad» dejaría filas
+   * trabadas que el número decía que iban a destrabarse.
+   */
+  it("una fila con dos conflictos cuenta en los dos montones", async () => {
+    const p = await articuloLocal({
+      plu: "5002",
+      nombre: "QUESO SARDO 1 KG",
+      /* En Caja es UNIT y está deshabilitado; acá es KG y declara 1 kg. */
+      unidad: "KG",
+    });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO_CON_PRESENTACION });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+
+    expect(fila.conflictos).toContain("UNIDAD");
+    expect(fila.conflictos).toContain("DESHABILITADO");
+    expect(vista.conflictos.UNIDAD).toBeGreaterThanOrEqual(1);
+    expect(vista.conflictos.DESHABILITADO).toBeGreaterThanOrEqual(1);
+  });
+
+  it("el resumen del catálogo cuenta los conflictos aunque la lista esté filtrada", async () => {
+    await articuloLocal({ plu: "4102", unidad: "KG" });
+    const sinFiltro = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const filtrada = await vistaPreviaDeVinculos({
+      maestro: MAESTRO,
+      estado: "SIN_CANDIDATO",
+    });
+
+    expect(filtrada.conflictosDelCatalogo.UNIDAD).toBe(
+      sinFiltro.conflictosDelCatalogo.UNIDAD,
+    );
+    expect(filtrada.conflictosDelCatalogo.UNIDAD).toBeGreaterThanOrEqual(1);
+  });
+
+  it("el filtro por conflicto deja sólo las filas que lo tienen", async () => {
+    const conUnidad = await articuloLocal({ plu: "4102", unidad: "KG" });
+    await articuloLocal({ plu: "4101" });
+
+    const vista = await vistaPreviaDeVinculos({
+      maestro: MAESTRO,
+      conflicto: "UNIDAD",
+    });
+    expect(vista.filas.map((f) => f.productId)).toEqual([conUnidad.id]);
+  });
+
+  /*
+   * Y el freno que no se puede aflojar: nada de lo que tenga un conflicto
+   * entra en una tanda, con el tipo que sea.
+   */
+  it("ninguna fila con conflicto queda como inequívoca", async () => {
+    await articuloLocal({ plu: "4102", unidad: "KG" });
+    await articuloLocal({
+      plu: "5001",
+      nombre: "ACEITE GIRASOL 900 ML CAJA X 12",
+      unidad: "UNIT",
+    });
+    await articuloLocal({ plu: "5002", unidad: "UNIT" });
+
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO_CON_PRESENTACION });
+    for (const fila of vista.filas) {
+      if (fila.conflictos.length > 0) {
+        expect(fila.estado, fila.articulo).not.toBe("CANDIDATO");
+      }
+    }
+  });
+});
+
+/* ========================================================================== *
  * Vincular
  * ========================================================================== */
 
