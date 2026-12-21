@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
-import { verificarSobre } from '@/lib/services/ventas/contrato-stock';
+import {
+  asentarCambioDeDestino,
+  asentarTransformacion,
+  verificarSobreDeCaja,
+} from '@/lib/services/stock-erp-elaboracion';
 import { asentarMovimientoDeVenta } from '@/lib/services/stock-erp-ventas';
 
 export const dynamic = 'force-dynamic';
@@ -70,7 +74,9 @@ export async function POST(request: Request) {
     );
   }
 
-  const verificado = verificarSobre(cuerpo, { secreto, ambiente });
+  // 21/12/2026: además de ventas y devoluciones, la elaboración (STOCK_TRANSFORMACION) y la
+  // resolución de una devolución en revisión (STOCK_DESTINO): una sola puerta para la Caja.
+  const verificado = verificarSobreDeCaja(cuerpo, { secreto, ambiente });
   if (!verificado.ok) {
     return NextResponse.json(
       {
@@ -83,7 +89,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const respuesta = await asentarMovimientoDeVenta(verificado);
+    const respuesta =
+      verificado.clase === 'TRANSFORMACION'
+        ? await asentarTransformacion(verificado.sobre, verificado.transformacion)
+        : verificado.clase === 'DESTINO'
+          ? await asentarCambioDeDestino(verificado.sobre, verificado.destino)
+          : await asentarMovimientoDeVenta(verificado);
     return NextResponse.json(respuesta, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     /*

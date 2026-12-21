@@ -5,6 +5,7 @@ import { PERMISSIONS } from '@/lib/auth/permissions';
 import { prisma } from '@/lib/db';
 import { formatCorteAr } from '@/lib/datetime';
 import { interruptorDeVentasReales, ventasEnEspera } from '@/lib/services/stock-erp-ventas';
+import { elaboracionesEnEspera } from '@/lib/services/stock-erp-elaboracion';
 import { EnPreparacion } from '../EnPreparacion';
 
 export const metadata: Metadata = { title: 'Stock ERP · Ventas que descuentan' };
@@ -60,7 +61,7 @@ export default async function Page() {
     );
   }
 
-  const [interruptor, bandeja, ultimos, cuantos] = await Promise.all([
+  const [interruptor, bandeja, ultimos, cuantos, elaboraciones] = await Promise.all([
     interruptorDeVentasReales(),
     ventasEnEspera(),
     prisma.stockSaleEvent.findMany({
@@ -72,6 +73,7 @@ export default async function Page() {
       },
     }),
     prisma.stockSaleEvent.groupBy({ by: ['estado'], _count: { _all: true } }),
+    elaboracionesEnEspera(),
   ]);
 
   const porEstado = new Map(cuantos.map((c) => [c.estado, c._count._all]));
@@ -148,6 +150,39 @@ export default async function Page() {
                 <td>{g.articulos}</td>
                 <td>{formatCorteAr(new Date(g.desde))}</td>
                 <td>{QUE_HACER[g.motivo] ?? 'Revisalo con el detalle del movimiento.'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <h2>Elaboraciones de la Caja que esperan</h2>
+      {elaboraciones.length === 0 ? (
+        <p className="ayuda" data-prueba="nada-elaboracion-espera">
+          No hay ninguna elaboración esperando.
+        </p>
+      ) : (
+        <table data-prueba="elaboraciones-en-espera">
+          <thead>
+            <tr>
+              <th>Cuándo</th>
+              <th>Sucursal</th>
+              <th>Elaboración</th>
+              <th>Qué falta</th>
+              <th>Intentos</th>
+            </tr>
+          </thead>
+          <tbody>
+            {elaboraciones.map((e) => (
+              <tr key={e.id}>
+                <td>{formatCorteAr(e.occurredAt)}</td>
+                <td>{e.branchCode}</td>
+                <td>
+                  {e.productionNumber ?? 'Sin número'}
+                  {e.reason === 'PRODUCTION_CANCEL' ? ' (anulación)' : ''}
+                </td>
+                <td>{e.motivo ?? ''}</td>
+                <td>{e.intentos}</td>
               </tr>
             ))}
           </tbody>

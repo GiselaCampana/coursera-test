@@ -181,6 +181,7 @@ model Branch {
   stockTransfersTo   StockTransfer[]      @relation("TrasladoDestino")
   // --- Stock ERP (fase 7) -------------------------------------------------
   stockWastes        StockWaste[]
+  elaboracionesDeCaja StockProductionEvent[]
 
   @@map("branches")
   stockReceipts StockReceipt[]
@@ -1716,6 +1717,10 @@ enum StockMovementType {
   ADJUSTMENT_IN
   ADJUSTMENT_OUT
   INVENTORY_CORRECTION
+  /// Elaboración informada por Ventas y Caja: sale un insumo.
+  PRODUCTION_OUT
+  /// Elaboración informada por Ventas y Caja: entra lo elaborado.
+  PRODUCTION_IN
 }
 
 enum StockDirection {
@@ -1734,6 +1739,8 @@ enum StockOperationKind {
   /// Una venta confirmada en Ventas y Caja, que descuenta del libro. También la
   /// devolución de un cliente, que vuelve a entrar por el mismo camino.
   VENTA
+  /// Una elaboración de Ventas y Caja: insumos que salen y producto que entra.
+  ELABORACION
 }
 
 enum StockCountSessionStatus {
@@ -2366,6 +2373,7 @@ model StockOperation {
   supplierReturn StockSupplierReturn?
   /// El movimiento de Ventas y Caja que la originó, cuando vino de una venta.
   movimientoDeVenta StockSaleEvent?
+  elaboracionDeCaja StockProductionEvent?
 
   @@index([kind, appliedAt])
   @@index([documentId])
@@ -3242,4 +3250,36 @@ model StockAuditIncident {
   @@index([acknowledgedAt, createdAt])
   @@index([branchId])
   @@map("stock_audit_incident")
+}
+
+model StockProductionEvent {
+  id               String              @id @default(cuid())
+  idempotencyKey   String              @unique
+  contract         String
+  contractVersion  Int
+  ambiente         String
+  sintetico        Boolean
+  productionId     String
+  productionNumber String?
+  reason           String
+  branchCode       String
+  branchId         String?
+  occurredAt       DateTime
+  receivedAt       DateTime            @default(now())
+  inputs           Json
+  outputs          Json
+  intentos         Int                 @default(1)
+  estado           StockSaleEventState
+  motivo           String?
+  operationId      String?             @unique
+  sobre            Json
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  branch    Branch?         @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  operation StockOperation? @relation(fields: [operationId], references: [id], onDelete: SetNull)
+
+  @@index([productionId])
+  @@index([estado, receivedAt])
+  @@map("stock_production_event")
 }

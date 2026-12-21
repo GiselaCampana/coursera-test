@@ -87,6 +87,12 @@ const ESPERADAS_DE_STOCK_ERP = [
    * opcional y nada más: la vieja no se renombra ni se rellena.
    */
   '20261221050000_stock_erp_plu_oficial_en_el_libro',
+  /*
+   * Elaboración desde Caja (insumos salen, producto entra) y el cambio de
+   * destino de una devolución. El enum va solo, igual que con las ventas.
+   */
+  '20261221100000_stock_erp_elaboracion_tipos',
+  '20261221100500_stock_erp_elaboracion',
 ];
 
 function migraciones(): string[] {

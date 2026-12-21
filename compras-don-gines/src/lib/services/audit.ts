@@ -104,6 +104,7 @@ export const AUDIT_ACTIONS = {
    * movió y de qué venta salió, nunca la firma del sobre.
    */
   STOCKERP_VENTA_ASENTADA: 'stockerp.venta_asentada',
+  STOCKERP_ELABORACION_ASENTADA: 'stockerp.elaboracion_asentada',
   /** Se encendió o se apagó el interruptor de ventas reales. */
   STOCKERP_VENTAS_INTERRUPTOR: 'stockerp.ventas_interruptor',
 
