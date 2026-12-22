@@ -38,6 +38,7 @@ type TipoDeConflicto =
   | "CODIGOS"
   | "UNIDAD"
   | "PRESENTACION"
+  | "SOLO_NUMERICO"
   | "DESHABILITADO"
   | "EN_REVISION"
   | "VINCULO_HUERFANO";
@@ -67,6 +68,14 @@ const CONFLICTOS: { tipo: TipoDeConflicto; titulo: string; queHacer: string }[] 
     queHacer:
       "El PLU apunta a un artículo y el código de barras a otro. Hay un número mal cargado de " +
       "este lado: mirá cuál de los dos corresponde y corregí el otro.",
+  },
+  {
+    tipo: "SOLO_NUMERICO",
+    titulo: "Sólo coincide el número, sin código comercial",
+    queHacer:
+      "El código interno de Compras viene del Control de Stock anterior y no es la numeración de " +
+      "Caja: que los números den igual puede ser casualidad. Mirá el candidato propuesto y, si es " +
+      "el artículo correcto, vinculalo; si no, elegí el que corresponde.",
   },
   {
     tipo: "DESHABILITADO",

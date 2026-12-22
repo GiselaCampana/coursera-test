@@ -107,6 +107,14 @@ export type TipoDeConflicto =
   | "UNIDAD"
   /** Caja contra botella: mismo PLU, distinta presentación. */
   | "PRESENTACION"
+  /**
+   * El único indicio es que el código interno coincide con un PLU de Caja.
+   *
+   * No alcanza: las dos numeraciones son distintas —la de Compras viene del
+   * Control de Stock anterior— y un cruce puede ser pura casualidad. Encuentra
+   * al candidato; confirmarlo es de una persona.
+   */
+  | "SOLO_NUMERICO"
   /** El artículo existe en Ventas pero está deshabilitado. */
   | "DESHABILITADO"
   /** Alguien lo dejó a revisión a mano, con su motivo. */
@@ -119,6 +127,7 @@ export const CONFLICTOS: readonly TipoDeConflicto[] = [
   "CODIGOS",
   "UNIDAD",
   "PRESENTACION",
+  "SOLO_NUMERICO",
   "DESHABILITADO",
   "EN_REVISION",
   "VINCULO_HUERFANO",
@@ -130,6 +139,7 @@ export const COMO_SE_LLAMA_EL_CONFLICTO: Record<TipoDeConflicto, string> = {
   CODIGOS: "Los códigos se contradicen",
   UNIDAD: "La unidad no coincide",
   PRESENTACION: "La presentación no coincide",
+  SOLO_NUMERICO: "Sólo coincide el número, sin código comercial",
   DESHABILITADO: "Deshabilitado en Ventas",
   EN_REVISION: "Dejado a revisión a mano",
   VINCULO_HUERFANO: "Vinculado a un artículo que ya no está",
@@ -356,6 +366,42 @@ export function emparejar(
             : porEan.some((a) => a.id === unico.id)
               ? "CODIGO"
               : "CODIGO_PROVEEDOR";
+
+    /*
+     * **Una coincidencia que sólo es numérica no alcanza para vincular.**
+     *
+     * 22/12/2026, con el maestro real a la vista. El código interno de Compras
+     * viene del Control de Stock anterior y **no es la numeración de Caja**: se
+     * comprobó mirando los primeros vínculos reales, donde el código interno
+     * 1004 corresponde al PLU 2612, el 1005 al 2133 y el 1006 al 2112. Son dos
+     * numeraciones distintas que se cruzan por casualidad.
+     *
+     * Y ahí está el peligro: si el código interno 1001 coincide por azar con
+     * algún PLU 1001 de Caja, la fila queda con un candidato único, la unidad
+     * coincide —casi todo se vende por kilo— y aparece como «inequívoca». Una
+     * tanda la vincularía sin que nadie la mire, y el artículo quedaría atado
+     * al producto equivocado: el costo de la bondiola publicado sobre otra
+     * cosa.
+     *
+     * Así que el número solo deja de ser prueba. Sirve para **encontrar** al
+     * candidato, nunca para confirmarlo. Lo que confirma es un código
+     * comercial: el EAN propio o el que usa el proveedor, que son códigos de la
+     * mercadería y no de un sistema. Cuando el único hallazgo viene del número,
+     * la fila va a revisión con el candidato propuesto, para que una persona lo
+     * acepte o lo cambie.
+     *
+     * Si el mismo candidato aparece además por un código comercial, el número
+     * queda corroborado y la fila sigue siendo inequívoca: `PLU_Y_CODIGO`.
+     */
+    if (unico && criterio === "PLU") {
+      conflictos.add("SOLO_NUMERICO");
+      reparos.push(
+        `El único indicio es que el código interno ${l.internalCode} coincide con el PLU ` +
+          `${unico.plu} de Caja, y las dos numeraciones no son la misma: la de Compras viene del ` +
+          "Control de Stock anterior. Ningún código comercial lo confirma, así que esto se mira " +
+          "de a uno: puede ser el artículo correcto o una coincidencia de números.",
+      );
+    }
 
     if (unico && unico.unidad !== l.purchaseUnit) {
       conflictos.add("UNIDAD");
