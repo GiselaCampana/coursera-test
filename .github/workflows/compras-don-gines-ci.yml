@@ -14,6 +14,9 @@ on:
       # verificación bloqueante que gobierna producción, y no por una más
       # liviana. Una candidata que se verifica distinto no es una candidata.
       - compras-release-candidate
+      # 22/12/2026: los vínculos que no se confirman solos. Sale sobre lo que
+      # ya corre en producción y no trae migraciones.
+      - vinculos-seguros
       # 20/12/2026: la lectura de facturas, sola, sobre lo que ya está aprobado
       # para desplegar. Se separa a propósito: no trae migraciones ni toca Stock
       # ERP, así que puede salir sin esperar al rediseño.

@@ -7,6 +7,20 @@ import { ForbiddenError, ValidationError } from "@/lib/errors";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { hasPermission, type AuthUser } from "@/lib/auth/session";
 import { ahora } from "@/lib/datetime";
+import {
+  clasificarCodigosDeProveedor,
+  clasificarEanPropio,
+} from "@/lib/domain/codigo-comercial";
+import {
+  comoSeLeeLaPresentacion,
+  compararPresentaciones,
+  leerPresentacion,
+} from "@/lib/domain/presentacion";
+import {
+  parecidoDeNombres,
+  sugerirCandidatos,
+  type Sugerencia,
+} from "@/lib/domain/parecido-de-articulo";
 import { AUDIT_ACTIONS, recordAudit } from "@/lib/services/audit";
 import { CONTRATO_CATALOGO, firmar, type SobreDeVentas } from "./contrato";
 
@@ -64,6 +78,76 @@ export type CriterioDeVinculo =
   | "CODIGO_PROVEEDOR"
   | "MANUAL";
 
+/**
+ * **Por qué una fila quedó a revisar**, en una palabra y no en una frase.
+ *
+ * «142 pendientes» es un número que no se puede trabajar. Con el tipo son
+ * montones que se atacan distinto, y dos de ellos ni siquiera se arreglan del
+ * lado de Compras.
+ */
+export type TipoDeConflicto =
+  /**
+   * Ningún código comercial verificado confirma el vínculo.
+   *
+   * Vale para el cruce de números —el código interno de Compras no es la
+   * numeración de Caja— y para la numeración interna de un proveedor. Los dos
+   * encuentran al candidato; ninguno prueba que sea el mismo artículo.
+   */
+  | "SIN_CODIGO_COMERCIAL"
+  /** El PLU y los códigos apuntan a artículos distintos de Caja. */
+  | "CODIGOS"
+  /**
+   * El código coincide pero las descripciones no comparten ni una palabra.
+   *
+   * Un EAN válido puede estar mal cargado o haber sido reasignado. Que además
+   * los nombres sean ajenos es la señal de que el código está equivocado.
+   */
+  | "NOMBRE_NO_COINCIDE"
+  /** Más de una ficha de Compras reclama el mismo artículo de Caja. */
+  | "NO_ES_UNICO"
+  /** Acá está en kilos y en Caja por unidad, o al revés. */
+  | "UNIDAD"
+  /** Caja contra botella: mismo número, distinta presentación. */
+  | "PRESENTACION"
+  /** El artículo existe en Caja pero está deshabilitado. */
+  | "DESHABILITADO"
+  /** La ficha de Compras está dada de baja. */
+  | "ARTICULO_INACTIVO"
+  /** Alguien lo dejó a revisión a mano. */
+  | "EN_REVISION"
+  /** Vinculado a un artículo que el maestro ya no trae. */
+  | "VINCULO_HUERFANO"
+  /** Ya vinculado, pero sin código comercial que lo respalde. */
+  | "VINCULO_SIN_EVIDENCIA";
+
+export const CONFLICTOS: readonly TipoDeConflicto[] = [
+  "SIN_CODIGO_COMERCIAL",
+  "CODIGOS",
+  "NOMBRE_NO_COINCIDE",
+  "NO_ES_UNICO",
+  "UNIDAD",
+  "PRESENTACION",
+  "ARTICULO_INACTIVO",
+  "DESHABILITADO",
+  "EN_REVISION",
+  "VINCULO_HUERFANO",
+  "VINCULO_SIN_EVIDENCIA",
+] as const;
+
+export const COMO_SE_LLAMA_EL_CONFLICTO: Record<TipoDeConflicto, string> = {
+  SIN_CODIGO_COMERCIAL: "Sin código de barras que lo confirme",
+  CODIGOS: "Los códigos se contradicen",
+  NOMBRE_NO_COINCIDE: "El código coincide pero los nombres no",
+  NO_ES_UNICO: "Dos fichas reclaman el mismo artículo de Caja",
+  UNIDAD: "La unidad no coincide",
+  PRESENTACION: "La presentación no coincide",
+  ARTICULO_INACTIVO: "El artículo está dado de baja en Compras",
+  DESHABILITADO: "Deshabilitado en Caja",
+  EN_REVISION: "Dejado a revisión a mano",
+  VINCULO_HUERFANO: "Vinculado a un artículo que ya no está",
+  VINCULO_SIN_EVIDENCIA: "Ya vinculado, sin código comercial que lo respalde",
+};
+
 export type EstadoDeFila =
   /** Un solo candidato, y la unidad coincide. Listo para confirmar. */
   | "CANDIDATO"
@@ -118,6 +202,17 @@ export interface FilaDeVinculo {
   estado: EstadoDeFila;
   /** Qué hay que mirar antes de confirmar. Vacío cuando no hay nada. */
   reparos: string[];
+  /** Lo mismo, clasificado, para poder contarlo y filtrarlo. */
+  conflictos: TipoDeConflicto[];
+  /** ¿La ficha de Compras está activa? Una dada de baja no entra en tandas. */
+  activo: boolean;
+  /**
+   * Candidatos propuestos por parecido, cuando ningún código encontró nada.
+   *
+   * Son una ayuda para la revisión manual: ordenan mil ciento cuarenta
+   * artículos en cinco. **No vinculan.**
+   */
+  sugerencias: Sugerencia[];
 }
 
 function pluNumerico(codigo: string): number | null {
@@ -147,7 +242,40 @@ export function emparejar(
   }
   const porId = new Map(deVentas.map((a) => [a.id, a]));
 
+  /*
+   * **Unicidad: una pasada previa, antes de decidir nada.**
+   *
+   * Un código comercial que resuelve a un solo artículo de Caja todavía puede
+   * no ser único del otro lado: dos fichas de Compras pueden reclamar el mismo
+   * artículo —el mismo EAN cargado dos veces, o un artículo duplicado en el
+   * catálogo—. Vincular las dos publicaría dos costos para el mismo producto,
+   * y el último en llegar pisaría al anterior sin que nadie lo note.
+   *
+   * No se puede saber mirando una fila sola, así que se cuenta antes: a qué
+   * artículo de Caja apuntaría cada ficha, y cuántas apuntan a cada uno.
+   */
+  const reclamos = new Map<string, number>();
+  for (const l of locales) {
+    if (l.ventasArticuloId) continue;
+    const plu = pluNumerico(l.internalCode);
+    const candidatos = new Set<string>();
+    for (const a of plu === null ? [] : (porPlu.get(plu) ?? [])) candidatos.add(a.id);
+    const propio = clasificarEanPropio(l.barcode);
+    for (const c of [
+      ...(propio ? [propio] : []),
+      ...clasificarCodigosDeProveedor(l.codigosDeProveedor),
+    ]) {
+      for (const a of porCodigo.get(c.codigo) ?? []) candidatos.add(a.id);
+    }
+    /* Sólo cuenta cuando hay un único candidato: si hay dos, ya va a revisión. */
+    if (candidatos.size === 1) {
+      const id = [...candidatos][0]!;
+      reclamos.set(id, (reclamos.get(id) ?? 0) + 1);
+    }
+  }
+
   return locales.map((l) => {
+    const presentacionLocal = leerPresentacion(l.normalizedName);
     const base = {
       productId: l.id,
       plu:
@@ -158,10 +286,43 @@ export function emparejar(
       codigosDeProveedor: l.codigosDeProveedor ?? [],
       articulo: l.normalizedName,
       unidadLocal: l.purchaseUnit,
+      activo: l.active,
     };
 
     if (l.ventasArticuloId) {
       const ya = porId.get(l.ventasArticuloId) ?? null;
+
+      /*
+       * **Auditar lo que ya está vinculado, sin tocarlo.**
+       *
+       * Los vínculos que existen hoy se hicieron con la regla vieja, cuando un
+       * cruce de números alcanzaba. Rehacerlos automáticamente sería peor que
+       * el problema: se perdería una decisión que alguien pudo haber tomado
+       * bien. Así que se los mide con la regla de hoy y se dice lo que falta,
+       * sin cambiar una fila.
+       */
+      const confirmaElVinculo =
+        ya !== null &&
+        [
+          ...(clasificarEanPropio(l.barcode) ? [clasificarEanPropio(l.barcode)!] : []),
+          ...clasificarCodigosDeProveedor(l.codigosDeProveedor),
+        ].some(
+          (c) => c.confirma && (porCodigo.get(c.codigo) ?? []).some((a) => a.id === ya.id),
+        );
+      const reparosDelVinculo: string[] = [];
+      const conflictosDelVinculo = new Set<TipoDeConflicto>();
+      if (ya && !confirmaElVinculo) {
+        conflictosDelVinculo.add("VINCULO_SIN_EVIDENCIA");
+        reparosDelVinculo.push(
+          "Este vínculo no tiene ningún código comercial que lo confirme. Se hizo con la regla " +
+            "anterior. No se cambió nada: conviene mirarlo y, si es correcto, dejarlo como está.",
+        );
+      }
+      if (!l.active) {
+        conflictosDelVinculo.add("ARTICULO_INACTIVO");
+        reparosDelVinculo.push("Además, la ficha está dada de baja en Compras.");
+      }
+
       return {
         ...base,
         candidato: ya,
@@ -176,32 +337,78 @@ export function emparejar(
           l.ventasVinculo === "EN_REVISION"
             ? ["Quedó a revisión: no manda costos hasta que se confirme."]
             : ya
-              ? []
+              ? reparosDelVinculo
               : [
                   "Está vinculado a un artículo que el maestro no trae. Puede ser una " +
                     "exportación vieja, o el artículo dejó de existir en Ventas.",
                 ],
+        sugerencias: [] as Sugerencia[],
+        conflictos:
+          l.ventasVinculo === "EN_REVISION"
+            ? (["EN_REVISION"] as TipoDeConflicto[])
+            : ya
+              ? CONFLICTOS.filter((c) => conflictosDelVinculo.has(c))
+              : (["VINCULO_HUERFANO"] as TipoDeConflicto[]),
       };
     }
 
     const plu = pluNumerico(l.internalCode);
     const porNumero = plu === null ? [] : (porPlu.get(plu) ?? []);
-    const porEan = l.barcode ? (porCodigo.get(l.barcode) ?? []) : [];
+
     /*
-     * Y por el código del proveedor, cuando el proveedor factura con el EAN.
+     * **Qué código es evidencia y qué código es el número de alguien.**
      *
-     * Es igualdad exacta contra los códigos comerciales del maestro, igual que
-     * el EAN propio: encuentra candidatos, no vincula. Si trae uno distinto del
-     * que traen los otros dos criterios, la fila queda a revisar, que es lo que
-     * corresponde.
+     * 22/12/2026. Antes cualquier coincidencia alcanzaba para vincular sola.
+     * Dos cosas mostraron que no:
+     *
+     *  - El **código interno** de Compras viene del Control de Stock anterior
+     *    y no es la numeración de Caja: el 1004 es el PLU 2612, el 1005 el
+     *    2133, el 1006 el 2112. Que alguno cruce es azar.
+     *  - El **código de un proveedor** identifica mercadería adentro de ese
+     *    proveedor y en ningún otro lado. «ART-00228» de Errecalde no dice
+     *    nada sobre el maestro de Caja.
+     *
+     * Lo único que identifica mercadería en todo el mundo es un EAN/GTIN con
+     * su dígito verificador. Así que los códigos se clasifican por su forma, no
+     * por el campo del que salen: un proveedor que factura con el EAN aporta
+     * evidencia, y uno que factura con su numeración interna aporta una pista.
+     *
+     * Todos sirven para **encontrar** candidatos. Sólo los verificados
+     * **confirman**.
      */
-    const porProveedor = (l.codigosDeProveedor ?? []).flatMap(
-      (c) => porCodigo.get(c.codigo.trim()) ?? [],
+    const codigos = [
+      ...(clasificarEanPropio(l.barcode) ? [clasificarEanPropio(l.barcode)!] : []),
+      ...clasificarCodigosDeProveedor(l.codigosDeProveedor),
+    ];
+    const hallados = codigos.map((c) => ({ c, articulos: porCodigo.get(c.codigo) ?? [] }));
+    const porCodigoComercial = hallados.flatMap((h) => (h.c.confirma ? h.articulos : []));
+    const porNumeroDeProveedor = hallados.flatMap((h) => (h.c.confirma ? [] : h.articulos));
+    /* Para nombrar el criterio: no es lo mismo el código de la ficha que el del proveedor. */
+    const porEanPropio = hallados.flatMap((h) =>
+      h.c.origen === "EAN_PROPIO" ? h.articulos : [],
     );
 
     const todos = [...porNumero];
-    for (const a of [...porEan, ...porProveedor])
+    for (const a of [...porCodigoComercial, ...porNumeroDeProveedor])
       if (!todos.some((x) => x.id === a.id)) todos.push(a);
+
+    /*
+     * Las sugerencias por parecido, para lo que no tiene candidato.
+     *
+     * Acortan una lista de mil ciento cuarenta a cinco. No vinculan ni
+     * proponen un ganador: ordenan para que la revisión manual sea posible.
+     */
+    const sugerencias =
+      todos.length === 0
+        ? sugerirCandidatos(
+            {
+              descripcion: l.normalizedName,
+              unidad: l.purchaseUnit,
+              presentacion: presentacionLocal,
+            },
+            deVentas,
+          )
+        : [];
 
     if (todos.length === 0) {
       return {
@@ -210,6 +417,8 @@ export function emparejar(
         candidatos: [],
         criterio: null,
         estado: "SIN_CANDIDATO" as const,
+        sugerencias,
+        conflictos: [] as TipoDeConflicto[],
         reparos:
           plu === null
             ? [
@@ -224,7 +433,9 @@ export function emparejar(
     }
 
     const reparos: string[] = [];
+    const conflictos = new Set<TipoDeConflicto>();
     if (todos.length > 1) {
+      conflictos.add("CODIGOS");
       reparos.push(
         "El PLU y los códigos comerciales apuntan a artículos distintos de Ventas. " +
           "Lo resuelve una persona: automáticamente no se vincula ninguno.",
@@ -232,27 +443,124 @@ export function emparejar(
     }
 
     const unico = todos.length === 1 ? todos[0]! : null;
+    const porNumeroSolo = unico !== null && porNumero.some((a) => a.id === unico.id);
+    const confirmado = unico !== null && porCodigoComercial.some((a) => a.id === unico.id);
+    const porProveedorSinVerificar =
+      unico !== null && porNumeroDeProveedor.some((a) => a.id === unico.id);
+
     const criterio: CriterioDeVinculo | null =
       unico === null
         ? null
-        : porNumero.some((a) => a.id === unico.id) &&
-            porEan.some((a) => a.id === unico.id)
+        : porNumeroSolo && confirmado
           ? "PLU_Y_CODIGO"
-          : porNumero.some((a) => a.id === unico.id)
+          : porNumeroSolo
             ? "PLU"
-            : porEan.some((a) => a.id === unico.id)
+            : porEanPropio.some((a) => a.id === unico.id)
               ? "CODIGO"
               : "CODIGO_PROVEEDOR";
 
+    /*
+     * **Sin un código comercial verificado, no se vincula solo.**
+     *
+     * Vale igual para el cruce de números y para el código interno de un
+     * proveedor: los dos encuentran, ninguno prueba. La fila va a revisión
+     * CON su candidato propuesto, así que el trabajo no se pierde: una persona
+     * lo acepta o lo cambia.
+     */
+    if (unico && !confirmado) {
+      conflictos.add("SIN_CODIGO_COMERCIAL");
+      reparos.push(
+        porNumeroSolo
+          ? `El único indicio es que el código interno ${l.internalCode} coincide con el PLU ` +
+              `${unico.plu} de Caja, y las dos numeraciones no son la misma: la de Compras viene ` +
+              "del Control de Stock anterior. Ningún código de barras lo confirma."
+          : "El único indicio es la numeración interna de un proveedor, que identifica " +
+              "mercadería adentro de ese proveedor y en ningún otro lado. Ningún código de " +
+              "barras lo confirma.",
+      );
+    }
+    if (porProveedorSinVerificar && !porNumeroSolo && !confirmado) {
+      /* Ya quedó dicho arriba; el criterio lo nombra igual para la pantalla. */
+    }
+
+    /*
+     * **Que el código coincida no prueba que sea el mismo producto.**
+     *
+     * Un EAN con el dígito verificador correcto puede estar mal cargado de
+     * cualquiera de los dos lados, o haber sido reasignado por el proveedor
+     * cuando dio de baja un artículo. Si además de cruzar el código las dos
+     * descripciones no comparten **una sola palabra**, lo más probable es que
+     * el código esté equivocado y no que la bondiola se llame aceite.
+     *
+     * No se pide parecido: se pide que no sean completamente ajenas. «BONDIOLA
+     * AL PAPEL» y «Bondiola Los Calvos» comparten BONDIOLA y pasan.
+     */
+    if (unico && parecidoDeNombres(l.normalizedName, unico.descripcion) === 0) {
+      conflictos.add("NOMBRE_NO_COINCIDE");
+      reparos.push(
+        `El código coincide pero las descripciones no comparten ninguna palabra: acá ` +
+          `«${l.normalizedName}» y en Caja «${unico.descripcion}». Puede ser un código mal ` +
+          "cargado de alguno de los dos lados.",
+      );
+    }
+
+    /* Y la unicidad, que se contó en la pasada previa. */
+    if (unico && (reclamos.get(unico.id) ?? 0) > 1) {
+      conflictos.add("NO_ES_UNICO");
+      reparos.push(
+        `Más de una ficha de Compras apunta a «${unico.descripcion}» (PLU ${unico.plu}). ` +
+          "Vincular las dos publicaría dos costos para el mismo artículo de Caja y el último " +
+          "pisaría al anterior. Hay que decidir cuál corresponde.",
+      );
+    }
+
     if (unico && unico.unidad !== l.purchaseUnit) {
+      conflictos.add("UNIDAD");
       reparos.push(
         `La unidad no coincide: acá está en ${l.purchaseUnit} y en Ventas en ${unico.unidad}. ` +
           "Un costo por kilo publicado como si fuera por unidad es un costo equivocado, " +
           "así que esto se decide a mano.",
       );
     }
+
+    /*
+     * La presentación: el conflicto que no se ve. Mismo PLU, misma unidad, y
+     * uno es la caja de doce y el otro la botella.
+     */
+    const presentacionDelCandidato = unico ? leerPresentacion(unico.descripcion) : null;
+    if (
+      presentacionDelCandidato &&
+      compararPresentaciones(presentacionLocal, presentacionDelCandidato) === "DISTINTA"
+    ) {
+      conflictos.add("PRESENTACION");
+      reparos.push(
+        `La presentación no coincide: acá ${comoSeLeeLaPresentacion(presentacionLocal) ?? "sin declarar"} ` +
+          `y en Caja ${comoSeLeeLaPresentacion(presentacionDelCandidato) ?? "sin declarar"}. ` +
+          "Vincular la caja con la botella publica el costo de la caja como costo de la botella.",
+      );
+    }
+
     if (unico && !unico.habilitado) {
+      conflictos.add("DESHABILITADO");
       reparos.push("El artículo está deshabilitado en Ventas.");
+    }
+
+    /*
+     * **Una ficha dada de baja no entra en una tanda.**
+     *
+     * 22/12/2026: de los primeros vínculos reales, los tres cayeron sobre
+     * artículos inactivos. No es casualidad: esta lista muestra las fichas
+     * activas y las dadas de baja mezcladas, ordenadas por código interno, y
+     * nada en la pantalla las distinguía. Vincular una baja no rompe nada
+     * —no publica costos ni participa del stock— pero es trabajo perdido y
+     * ensucia la cuenta de lo que falta.
+     */
+    if (!l.active) {
+      conflictos.add("ARTICULO_INACTIVO");
+      reparos.push(
+        "La ficha de este artículo está dada de baja en Compras. Si ya no se compra, no hace " +
+          "falta vincularlo; si se compra, hay que reactivarlo primero.",
+      );
     }
 
     return {
@@ -262,6 +570,8 @@ export function emparejar(
       criterio,
       estado:
         reparos.length > 0 ? ("A_REVISAR" as const) : ("CANDIDATO" as const),
+      sugerencias,
+      conflictos: CONFLICTOS.filter((c) => conflictos.has(c)),
       reparos,
     };
   });
@@ -662,6 +972,16 @@ export interface VistaPreviaDeVinculos {
    * parecer que quedan tres artículos pendientes cuando quedan trescientos.
    */
   resumenDelCatalogo: Record<EstadoDeFila, number>;
+  /**
+   * De todo el catálogo, cuántas filas tiene cada conflicto.
+   *
+   * No suma `A_REVISAR`: una fila puede tener dos a la vez y cuenta en los dos
+   * montones. Cada número contesta «¿cuántas filas destrabo si resuelvo
+   * ESTO?», que es la pregunta con la que se reparte el trabajo.
+   */
+  conflictosDelCatalogo: Record<TipoDeConflicto, number>;
+  /** Lo mismo, de lo que pasó el filtro. */
+  conflictos: Record<TipoDeConflicto, number>;
   /** Los proveedores que tienen artículos, para el filtro. */
   proveedores: { id: string; nombre: string; articulos: number }[];
   filas: FilaDeVinculo[];
@@ -926,14 +1246,23 @@ export async function vistaPreviaDeVinculos(
     VINCULADO: 0,
   });
 
+  const sinConflictos = (): Record<TipoDeConflicto, number> =>
+    Object.fromEntries(CONFLICTOS.map((c) => [c, 0])) as Record<TipoDeConflicto, number>;
+
   const resumenDelCatalogo = vacio();
+  const conflictosDelCatalogo = sinConflictos();
   for (const f of emparejar(todosLosLocales.map(comoLocal), deVentas)) {
     resumenDelCatalogo[f.estado] += 1;
+    for (const c of f.conflictos) conflictosDelCatalogo[c] += 1;
   }
 
   const todasLasFilas = emparejar(locales, deVentas);
   const resumen = vacio();
-  for (const f of todasLasFilas) resumen[f.estado] += 1;
+  const conflictos = sinConflictos();
+  for (const f of todasLasFilas) {
+    resumen[f.estado] += 1;
+    for (const c of f.conflictos) conflictos[c] += 1;
+  }
 
   const porEstado = opciones.estado
     ? todasLasFilas.filter((f) => f.estado === opciones.estado)
@@ -945,6 +1274,8 @@ export async function vistaPreviaDeVinculos(
     locales: locales.length,
     resumen,
     resumenDelCatalogo,
+    conflictos,
+    conflictosDelCatalogo,
     proveedores: proveedores
       .map((p) => ({
         id: p.id,
@@ -1148,6 +1479,11 @@ export async function confirmarVinculosEnBloque(
       salteados.push({ productId: id, motivo: "Ya no está en la lista." });
     } else if (fila.estado === "VINCULADO") {
       salteados.push({ productId: id, motivo: "Alguien ya lo vinculó." });
+    } else if (!fila.activo) {
+      salteados.push({
+        productId: id,
+        motivo: "La ficha está dada de baja en Compras.",
+      });
     } else if (fila.estado !== "CANDIDATO" || !fila.candidato) {
       salteados.push({
         productId: id,

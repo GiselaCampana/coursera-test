@@ -27,13 +27,92 @@ interface Fila {
   criterio: "PLU" | "CODIGO" | "PLU_Y_CODIGO" | "MANUAL" | null;
   estado: "CANDIDATO" | "A_REVISAR" | "SIN_CANDIDATO" | "VINCULADO";
   reparos: string[];
+  conflictos: TipoDeConflicto[];
+  /** ¿La ficha de Compras está activa? Una dada de baja no entra en tandas. */
+  activo: boolean;
+  /** Propuestas por parecido, cuando ningún código encontró nada. */
+  sugerencias: {
+    id: string;
+    plu: number;
+    descripcion: string;
+    unidad: "KG" | "UNIT";
+    puntaje: number;
+    porque: string[];
+  }[];
 }
+
+type TipoDeConflicto =
+  | "SIN_CODIGO_COMERCIAL"
+  | "CODIGOS"
+  | "UNIDAD"
+  | "PRESENTACION"
+  | "ARTICULO_INACTIVO"
+  | "DESHABILITADO"
+  | "EN_REVISION"
+  | "VINCULO_HUERFANO";
+
+/* En el orden en que conviene atacarlos: arriba lo que se arregla acá. */
+const CONFLICTOS: { tipo: TipoDeConflicto; titulo: string; queHacer: string }[] = [
+  {
+    tipo: "SIN_CODIGO_COMERCIAL",
+    titulo: "Sin código de barras que lo confirme",
+    queHacer:
+      "El candidato se encontró por un número —el código interno de Compras o la numeración de " +
+      "un proveedor— y ninguno de los dos identifica mercadería fuera de su propio sistema. " +
+      "Mirá el candidato propuesto: si es el correcto, vinculalo; si no, elegí otro.",
+  },
+  {
+    tipo: "ARTICULO_INACTIVO",
+    titulo: "El artículo está dado de baja en Compras",
+    queHacer:
+      "Si ya no se compra, no hace falta vincularlo. Si se compra, reactivá la ficha primero.",
+  },
+  {
+    tipo: "PRESENTACION",
+    titulo: "La presentación no coincide",
+    queHacer:
+      "Acá viene en caja y allá suelto, o al revés. Vincularlos publicaría el costo de la caja " +
+      "como costo de la unidad.",
+  },
+  {
+    tipo: "UNIDAD",
+    titulo: "La unidad no coincide",
+    queHacer:
+      "Acá está en kilos y en Caja por unidad, o al revés. Hay que decidir cuál es la correcta " +
+      "antes de vincular.",
+  },
+  {
+    tipo: "CODIGOS",
+    titulo: "Los códigos se contradicen",
+    queHacer:
+      "El número apunta a un artículo y el código de barras a otro. Hay un dato mal cargado de " +
+      "este lado.",
+  },
+  {
+    tipo: "DESHABILITADO",
+    titulo: "Deshabilitado en Caja",
+    queHacer:
+      "El artículo existe en el maestro pero está dado de baja. Se decide entre las dos puntas.",
+  },
+  {
+    tipo: "EN_REVISION",
+    titulo: "Dejado a revisión a mano",
+    queHacer: "Alguien lo marcó. No publica costos hasta que se confirme.",
+  },
+  {
+    tipo: "VINCULO_HUERFANO",
+    titulo: "Vinculado a un artículo que ya no está",
+    queHacer: "Quedó atado a algo que el maestro no trae. Puede ser una exportación vieja.",
+  },
+];
 
 interface Vista {
   maestro: number;
   locales: number;
   resumen: Record<Fila["estado"], number>;
   resumenDelCatalogo: Record<Fila["estado"], number>;
+  conflictos: Record<TipoDeConflicto, number>;
+  conflictosDelCatalogo: Record<TipoDeConflicto, number>;
   proveedores: { id: string; nombre: string; articulos: number }[];
   filas: Fila[];
   articulosDeVentas: ArticuloDeCaja[];
@@ -230,7 +309,10 @@ export function VinculosConCaja({
   };
 
   /** Las filas inequívocas de lo que se está mirando. */
-  const inequivocas = (vista?.filas ?? []).filter((f) => f.estado === "CANDIDATO");
+  /* Una ficha dada de baja no entra en una tanda, aunque sea inequívoca. */
+  const inequivocas = (vista?.filas ?? []).filter(
+    (f) => f.estado === "CANDIDATO" && f.activo,
+  );
 
   const confirmarTanda = async () => {
     const elegidas = inequivocas.filter((f) => tanda.has(f.productId));
@@ -416,6 +498,32 @@ export function VinculosConCaja({
             .
           </p>
 
+          {/*
+            Por qué quedan a revisar. «142 pendientes» no dice por dónde
+            empezar; «80 sin código de barras, 20 por unidad, 3 dados de baja»
+            son tres montones que se atacan distinto. Se superponen a
+            propósito: una fila con dos conflictos cuenta en los dos, porque
+            cada número contesta cuántas filas destraba resolver ESE problema.
+          */}
+          {CONFLICTOS.some((c) => (vista.conflictosDelCatalogo[c.tipo] ?? 0) > 0) ? (
+            <details className="chico" data-prueba="vinculos-conflictos">
+              <summary>
+                Por qué quedan a revisar ({vista.resumenDelCatalogo.A_REVISAR} en todo el
+                catálogo)
+              </summary>
+              <ul className="lista-simple">
+                {CONFLICTOS.filter((c) => (vista.conflictosDelCatalogo[c.tipo] ?? 0) > 0).map(
+                  (c) => (
+                    <li key={c.tipo} data-prueba={`vinculos-conflicto-${c.tipo}`}>
+                      <strong>{vista.conflictosDelCatalogo[c.tipo]}</strong> · {c.titulo} —{" "}
+                      {c.queHacer}
+                    </li>
+                  ),
+                )}
+              </ul>
+            </details>
+          ) : null}
+
           {inequivocas.length > 0 ? (
             <div className="acciones" data-prueba="vinculos-tanda">
               <button
@@ -507,8 +615,48 @@ export function VinculosConCaja({
                   </div>
                   {f.estado !== "VINCULADO" ? (
                     <div className="fila-dato-meta">
+                      {!f.activo ? (
+                        <span
+                          className="etiqueta-estado estado-aviso"
+                          data-prueba="vinculo-inactivo"
+                        >
+                          Dado de baja en Compras
+                        </span>
+                      ) : null}
                       {f.reparos.length > 0 ? (
                         <span>{f.reparos.join(" · ")}</span>
+                      ) : null}
+                      {/*
+                        Las sugerencias por parecido: acortan mil ciento
+                        cuarenta artículos a cinco para poder revisar a mano.
+                        No vinculan nada; el desplegable de abajo sigue siendo
+                        el que decide.
+                      */}
+                      {f.sugerencias.length > 0 ? (
+                        <details data-prueba="vinculo-sugerencias">
+                          <summary>
+                            {f.sugerencias.length} posible
+                            {f.sugerencias.length === 1 ? "" : "s"} en Caja, por parecido
+                          </summary>
+                          <ul className="lista-simple">
+                            {f.sugerencias.map((g) => (
+                              <li key={g.id}>
+                                <button
+                                  type="button"
+                                  className="boton boton-chico boton-secundario"
+                                  onClick={() =>
+                                    setElegidos((e) => ({ ...e, [f.productId]: g.id }))
+                                  }
+                                >
+                                  PLU {g.plu} · {g.descripcion}
+                                </button>{" "}
+                                {g.porque.join(" · ")}
+                              </li>
+                            ))}
+                          </ul>
+                          Elegir uno sólo lo propone en el desplegable: vincular sigue
+                          siendo un acto aparte.
+                        </details>
                       ) : null}
                       <label className="chico">
                         Artículo de Caja{" "}

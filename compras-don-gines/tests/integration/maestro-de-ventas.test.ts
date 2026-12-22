@@ -45,7 +45,7 @@ const MAESTRO: ArticuloDeVentas[] = [
     plu: 4101,
     descripcion: "Longaniza corta",
     unidad: "KG",
-    codigos: ["7790001000011"],
+    codigos: ["7790001000019"],
     familiaComercial: "Fiambres",
     habilitado: true,
   },
@@ -54,7 +54,7 @@ const MAESTRO: ArticuloDeVentas[] = [
     plu: 4102,
     descripcion: "Queso Sardo",
     unidad: "UNIT",
-    codigos: ["7790001000028"],
+    codigos: ["7790001000026"],
     familiaComercial: "Quesos",
     habilitado: true,
   },
@@ -63,7 +63,7 @@ const MAESTRO: ArticuloDeVentas[] = [
     plu: 4103,
     descripcion: "Jamón cocido",
     unidad: "KG",
-    codigos: ["7790001000035"],
+    codigos: ["7790001000033"],
     familiaComercial: "Fiambres",
     habilitado: true,
   },
@@ -161,18 +161,82 @@ describe("vista previa de vinculaciones", () => {
     expect(despues.every((p) => p.ventasArticuloId === null)).toBe(true);
   });
 
-  it("encuentra el candidato por PLU", async () => {
-    const p = await articuloLocal({ plu: "4101", nombre: "LONGANIZA CORTA" });
+  it("el número encuentra al candidato, y el código comercial lo confirma", async () => {
+    /*
+     * 22/12/2026: el número solo dejó de alcanzar. El código interno de
+     * Compras viene del Control de Stock anterior y no es la numeración de
+     * Caja, así que un cruce puede ser casualidad. Acá el código de barras,
+     * que está de los dos lados, lo confirma.
+     */
+    const p = await articuloLocal({
+      plu: "4101",
+      nombre: "LONGANIZA CORTA",
+      barcode: "7790001000019",
+    });
     const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
     const fila = vista.filas.find((f) => f.productId === p.id)!;
     expect(fila.estado).toBe("CANDIDATO");
-    expect(fila.criterio).toBe("PLU");
+    expect(fila.criterio).toBe("PLU_Y_CODIGO");
     expect(fila.candidato?.id).toBe("3f8b1c20-9d44-4a1e-8b77-2c5e9a104d31");
     expect(fila.reparos).toEqual([]);
   });
 
+  /*
+   * Y el contrapeso: sin un código comercial que lo confirme, el mismo cruce
+   * numérico va a revisión CON su candidato. Es la regla que impide que una
+   * tanda de cien vincule lo que nadie miró.
+   */
+  it("una coincidencia SOLO numérica no es inequívoca: va a revisión", async () => {
+    const p = await articuloLocal({ plu: "4101", nombre: "LONGANIZA CORTA" });
+    const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+
+    expect(fila.estado).toBe("A_REVISAR");
+    expect(fila.conflictos).toContain("SIN_CODIGO_COMERCIAL");
+    expect(fila.candidato?.id).toBe("3f8b1c20-9d44-4a1e-8b77-2c5e9a104d31");
+    expect(fila.reparos.join(" ")).toMatch(/Control de Stock anterior/i);
+  });
+
+  it("la numeración interna de un proveedor tampoco confirma", async () => {
+    /*
+     * «LC-0001» identifica mercadería adentro de Los Calvos y en ningún otro
+     * lado. Encuentra al candidato; no prueba que sea el mismo artículo.
+     */
+    const p = await articuloLocal({ plu: "SIN-CRUCE", nombre: "QUESO" });
+    const proveedor = await prisma.supplier.findFirstOrThrow();
+    await prisma.productAlias.create({
+      data: {
+        productId: p.id,
+        supplierId: proveedor.id,
+        supplierCode: "LC-0001",
+        alias: "QUESO",
+        normalized: "QUESO",
+      },
+    });
+    await prisma.$executeRaw`UPDATE "products" SET "barcode" = NULL WHERE "id" = ${p.id}`;
+
+    const vista = await vistaPreviaDeVinculos({
+      maestro: [
+        ...MAESTRO,
+        {
+          id: "aa11bb22-3344-4c55-9d66-7e88f99a0011",
+          plu: 7001,
+          descripcion: "Queso de prueba",
+          unidad: "KG",
+          codigos: ["LC-0001"],
+          familiaComercial: "Quesos",
+          habilitado: true,
+        },
+      ],
+    });
+    const fila = vista.filas.find((f) => f.productId === p.id)!;
+    expect(fila.estado).toBe("A_REVISAR");
+    expect(fila.conflictos).toContain("SIN_CODIGO_COMERCIAL");
+    expect(fila.criterio).toBe("CODIGO_PROVEEDOR");
+  });
+
   it("encuentra el candidato por código comercial cuando el PLU no coincide", async () => {
-    const p = await articuloLocal({ plu: "8801", barcode: "7790001000035" });
+    const p = await articuloLocal({ plu: "8801", barcode: "7790001000033" });
     const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
     const fila = vista.filas.find((f) => f.productId === p.id)!;
     expect(fila.criterio).toBe("CODIGO");
@@ -180,7 +244,7 @@ describe("vista previa de vinculaciones", () => {
   });
 
   it("el PLU y el código que apuntan a artículos distintos quedan a revisión", async () => {
-    const p = await articuloLocal({ plu: "4101", barcode: "7790001000035" });
+    const p = await articuloLocal({ plu: "4101", barcode: "7790001000033" });
     const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
     const fila = vista.filas.find((f) => f.productId === p.id)!;
     expect(fila.estado).toBe("A_REVISAR");
@@ -352,7 +416,7 @@ describe("publicar el costo al artículo de Ventas", () => {
     /* El código interno es 8801 y el PLU de Ventas es 4103: tiene que salir el 4103. */
     const p = await articuloLocal({
       plu: "8801",
-      barcode: "7790001000035",
+      barcode: "7790001000033",
       vinculo: { id: "9c1f8a40-5e2b-4d6a-9f31-0b7c2d84e551", plu: 4103 },
     });
     await factura(p.id);
@@ -744,8 +808,21 @@ describe("vincular los artículos de una factura puntual", () => {
  */
 describe("vincular para todos los proveedores", () => {
   it("filtra por proveedor sin perder la cuenta del catálogo entero", async () => {
-    const propio = await articuloLocal({ plu: "4101" });
-    await articuloLocal({ plu: "4103" });
+    /*
+     * Con nombres de verdad: desde el 22/12/2026 un código que coincide pero
+     * con descripciones que no comparten una sola palabra va a revisión, y
+     * «ARTICULO 4101» contra «Longaniza corta» no comparten nada.
+     */
+    const propio = await articuloLocal({
+      plu: "4101",
+      nombre: "LONGANIZA CORTA",
+      barcode: "7790001000019",
+    });
+    await articuloLocal({
+      plu: "4103",
+      nombre: "JAMON COCIDO",
+      barcode: "7790001000033",
+    });
     /*
      * El segundo proveedor, a propósito: el escenario le pone el primero como
      * proveedor habitual a sus artículos, así que filtrar por ése no
@@ -800,7 +877,7 @@ describe("vincular para todos los proveedores", () => {
       data: {
         productId: p.id,
         supplierId: proveedor.id,
-        supplierCode: "7790001000035",
+        supplierCode: "7790001000033",
         alias: "JAMON",
         normalized: "JAMON",
       },
@@ -814,13 +891,21 @@ describe("vincular para todos los proveedores", () => {
     /* Y la fila distingue los tres números en vez de llamarlos a todos PLU. */
     expect(fila.plu).toBeNull();
     expect(fila.codigosDeProveedor).toEqual([
-      { proveedor: proveedor.tradeName, codigo: "7790001000035" },
+      { proveedor: proveedor.tradeName, codigo: "7790001000033" },
     ]);
   });
 
   it("confirma de una tanda sólo los inequívocos, y deja una entrada de auditoría", async () => {
-    const uno = await articuloLocal({ plu: "4101" });
-    const dos = await articuloLocal({ plu: "4103" });
+    const uno = await articuloLocal({
+      plu: "4101",
+      nombre: "LONGANIZA CORTA",
+      barcode: "7790001000019",
+    });
+    const dos = await articuloLocal({
+      plu: "4103",
+      nombre: "JAMON COCIDO",
+      barcode: "7790001000033",
+    });
     /* Éste no es inequívoco: la unidad no coincide. */
     const dudoso = await articuloLocal({ plu: "4102", unidad: "KG" });
 
@@ -846,7 +931,8 @@ describe("vincular para todos los proveedores", () => {
     const vinculado = await prisma.product.findUniqueOrThrow({ where: { id: uno.id } });
     expect(vinculado.ventasVinculo).toBe("VINCULADO");
     expect(vinculado.ventasPlu).toBe(4101);
-    expect(vinculado.ventasVinculoPor).toBe("PLU");
+    /* El número encontró y el código confirmó: por eso queda PLU_Y_CODIGO. */
+    expect(vinculado.ventasVinculoPor).toBe("PLU_Y_CODIGO");
     /* El dudoso sigue sin tocar: nadie lo decidió. */
     expect(
       (await prisma.product.findUniqueOrThrow({ where: { id: dudoso.id } })).ventasVinculo,
@@ -862,8 +948,16 @@ describe("vincular para todos los proveedores", () => {
   });
 
   it("si la cuenta cambió entre mirar y confirmar, no escribe NADA", async () => {
-    const uno = await articuloLocal({ plu: "4101" });
-    const dos = await articuloLocal({ plu: "4103" });
+    const uno = await articuloLocal({
+      plu: "4101",
+      nombre: "LONGANIZA CORTA",
+      barcode: "7790001000019",
+    });
+    const dos = await articuloLocal({
+      plu: "4103",
+      nombre: "JAMON COCIDO",
+      barcode: "7790001000033",
+    });
 
     await expect(
       confirmarVinculosEnBloque(escenario.admin, {
@@ -890,8 +984,13 @@ describe("vincular para todos los proveedores", () => {
      * impide —no hay unicidad en esa columna— así que lo impide la tanda, y
      * cuando lo encuentra no escribe nada.
      */
-    const uno = await articuloLocal({ plu: "4101" });
-    const dos = await articuloLocal({ plu: "4101-BIS" });
+    /* Inequívoco de verdad: el número encuentra y el código lo confirma. */
+    const uno = await articuloLocal({
+      plu: "4101",
+      nombre: "LONGANIZA CORTA",
+      barcode: "7790001000019",
+    });
+    const dos = await articuloLocal({ plu: "4101-BIS", nombre: "LONGANIZA CORTA" });
     /*
      * Dos caminos al mismo artículo: uno lo encuentra por el PLU y el otro por
      * el código con el que lo factura su proveedor. El código de barras no
@@ -903,24 +1002,34 @@ describe("vincular para todos los proveedores", () => {
       data: {
         productId: dos.id,
         supplierId: proveedor.id,
-        supplierCode: "7790001000011",
+        supplierCode: "7790001000019",
         alias: "LONGANIZA",
         normalized: "LONGANIZA",
       },
     });
 
+    /*
+     * 22/12/2026: ahora esto se frena **antes**, en la vista previa.
+     *
+     * El control de unicidad cuenta, en una pasada previa, cuántas fichas
+     * reclamarían cada artículo de Caja. Las dos quedan a revisión con
+     * `NO_ES_UNICO`, así que ninguna llega a ser inequívoca y la tanda no
+     * tiene qué vincular. El freno de adentro de la transacción sigue puesto
+     * como última defensa, pero desde acá ya no se lo puede alcanzar: para
+     * llegar hasta él habría que entrar por otro lado.
+     */
     const vista = await vistaPreviaDeVinculos({ maestro: MAESTRO });
+    for (const p of [uno, dos]) {
+      const fila = vista.filas.find((f) => f.productId === p.id)!;
+      expect(fila.estado, "ninguna de las dos puede ser inequívoca").toBe("A_REVISAR");
+      expect(fila.conflictos).toContain("NO_ES_UNICO");
+      expect(fila.reparos.join(" ")).toMatch(/dos costos para el mismo artículo/i);
+    }
+
     const ids = vista.filas
       .filter((f) => f.estado === "CANDIDATO" && [uno.id, dos.id].includes(f.productId))
       .map((f) => f.productId);
-
-    await expect(
-      confirmarVinculosEnBloque(escenario.admin, {
-        productIds: ids,
-        esperado: ids.length,
-        maestro: MAESTRO,
-      }),
-    ).rejects.toThrow(/mismo artículo de Ventas/i);
+    expect(ids, "no queda ninguna para la tanda").toEqual([]);
 
     for (const p of [uno, dos]) {
       expect(

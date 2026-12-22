@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { prisma } from '@/lib/db';
 import { getStorage, buildDocumentKey } from '@/lib/storage';
 import { ForbiddenError } from '@/lib/errors';
@@ -253,6 +253,69 @@ describe('caso de aceptación: factura Los Calvos de punta a punta', () => {
     // Y quedó registrado que cada importe salió impreso del comprobante, que es
     // lo que permite verificar la cantidad contra el papel.
     expect(guardado.items.every((i) => i.grossFromPrint)).toBe(true);
+  });
+
+  /*
+   * **La puesta en marcha de Compras, sin Stock y sin Caja** (22/12/2026).
+   *
+   * Don Ginés necesita empezar a cargar las facturas reales de las tres
+   * sucursales ya, y eso no puede esperar a que el control de existencias esté
+   * terminado ni a que la conexión de costos con la Caja esté acordada.
+   *
+   * Lo que esta prueba fija es esa independencia, por los dos lados: que
+   * confirmar una factura deje TODO lo que hace falta para operar —la compra,
+   * el costo interno con su historial, el vencimiento y la agenda— y que no
+   * deje NADA afuera: ni un asiento en el libro de stock, ni una fila en la
+   * bandeja hacia la Caja.
+   *
+   * Si alguna de las dos mitades se rompe, se rompe en la dirección que
+   * importa: o la operación diaria deja de funcionar, o empieza a salir
+   * información que nadie autorizó.
+   */
+  it('confirmar una factura opera Compras sin tocar stock ni publicar a Caja', async () => {
+    vi.stubEnv('VENTAS_PUBLICACION_COSTOS', '0');
+    vi.stubEnv('VENTAS_CONTRATO_VERIFICADO', '0');
+
+    const antesDelLibro = await prisma.stockLedger.count().catch(() => 0);
+    const antesDeLaBandeja = await prisma.ventasCostPublication.count();
+
+    const documento = await createDocument(escenario.operadorDevoto, escenario.sucursales.devoto);
+    await adjuntarPagina(documento.id, LOS_CALVOS_TEXT);
+    await leerComprobante(escenario.operadorDevoto, documento.id);
+
+    const resultado = await confirmDocument(escenario.admin, {
+      ...datosConfirmacion(),
+      documentId: documento.id,
+    });
+    expect(resultado.report.canSave).toBe(true);
+
+    const guardado = await prisma.document.findUniqueOrThrow({
+      where: { id: documento.id },
+      include: { purchaseMovements: true, paymentSchedule: true },
+    });
+
+    /* 1. La compra queda registrada. */
+    expect(guardado.status).toBe('VALIDADO');
+    expect(guardado.purchaseMovements.length).toBeGreaterThan(0);
+
+    /* 2. El costo interno y su historial, que son los que usa el margen. */
+    const costos = await prisma.costHistory.count({ where: { documentId: documento.id } });
+    expect(costos, 'el costo interno se guarda siempre').toBeGreaterThan(0);
+
+    /* 3. El vencimiento y la agenda de pago. */
+    expect(guardado.paymentSchedule).not.toBeNull();
+    expect(guardado.paymentSchedule!.dueDate).toBeInstanceOf(Date);
+
+    /* 4. Y nada hacia afuera: ni existencias… */
+    const despuesDelLibro = await prisma.stockLedger.count().catch(() => 0);
+    expect(despuesDelLibro, 'confirmar no escribe en el libro de stock').toBe(antesDelLibro);
+
+    /* …ni publicaciones hacia la Caja. */
+    const despuesDeLaBandeja = await prisma.ventasCostPublication.count();
+    expect(
+      despuesDeLaBandeja,
+      'con la publicación apagada no se anota ni una fila',
+    ).toBe(antesDeLaBandeja);
   });
 
   it('al confirmar guarda artículos, movimientos, costos y agenda de pago', async () => {
